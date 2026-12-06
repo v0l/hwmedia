@@ -18,7 +18,6 @@ pub const VA_INVALID_ID: c_uint = 0xffff_ffff;
 pub const ATTRIB_RT_FORMAT: u32 = 0;
 pub const ATTRIB_RATE_CONTROL: u32 = 5;
 pub const ATTRIB_ENC_PACKED_HEADERS: u32 = 10;
-pub const ATTRIB_ENC_MAX_REF_FRAMES: u32 = 13;
 pub const ATTRIB_MAX_PICTURE_WIDTH: u32 = 18;
 pub const ATTRIB_MAX_PICTURE_HEIGHT: u32 = 19;
 
@@ -48,7 +47,6 @@ pub const EXPORT_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 pub const EXPORT_READ_ONLY: u32 = 0x0001;
 pub const EXPORT_COMPOSED_LAYERS: u32 = 0x0008;
 
-pub const VA_FRAME_PICTURE: u32 = 0;
 pub const PICTURE_H264_INVALID: u32 = 0x01;
 pub const PICTURE_H264_SHORT_TERM: u32 = 0x08;
 pub const PICTURE_H264_LONG_TERM: u32 = 0x10;
@@ -205,7 +203,8 @@ type DestroyBuffer = unsafe extern "C" fn(VaDisplay, VaBufferId) -> VaStatus;
 type MapBuffer = unsafe extern "C" fn(VaDisplay, VaBufferId, *mut *mut c_void) -> VaStatus;
 type UnmapBuffer = unsafe extern "C" fn(VaDisplay, VaBufferId) -> VaStatus;
 type BeginPicture = unsafe extern "C" fn(VaDisplay, VaContextId, VaSurfaceId) -> VaStatus;
-type RenderPicture = unsafe extern "C" fn(VaDisplay, VaContextId, *mut VaBufferId, c_int) -> VaStatus;
+type RenderPicture =
+    unsafe extern "C" fn(VaDisplay, VaContextId, *mut VaBufferId, c_int) -> VaStatus;
 type EndPicture = unsafe extern "C" fn(VaDisplay, VaContextId) -> VaStatus;
 type SyncSurface = unsafe extern "C" fn(VaDisplay, VaSurfaceId) -> VaStatus;
 type CreateImage =

@@ -26,7 +26,10 @@ fn gradient(width: usize, height: usize, shift: usize, pts: i64) -> VideoFrame {
         hdr: None,
         data: FrameData::Cpu {
             format: PixelFormat::Nv12,
-            planes: vec![Plane { data, stride: width }],
+            planes: vec![Plane {
+                data,
+                stride: width,
+            }],
         },
     }
 }
@@ -90,7 +93,9 @@ fn h264_encode_then_decode_round_trip() {
             ..Default::default()
         })
         .expect("open encoder");
-    let originals: Vec<VideoFrame> = (0..10).map(|n| gradient(w, h, n, n as i64 * 33_333)).collect();
+    let originals: Vec<VideoFrame> = (0..10)
+        .map(|n| gradient(w, h, n, n as i64 * 33_333))
+        .collect();
     let mut chunks: Vec<Chunk> = Vec::new();
     for f in &originals {
         encoder

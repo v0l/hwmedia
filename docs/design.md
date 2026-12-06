@@ -150,3 +150,19 @@ The fake backend is scripted and deterministic. It has no thread and no clock. A
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
+
+## D14. Linux VA-API backend
+
+`hwmedia-linux` loads libva and libva-drm with dlopen (`libloading`), so a machine without them reports an empty capability set and every open answers `NoHardware`. The code is in `src/vaapi/`. It scans `/dev/dri/renderD*`, opens the first node that initialises, and fills `CodecCaps` from `vaQueryConfigProfiles`, `vaQueryConfigEntrypoints`, `vaGetConfigAttributes` and `vaQuerySurfaceAttributes` only.
+
+What the probe reported on the Intel UHD Graphics 770 (iHD 25.2.3, libva 2.22), before the filter to what the backend implements:
+
+| Codec | Decode | Encode |
+| --- | --- | --- |
+| H.264 | 4096x4096 | 4096x4096 |
+| HEVC | 16384x16384 | 16384x12288 |
+| VP9 | 16384x16384 | 8192x8192 |
+
+This GPU exposes no AV1. The backend lists only the codecs it implements, H.264 so far. HEVC, VP9 and AV1 decode and HEVC encode have no instance code yet, so they are left out of `capabilities()` and `open_*` answers `Unsupported`.
+
+The H.264 decoder parses SPS, PPS and slice headers itself and keeps the DPB, reference lists, memory management operations and picture order count in the backend. It releases frames in presentation order using the VUI reorder depth, or the level DPB size when the stream gives none. Interlaced and field coded streams, slice groups and bit depths above 8 are refused. Output is a DMABuf `NativeFrame` (DRM fourcc and modifier from `vaExportSurfaceHandle`) or CPU NV12 when the config asks for it. The encoder writes the SPS, PPS and slice headers as packed headers, uses one reference frame, honours key frame requests and takes rate control as the driver reports it (CBR, VBR, CQP). It takes CPU NV12 frames.

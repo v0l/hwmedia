@@ -12,8 +12,12 @@ pub const SLICE_I: u8 = 2;
 const FLAT_4X4: [u8; 16] = [16; 16];
 const FLAT_8X8: [u8; 64] = [16; 64];
 
-const DEFAULT_4X4_INTRA: [u8; 16] = [6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42];
-const DEFAULT_4X4_INTER: [u8; 16] = [10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34];
+const DEFAULT_4X4_INTRA: [u8; 16] = [
+    6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42,
+];
+const DEFAULT_4X4_INTER: [u8; 16] = [
+    10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34,
+];
 const DEFAULT_8X8_INTRA: [u8; 64] = [
     6, 10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23, 23, 23, 23, 23, 23, 25, 25, 25,
     25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31, 31, 31, 31, 31,
@@ -27,9 +31,9 @@ const DEFAULT_8X8_INTER: [u8; 64] = [
 
 const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 const ZIGZAG_8X8: [usize; 64] = [
-    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27,
-    20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58,
-    59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,10 +391,8 @@ fn parse_vui(
     full_range: &mut Option<bool>,
     matrix: &mut Option<u8>,
 ) -> Option<()> {
-    if r.flag()? {
-        if r.bits(8)? == 255 {
-            r.skip(32)?;
-        }
+    if r.flag()? && r.bits(8)? == 255 {
+        r.skip(32)?;
     }
     if r.flag()? {
         r.skip(1)?;
@@ -589,7 +591,6 @@ pub struct SliceHeader {
     pub slice_type: u8,
     pub pps_id: u32,
     pub frame_num: u32,
-    pub field_pic: bool,
     pub idr_pic_id: u32,
     pub poc_lsb: u32,
     pub delta_poc_bottom: i32,
@@ -634,12 +635,8 @@ pub fn parse_slice_header(
         return Err("slice groups are not supported".into());
     }
     let frame_num = r.bits(sps.log2_max_frame_num).ok_or_else(bad)?;
-    let mut field_pic = false;
-    if !sps.frame_mbs_only {
-        field_pic = r.flag().ok_or_else(bad)?;
-        if field_pic {
-            return Err("field pictures are not supported".into());
-        }
+    if !sps.frame_mbs_only && r.flag().ok_or_else(bad)? {
+        return Err("field pictures are not supported".into());
     }
     let mut idr_pic_id = 0;
     if idr {
@@ -793,7 +790,6 @@ pub fn parse_slice_header(
             slice_type,
             pps_id,
             frame_num,
-            field_pic,
             idr_pic_id,
             poc_lsb,
             delta_poc_bottom,

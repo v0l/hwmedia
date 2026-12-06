@@ -31,7 +31,6 @@ pub struct H264Encoder {
     input: Arc<Surface>,
     recon: [Option<Arc<Surface>>; 2],
     current: usize,
-    profile_idc: u8,
     level_idc: u8,
     sps: Vec<u8>,
     pps: Vec<u8>,
@@ -183,7 +182,10 @@ fn nal(header: u8, writer: BitWriter) -> Vec<u8> {
 impl H264Encoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoEncoderConfig) -> Result<Self> {
         let (va_profile, profile_idc) = encode_profile(cfg.profile);
-        let entrypoint = if dev.entrypoints(va_profile).contains(&ENTRYPOINT_ENC_SLICE_LP) {
+        let entrypoint = if dev
+            .entrypoints(va_profile)
+            .contains(&ENTRYPOINT_ENC_SLICE_LP)
+        {
             ENTRYPOINT_ENC_SLICE_LP
         } else {
             ENTRYPOINT_ENC_SLICE
@@ -246,7 +248,6 @@ impl H264Encoder {
             input,
             recon: [None, None],
             current: 0,
-            profile_idc,
             level_idc,
             sps,
             pps,
@@ -302,7 +303,10 @@ impl H264Encoder {
         if luma.len() < luma_stride * h || chroma.len() < chroma_stride * chroma_h {
             return Err(Error::invalid_config("NV12 plane is too small"));
         }
-        let (coded_w, coded_h) = (align16(frame.width) as usize, align16(frame.height) as usize);
+        let (coded_w, coded_h) = (
+            align16(frame.width) as usize,
+            align16(frame.height) as usize,
+        );
         let mut image = MappedImage::create(&self.dev, coded_w as u32, coded_h as u32)?;
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
@@ -321,7 +325,8 @@ impl H264Encoder {
             for row in 0..coded_h / 2 {
                 let src_row = row.min(chroma_h - 1);
                 let src = &chroma[src_row * chroma_stride..src_row * chroma_stride + chroma_w];
-                let dst = &mut out[uv_offset + row * uv_pitch..uv_offset + row * uv_pitch + coded_w];
+                let dst =
+                    &mut out[uv_offset + row * uv_pitch..uv_offset + row * uv_pitch + coded_w];
                 let copy = chroma_w.min(coded_w);
                 dst[..copy].copy_from_slice(&src[..copy]);
                 for pair in 0..(coded_w - copy) / 2 {
@@ -373,7 +378,15 @@ impl H264Encoder {
         let coded_size = (mb_w * mb_h * 384) as usize + CODED_BUFFER_MARGIN;
         let coded = self.ctx.empty_buffer(BUFFER_ENC_CODED, coded_size)?;
         let mut buffers: Vec<VaBufferId> = Vec::new();
-        let mut result = self.render(idr, &recon, previous.as_ref(), poc, coded, mb_w * mb_h, &mut buffers);
+        let mut result = self.render(
+            idr,
+            &recon,
+            previous.as_ref(),
+            poc,
+            coded,
+            mb_w * mb_h,
+            &mut buffers,
+        );
         let mut data = Vec::new();
         if result.is_ok() {
             result = self
@@ -460,8 +473,20 @@ impl H264Encoder {
 
         if self.packed_headers {
             if idr {
-                self.push_packed(buffers, PACKED_SEQUENCE, &self.sps.clone(), 8 * self.sps.len() as u32, true)?;
-                self.push_packed(buffers, PACKED_PICTURE, &self.pps.clone(), 8 * self.pps.len() as u32, true)?;
+                self.push_packed(
+                    buffers,
+                    PACKED_SEQUENCE,
+                    &self.sps.clone(),
+                    8 * self.sps.len() as u32,
+                    true,
+                )?;
+                self.push_packed(
+                    buffers,
+                    PACKED_PICTURE,
+                    &self.pps.clone(),
+                    8 * self.pps.len() as u32,
+                    true,
+                )?;
             }
             let (header, bits) = self.slice_header(idr, poc);
             self.push_packed(buffers, PACKED_SLICE, &header, bits, false)?;
@@ -532,7 +557,10 @@ impl H264Encoder {
             has_emulation_bytes: u8::from(escaped),
             reserved: [0; PADDING_LOW],
         };
-        buffers.push(self.ctx.buffer(BUFFER_ENC_PACKED_HEADER_PARAMETER, &param)?);
+        buffers.push(
+            self.ctx
+                .buffer(BUFFER_ENC_PACKED_HEADER_PARAMETER, &param)?,
+        );
         buffers.push(self.ctx.buffer_slice(BUFFER_ENC_PACKED_HEADER_DATA, data)?);
         Ok(())
     }
@@ -676,4 +704,3 @@ impl Drop for H264Encoder {
         self.close();
     }
 }
-

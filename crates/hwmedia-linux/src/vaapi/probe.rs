@@ -134,31 +134,28 @@ impl Device {
         (status == VA_STATUS_SUCCESS).then_some(attribs)
     }
 
-    fn surface_limits(
-        &self,
-        profile: i32,
-        entrypoint: i32,
-        rt_format: u32,
-    ) -> Option<(u32, u32)> {
+    fn surface_limits(&self, profile: i32, entrypoint: i32, rt_format: u32) -> Option<(u32, u32)> {
         let mut attrib = ConfigAttrib {
             kind: ATTRIB_RT_FORMAT,
             value: rt_format,
         };
         let mut config: VaConfigId = 0;
         let status = unsafe {
-            (self.va.create_config)(self.display, profile, entrypoint, &mut attrib, 1, &mut config)
+            (self.va.create_config)(
+                self.display,
+                profile,
+                entrypoint,
+                &mut attrib,
+                1,
+                &mut config,
+            )
         };
         if status != VA_STATUS_SUCCESS {
             return None;
         }
         let mut count: u32 = 0;
         let first = unsafe {
-            (self.va.query_surface_attribs)(
-                self.display,
-                config,
-                std::ptr::null_mut(),
-                &mut count,
-            )
+            (self.va.query_surface_attribs)(self.display, config, std::ptr::null_mut(), &mut count)
         };
         let mut result = None;
         if first == VA_STATUS_SUCCESS && count > 0 {
@@ -222,7 +219,8 @@ impl Device {
                 } else {
                     attribs[3].value
                 };
-                if let Some((w, h)) = self.surface_limits(profile, entrypoint, rt & rt.wrapping_neg())
+                if let Some((w, h)) =
+                    self.surface_limits(profile, entrypoint, rt & rt.wrapping_neg())
                 {
                     width = if width == 0 { w } else { width.min(w) };
                     height = if height == 0 { h } else { height.min(h) };

@@ -24,10 +24,7 @@ fn frame(shift: usize, pts: i64) -> VideoFrame {
         hdr: None,
         data: FrameData::Cpu {
             format: PixelFormat::Nv12,
-            planes: vec![Plane {
-                data,
-                stride: W,
-            }],
+            planes: vec![Plane { data, stride: W }],
         },
     }
 }
@@ -111,7 +108,11 @@ fn pts_of(events: &[Event<VideoFrame>]) -> Vec<i64> {
         .collect()
 }
 
-fn feed_all(dec: &mut dyn Instance<Input = Chunk, Output = VideoFrame>, chunks: Vec<Chunk>, sink: &mut Vec<Event<VideoFrame>>) {
+fn feed_all(
+    dec: &mut dyn Instance<Input = Chunk, Output = VideoFrame>,
+    chunks: Vec<Chunk>,
+    sink: &mut Vec<Event<VideoFrame>>,
+) {
     for mut c in chunks {
         loop {
             match dec.submit(c) {
@@ -131,7 +132,9 @@ fn feed_all(dec: &mut dyn Instance<Input = Chunk, Output = VideoFrame>, chunks: 
 #[test]
 fn decoder_flush_barrier_and_order() {
     let Some(b) = backend() else { return };
-    let mut dec = b.open_video_decoder(decoder_config(OutputPreference::Cpu(PixelFormat::Nv12))).unwrap();
+    let mut dec = b
+        .open_video_decoder(decoder_config(OutputPreference::Cpu(PixelFormat::Nv12)))
+        .unwrap();
     let mut events = Vec::new();
     feed_all(dec.as_mut(), stream(&b, 6, 0, None), &mut events);
     let first = dec.flush().unwrap();
@@ -139,7 +142,12 @@ fn decoder_flush_barrier_and_order() {
     let second = dec.flush().unwrap();
     assert!(second > first);
     pump_until_flush(dec.as_mut(), second, &mut events);
-    let at = |id| events.iter().position(|e| matches!(e, Event::Flushed(g) if *g == id)).unwrap();
+    let at = |id| {
+        events
+            .iter()
+            .position(|e| matches!(e, Event::Flushed(g) if *g == id))
+            .unwrap()
+    };
     assert!(at(first) < at(second));
     for (i, e) in events.iter().enumerate() {
         if let Event::Output(f) = e {
@@ -154,7 +162,9 @@ fn decoder_flush_barrier_and_order() {
 #[test]
 fn decoder_reset_drops_pending_and_needs_key() {
     let Some(b) = backend() else { return };
-    let mut dec = b.open_video_decoder(decoder_config(OutputPreference::Any)).unwrap();
+    let mut dec = b
+        .open_video_decoder(decoder_config(OutputPreference::Any))
+        .unwrap();
     let old = stream(&b, 4, 0, None);
     for c in old.clone() {
         let _ = dec.submit(c);
@@ -177,7 +187,9 @@ fn decoder_reset_drops_pending_and_needs_key() {
 #[test]
 fn decoder_back_pressure_returns_input() {
     let Some(b) = backend() else { return };
-    let mut dec = b.open_video_decoder(decoder_config(OutputPreference::Any)).unwrap();
+    let mut dec = b
+        .open_video_decoder(decoder_config(OutputPreference::Any))
+        .unwrap();
     let chunks = stream(&b, 20, 0, None);
     let mut full = false;
     for c in chunks {
@@ -198,7 +210,9 @@ fn decoder_back_pressure_returns_input() {
 #[test]
 fn decoder_native_frames_are_dmabuf() {
     let Some(b) = backend() else { return };
-    let mut dec = b.open_video_decoder(decoder_config(OutputPreference::Native)).unwrap();
+    let mut dec = b
+        .open_video_decoder(decoder_config(OutputPreference::Native))
+        .unwrap();
     let mut events = Vec::new();
     feed_all(dec.as_mut(), stream(&b, 2, 0, None), &mut events);
     let id = dec.flush().unwrap();
@@ -206,7 +220,9 @@ fn decoder_native_frames_are_dmabuf() {
     let mut seen = 0;
     for e in &events {
         if let Event::Output(f) = e {
-            let FrameData::Native(n) = &f.data else { panic!("not native") };
+            let FrameData::Native(n) = &f.data else {
+                panic!("not native")
+            };
             assert_eq!(n.kind, hwmedia_core::NativeKind::DmaBuf);
             assert_eq!(n.drm_fourcc, 0x3231564e);
             assert!(!n.dma_planes.is_empty());
@@ -278,18 +294,27 @@ fn instance_limit_and_slot_release() {
     let Some(b) = backend() else { return };
     let limit = b
         .capabilities()
-        .max_instances(hwmedia_core::Media::Video, hwmedia_core::Direction::Decode, &Codec::H264)
+        .max_instances(
+            hwmedia_core::Media::Video,
+            hwmedia_core::Direction::Decode,
+            &Codec::H264,
+        )
         .unwrap();
     let mut held = Vec::new();
     for _ in 0..limit {
-        held.push(b.open_video_decoder(decoder_config(OutputPreference::Any)).unwrap());
+        held.push(
+            b.open_video_decoder(decoder_config(OutputPreference::Any))
+                .unwrap(),
+        );
     }
     match b.open_video_decoder(decoder_config(OutputPreference::Any)) {
         Err(e) => assert_eq!(e.kind, ErrorKind::ResourceLimit),
         Ok(_) => panic!("opened over the limit"),
     }
     held.pop();
-    assert!(b.open_video_decoder(decoder_config(OutputPreference::Any)).is_ok());
+    assert!(b
+        .open_video_decoder(decoder_config(OutputPreference::Any))
+        .is_ok());
 }
 
 #[test]
@@ -297,5 +322,8 @@ fn unsupported_codec_is_refused_not_faked() {
     let Some(b) = backend() else { return };
     let mut cfg = decoder_config(OutputPreference::Any);
     cfg.codec = Codec::Vp8;
-    assert_eq!(b.open_video_decoder(cfg).err().unwrap().kind, ErrorKind::Unsupported);
+    assert_eq!(
+        b.open_video_decoder(cfg).err().unwrap().kind,
+        ErrorKind::Unsupported
+    );
 }

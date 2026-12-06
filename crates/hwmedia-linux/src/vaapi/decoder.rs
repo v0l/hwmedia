@@ -235,7 +235,7 @@ impl H264Decoder {
         let count = sps.dpb_frames() as usize + 1 + SPARE_SURFACES;
         let pool = SurfacePool::new(&self.dev, w, h, count)?;
         let mut ids = pool.ids();
-        let ctx = Context::new(&self.dev, &self.config, w as u32, h as u32, &mut ids)?;
+        let ctx = Context::new(&self.dev, &self.config, w, h, &mut ids)?;
         self.ctx = Some(ctx);
         self.pool = Some(pool);
         self.active = Some(key);
@@ -244,11 +244,12 @@ impl H264Decoder {
         let color = self.color_of(sps);
         self.display = display;
         self.color = color;
-        self.events.push_back(Event::FormatChanged(OutputFormat::Video {
-            width: display.0,
-            height: display.1,
-            color,
-        }));
+        self.events
+            .push_back(Event::FormatChanged(OutputFormat::Video {
+                width: display.0,
+                height: display.1,
+                color,
+            }));
         Ok(())
     }
 
@@ -315,8 +316,8 @@ impl H264Decoder {
                     let cycle = (abs - 1) / cycle_len;
                     let in_cycle = ((abs - 1) % cycle_len) as usize;
                     let sum: i32 = sps.offset_for_ref_frame.iter().sum();
-                    expected = cycle * sum
-                        + sps.offset_for_ref_frame[..=in_cycle].iter().sum::<i32>();
+                    expected =
+                        cycle * sum + sps.offset_for_ref_frame[..=in_cycle].iter().sum::<i32>();
                 }
                 if sh.nal_ref_idc == 0 {
                     expected += sps.offset_for_non_ref_pic;
@@ -329,8 +330,7 @@ impl H264Decoder {
                 if sh.idr {
                     0
                 } else {
-                    2 * (frame_num_offset + sh.frame_num as i32)
-                        - i32::from(sh.nal_ref_idc == 0)
+                    2 * (frame_num_offset + sh.frame_num as i32) - i32::from(sh.nal_ref_idc == 0)
                 }
             }
         };
@@ -372,25 +372,30 @@ impl H264Decoder {
             .collect()
     }
 
-    fn ref_lists(
-        &self,
-        sh: &SliceHeader,
-        sps: &Sps,
-        cur_poc: i32,
-    ) -> [Vec<Option<RefEntry>>; 2] {
+    fn ref_lists(&self, sh: &SliceHeader, sps: &Sps, cur_poc: i32) -> [Vec<Option<RefEntry>>; 2] {
         let entries = self.ref_entries();
-        let mut short: Vec<RefEntry> = entries.iter().filter(|e| e.long.is_none()).copied().collect();
-        let mut long: Vec<RefEntry> = entries.iter().filter(|e| e.long.is_some()).copied().collect();
+        let mut short: Vec<RefEntry> = entries
+            .iter()
+            .filter(|e| e.long.is_none())
+            .copied()
+            .collect();
+        let mut long: Vec<RefEntry> = entries
+            .iter()
+            .filter(|e| e.long.is_some())
+            .copied()
+            .collect();
         long.sort_by_key(|e| e.pic_num);
         let mut lists: [Vec<RefEntry>; 2] = [Vec::new(), Vec::new()];
         if sh.slice_type == SLICE_P {
-            short.sort_by(|a, b| b.pic_num.cmp(&a.pic_num));
+            short.sort_by_key(|e| std::cmp::Reverse(e.pic_num));
             lists[0] = short.iter().chain(long.iter()).copied().collect();
         } else if sh.slice_type == SLICE_B {
-            let mut before: Vec<RefEntry> = short.iter().filter(|e| e.poc < cur_poc).copied().collect();
-            let mut after: Vec<RefEntry> = short.iter().filter(|e| e.poc >= cur_poc).copied().collect();
-            before.sort_by(|a, b| b.poc.cmp(&a.poc));
-            after.sort_by(|a, b| a.poc.cmp(&b.poc));
+            let mut before: Vec<RefEntry> =
+                short.iter().filter(|e| e.poc < cur_poc).copied().collect();
+            let mut after: Vec<RefEntry> =
+                short.iter().filter(|e| e.poc >= cur_poc).copied().collect();
+            before.sort_by_key(|e| std::cmp::Reverse(e.poc));
+            after.sort_by_key(|e| e.poc);
             lists[0] = before
                 .iter()
                 .chain(after.iter())
@@ -456,7 +461,9 @@ impl H264Decoder {
                 index += 1;
                 let mut k = index;
                 while k < list.len() {
-                    let same = list[k].map(|e| e.surface == target.surface).unwrap_or(false);
+                    let same = list[k]
+                        .map(|e| e.surface == target.surface)
+                        .unwrap_or(false);
                     if same {
                         list.remove(k);
                         break;
@@ -608,7 +615,8 @@ impl H264Decoder {
             }
         }
         let _ = max_frame_num;
-        self.dpb.retain(|f| f.marking != Marking::Unused || f.waiting);
+        self.dpb
+            .retain(|f| f.marking != Marking::Unused || f.waiting);
         self.dpb.push(DpbFrame {
             surface,
             frame_num: cur_frame_num,
@@ -626,7 +634,10 @@ impl H264Decoder {
     }
 
     fn need_key_recovery(&self) -> bool {
-        self.active.is_some() && self.dpb.is_empty() && self.prev_frame_num == 0 && !self.has_decoded()
+        self.active.is_some()
+            && self.dpb.is_empty()
+            && self.prev_frame_num == 0
+            && !self.has_decoded()
     }
 
     fn has_decoded(&self) -> bool {

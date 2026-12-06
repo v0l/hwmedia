@@ -120,7 +120,11 @@ impl SurfacePool {
 impl Drop for SurfacePool {
     fn drop(&mut self) {
         unsafe {
-            (self.dev.va.destroy_surfaces)(self.dev.display, self.ids.as_mut_ptr(), self.ids.len() as i32)
+            (self.dev.va.destroy_surfaces)(
+                self.dev.display,
+                self.ids.as_mut_ptr(),
+                self.ids.len() as i32,
+            )
         };
     }
 }
@@ -265,7 +269,13 @@ impl<'a> MappedImage<'a> {
         let mut format = nv12_format();
         let mut image: Image = unsafe { std::mem::zeroed() };
         let status = unsafe {
-            (dev.va.create_image)(dev.display, &mut format, width as i32, height as i32, &mut image)
+            (dev.va.create_image)(
+                dev.display,
+                &mut format,
+                width as i32,
+                height as i32,
+                &mut image,
+            )
         };
         check(dev, status, "vaCreateImage")?;
         let mut data: *mut c_void = std::ptr::null_mut();
