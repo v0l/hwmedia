@@ -31,3 +31,10 @@ hwmedia-web.workspace = true
 [[test]]
 name = "conformance"
 required-features = ["conformance"]
+
+[[test]]
+name = "conformance_nvidia"
+required-features = ["conformance"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hwmedia-linux.workspace = true
