@@ -27,9 +27,13 @@ mod probe;
 #[cfg(windows)]
 mod queue;
 #[cfg(windows)]
+mod reorder;
+#[cfg(windows)]
 mod samples;
 #[cfg(windows)]
 mod slots;
+#[cfg(windows)]
+mod sps;
 #[cfg(windows)]
 mod video_decoder;
 #[cfg(windows)]

@@ -170,8 +170,14 @@ impl Transform {
         let sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
         unsafe { ManuallyDrop::drop(&mut buffers[0].pEvents) };
         match result {
-            Ok(()) => Ok(sample.map(Pull::Sample).unwrap_or(Pull::Empty)),
-            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Pull::Empty),
+            Ok(()) => {
+                crate::com::trace(&format!("output sample {}", sample.is_some()));
+                Ok(sample.map(Pull::Sample).unwrap_or(Pull::Empty))
+            }
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                crate::com::trace("need more input");
+                Ok(Pull::Empty)
+            }
             Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => Ok(Pull::StreamChange),
             Err(e) => Err(os("ProcessOutput", e)),
         }
@@ -197,6 +203,9 @@ impl Transform {
                 }
                 std::thread::sleep(WAIT_STEP);
             }
+        }
+        unsafe {
+            let _ = self.t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         }
         Ok(false)
     }

@@ -76,7 +76,8 @@ fn main() {
     for round in 0..3 {
         for n in 0..7 {
             let mut c = first.clone();
-            c.pts_us = round * 1_000_000 + n * 1000;
+            c.pts_us = round * 1_000_000 + [0, 3, 1, 2, 6, 4, 5][n as usize] * 1000;
+            c.key = n == 0 && round == 0;
             let r = dec.submit(c);
             println!("rep submit {round} {n} {}", r.is_ok());
         }

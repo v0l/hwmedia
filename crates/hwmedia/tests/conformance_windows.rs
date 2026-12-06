@@ -105,7 +105,7 @@ fn subject(codec: Codec) -> Option<Subject> {
                 c
             }),
             frame: Arc::new(frame),
-            decoder_outputs_sorted: true,
+            decoder_outputs_sorted: false,
         }),
     })
 }
