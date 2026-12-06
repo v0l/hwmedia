@@ -21,6 +21,7 @@ The API, the types, the capability query, a scripted fake backend and a conforma
 | `hwmedia-windows` | Media Foundation and WIC |
 | `hwmedia-linux` | VA-API, NVDEC, NVENC, V4L2 stateless |
 | `hwmedia-web` | Browser WebCodecs |
+| `hwmedia-webos` | LG webOS NDL DirectMedia through dlopen, present only (see `docs/design.md` D22, `docs/webos.md`) |
 
 ## Try it
 

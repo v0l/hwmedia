@@ -386,4 +386,45 @@ A Samsung backend would show `html element` and `gl texture` targets, and on a m
 
 Android TV, Sony and TCL: Sony ships Google TV or Android TV on nearly all of its models and TCL on most of them. Both decode through MediaCodec, so the existing Android backend (D20) is the path and needs no presented output: they return frames like any phone. The work for them is a probe on a real TV (the hardware classification and vendor quirks D20 lists as unverified) and nothing in the common API. Some TCL models run Roku OS and some TVs run Fire TV. Roku OS and Fire OS based sets are not targeted by this project. Fire TV is Android based and may work through the Android backend, but it is unverified and not a goal.
 
-Not done here: any LG or Samsung code. The LG webOS backend, the Samsung Tizen backend and the Android TV probe note are the three follow up issues that this design unblocks. How a Rust or WASM crate reaches the webOS native media API and the Tizen WASM Player, and what `window` holds on webOS 5 and later, are for those slices to find out and write down.
+Not done here: any LG or Samsung code. The LG webOS backend, the Samsung Tizen backend and the Android TV probe note are the three follow up issues that this design unblocks. How a Rust or WASM crate reaches the webOS native media API and the Tizen WASM Player, and what `window` holds on webOS 5 and later, are for those slices to find out and write down. The LG slice is D22.
+
+## D22. LG webOS backend
+
+Crate `hwmedia-webos`. It implements D21 for LG TVs and reads only what the NDL DirectMedia library exports. The facts come from the webosbrew native media guide, the `webos-userland` headers (public domain, the Unlicense) and the SS4S sources (read only, see below). Nothing here has run on a TV.
+
+Decision on the dependency: the backend declares the NDL entry points itself and loads `libNDL_directmedia.so.1` with `dlopen` (the `libloading` crate) at run time, as the Linux NVIDIA backend does. SS4S is not a dependency. Its licence is LGPL 3.0 and the project forbids GPL code, and a C library with its own player model would not give the submit and poll shape. SS4S was used as a reference for call order and the quirks it documents. No SS4S code is copied. The `webos-userland` headers are public domain, so the struct layouts in `ffi.rs` follow them without any licence condition. The system FFmpeg is not linked.
+
+Scope of the first slice: NDL DirectMedia only. The other three feed APIs from the guide are not implemented: playerAPIs (`libplayerAPIs.so.1`, widest format support, hardest API), NDL Esplayer (`libndl-directmedia2.so.1`, webOS 2 and early 3) and lgnc (`liblgncopenapi.so.2`, webOS 1 to 4). A library that exports none of the NDL entry points is `Unsupported`, a library that cannot be opened is `NoHardware`, and a Linux box without the library gets an empty backend (`hwmedia_webos::backend()`), never a panic.
+
+ABI selection: the SONAME is the same on webOS 4 and 5 but the ABI is not. The backend probes symbols, not version numbers. A library that exports `NDL_DirectMediaLoad` and `NDL_DirectMediaUnload` is ABI 2 (webOS 5 and later). One that exports `NDL_DirectVideoOpen` and `NDL_DirectAudioOpen` is ABI 1 (webOS 3.5 and 4). `NDL_DirectAudioRegisterCallback` is recorded as the webOS 7 marker for six channel PCM. The webOS release string is read from `/var/run/nyx/os_info.json` for the log only.
+
+| | ABI 1 | ABI 2 |
+| --- | --- | --- |
+| init | `NDL_DirectMediaInit(app_id, callback)` | `NDL_DirectMediaInit(app_id)` |
+| open | `NDL_DirectVideoOpen`, `NDL_DirectAudioOpen` | `NDL_DirectMediaSetWindowId`, then one `NDL_DirectMediaLoad` for video and audio together |
+| feed | `NDL_DirectVideoPlay(buf, size)`, `NDL_DirectAudioPlay(buf, size)` | the same with a `pts` argument |
+| picture | `NDL_DirectVideoSetArea(x, y, w, h)` | the exported window id, set before load |
+| reset | close and open again | `NDL_DirectVideoFlushRenderBuffer` |
+| video | H.264 only | H.264, HEVC, VP9, AV1 |
+| audio | AAC (ADTS framing) | Opus |
+
+Capability table the backend reports (fixed by ABI, not measured per TV, see the unverified list):
+
+| ABI | video | audio | target | clock |
+| --- | --- | --- | --- | --- |
+| 1 | h264 to 1920x1080, 8 bit | aac, 4 to 64 kHz, 2 channels | layer | platform |
+| 2 | h264, hevc, vp9, av1 to 3840x2160, 8 and 10 bit | opus, 8 to 48 kHz, 6 channels | layer | platform |
+
+Every entry is `present` only. `can_deliver_frames` is false for all of them, so `open_video_decoder` is refused in the capability layer. The application clock owner is not offered. Audio uses the default target and never returns PCM. PCM through NDL (`NDL_DIRECTAUDIO_PCM_INFO_T`) is not offered either, because D21 defines presented audio as compressed input.
+
+Layer target: on ABI 2 `window` must hold the exported window id (`wl_webos_exported`, which SDL-webOS creates) and an open without it is `Unsupported`. NDL v2 has no rectangle call in the header, so on ABI 2 `x, y, width, height` are validated and kept but not sent: the rectangle is the exported window's own source and destination rectangle, which the application sets through the window system. On ABI 1 the rectangle goes to `NDL_DirectVideoSetArea`. `set_target` repeats the same call. Whether this split matches real firmware is unverified.
+
+Instance model: one video and one audio instance at a time, because NDL has one global session (a second open is `ResourceLimit`). Each instance holds a bounded queue of 16 chunks. `submit` only queues. `poll` feeds the queue to NDL without blocking, holding the head back while the render queue length (ABI 2) or the free audio buffer is not enough, and it reports `Started` and `FirstFramePresented` on the first accepted chunk and `Ended` then `Flushed` once the render queue is empty (video) or the audio buffer is empty again (ABI 2 audio). On ABI 1 the drain check cannot be made and flush completes as soon as the queue is fed. The platform pts is the chunk pts minus the first pts after open or reset, in microseconds. NDL's own unit for that argument is unverified. `FirstFramePresented` is the moment NDL accepted the first chunk, not a confirmed picture on screen. Raw AAC chunks on ABI 1 get an ADTS header built from the `AudioSpecificConfig` side data. Chunks that already start with an ADTS sync word pass unchanged.
+
+Fake library: `crates/hwmedia-webos/fake/ndl.rs` is a Rust `cdylib` with the same exported names, built at test time per flavour (ABI 1, ABI 2 with the callback symbol, ABI 2 without it, and a library with no NDL symbols). It records every call with its arguments, accepts failure injection per call name and exposes render queue and audio buffer levels. The backend loads it through the same `Library::new` path as the real one, using the `HWMEDIA_WEBOS_NDL` override. The tests run `conformance::run_presented` against both ABIs and check feed order, pts, flush draining, back pressure, reset, rectangle calls, ADTS wrapping, failure on init, load and play, and drop order.
+
+Packaging: the webosbrew toolchain is `arm-webos-linux-gnueabi` (32 bit ARM, glibc), so the Rust target is `armv7-unknown-linux-gnueabihf` linked with the webosbrew cross gcc, and `scripts/webos-ipk.sh` builds the `tv_check` example for it and packs an ipk with `ares-package` as a native app (`appinfo.json` of type `native`). Whether a given TV needs a soft float target or aarch64 is unverified and must be read from the TV's `uname -m` and the ELF attributes of a system binary before the first run. `docs/webos.md` has the run procedure.
+
+Verified here (Linux, no TV): the fake library tests listed above, both conformance runs, ADTS and elementary stream splitter unit tests, the clean probe failure on a normal Linux box, `tv_check` run end to end against both fake flavours, and the workspace builds for Windows, Apple, Android and web targets with the crate empty on them.
+
+Not verified, and needs a person at the TV: any decode on a real TV, every NDL release and SoC, whether ABI detection by symbol holds on webOS 4, 5, 6 to 11, the capability numbers (sizes, codecs, bit depth, audio rates), the struct layouts against a real library, placing the video layer (exported window and `SetArea`), `FirstFramePresented` timing, audio output and its sync with video, latency, pts units, HDR, Opus channel mapping, the ARM target and the ipk install. The tv_check program is the way to find out.

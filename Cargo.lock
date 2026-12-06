@@ -153,6 +153,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwmedia-webos"
+version = "0.1.0"
+dependencies = [
+ "hwmedia",
+ "hwmedia-core",
+ "libloading",
+]
+
+[[package]]
 name = "hwmedia-windows"
 version = "0.1.0"
 dependencies = [
