@@ -129,6 +129,35 @@ fn check_video(codec: Codec) {
 }
 
 #[test]
+fn android_native_output_is_a_hardware_buffer() {
+    let key = key_chunk(Codec::H264);
+    let mut decoder = hwmedia_android::backend()
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::H264,
+            width: W,
+            height: H,
+            output: hwmedia::OutputPreference::Native,
+            allow_not_hardware: true,
+            ..Default::default()
+        })
+        .expect("open native decoder");
+    assert!(decoder.submit(key).is_ok());
+    let id = decoder.flush().unwrap();
+    let frames = drain_until_flushed(decoder.as_mut(), id);
+    assert_eq!(frames.len(), 1);
+    match &frames[0].data {
+        FrameData::Native(native) => {
+            assert_eq!(native.kind, hwmedia::NativeKind::AHardwareBuffer);
+            assert_ne!(native.handle, 0);
+        }
+        other => panic!("expected a native frame, got {other:?}"),
+    }
+    let held = frames.into_iter().next().unwrap();
+    decoder.close();
+    drop(held);
+}
+
+#[test]
 fn android_encoder_flush_counts() {
     let mut config = encoder_config(Codec::H264);
     config.rate_control = RateControl::Vbr;

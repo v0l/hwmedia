@@ -1,5 +1,4 @@
 use std::marker::PhantomData;
-use std::ptr;
 
 use hwmedia_core::{Chunk, Event, FlushId, Instance, Result, SubmitError};
 
@@ -24,7 +23,7 @@ pub(crate) fn open<A: Adapter>(
     keyed: bool,
     is_key: fn(&A::In) -> bool,
 ) -> Result<McInstance<A>> {
-    codec.configure(&format, ptr::null_mut(), encode)?;
+    codec.configure(&format, adapter.window(), encode)?;
     codec.start()?;
     let worker = Worker::spawn(INPUT_CAPACITY, OUTPUT_CAPACITY, keyed, move |link| {
         run(link, codec, adapter, format, encode)

@@ -8,6 +8,7 @@ use crate::engine::{Adapter, Piece};
 use crate::ffi::{Format, OutputInfo, FLAG_CONFIG, FLAG_KEY};
 use crate::formats::{color_of, mime, COLOR_PLANAR, COLOR_SEMI_PLANAR};
 use crate::nal::{split_annex_b, split_length_prefixed, to_annex_b, to_length_prefixed, Family};
+use crate::native::Reader;
 
 fn family(codec: &MediaCodec) -> Option<Family> {
     match codec {
@@ -56,17 +57,23 @@ pub(crate) struct VideoDecoderAdapter {
     output: OutputPreference,
     width: u32,
     height: u32,
+    reader: Option<Reader>,
 }
 
 impl VideoDecoderAdapter {
-    pub(crate) fn new(config: &VideoDecoderConfig) -> Self {
-        Self {
+    pub(crate) fn new(config: &VideoDecoderConfig) -> hwmedia_core::Result<Self> {
+        let reader = match config.output {
+            OutputPreference::Native => Some(Reader::new(config.width, config.height)?),
+            _ => None,
+        };
+        Ok(Self {
             family: family(&config.codec),
             packaging: config.packaging,
             output: config.output,
             width: config.width,
             height: config.height,
-        }
+            reader,
+        })
     }
 }
 
@@ -97,6 +104,18 @@ impl Adapter for VideoDecoderAdapter {
         info: &OutputInfo,
         format: &Format,
     ) -> hwmedia_core::Result<Option<VideoFrame>> {
+        if let Some(reader) = self.reader.as_mut() {
+            let (w, h) = crop_size(format, self.width, self.height);
+            return Ok(Some(VideoFrame {
+                width: w as u32,
+                height: h as u32,
+                pts_us: info.pts_us,
+                duration_us: None,
+                color: color_of(format),
+                hdr: None,
+                data: reader.next_frame()?,
+            }));
+        }
         let (native, planes, width, height) = read_planes(data, format, self.width, self.height)?;
         let (format_out, planes) = match self.output {
             OutputPreference::Cpu(want) if want != native => {
@@ -125,6 +144,26 @@ impl Adapter for VideoDecoderAdapter {
             height: h as u32,
             color: color_of(format),
         })
+    }
+
+    fn wants_data(&self) -> bool {
+        self.reader.is_none()
+    }
+
+    fn render(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    fn window(&self) -> *mut ndk_sys::ANativeWindow {
+        self.reader
+            .as_ref()
+            .map_or(std::ptr::null_mut(), Reader::window)
+    }
+
+    fn started(&mut self, _codec: &mut crate::ffi::Codec) {
+        if let Some(reader) = self.reader.as_mut() {
+            reader.drop_pending();
+        }
     }
 }
 

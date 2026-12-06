@@ -3,8 +3,8 @@ use std::sync::{Arc, OnceLock};
 use hwmedia_core::{
     AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend, Capabilities,
     ConfigInfo, Direction, Error, ImageDecoder, ImageDecoderConfig, ImageEncoder,
-    ImageEncoderConfig, Implementation, Layer, Media, OutputPreference, Result, VideoDecoder,
-    VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
+    ImageEncoderConfig, Implementation, Layer, Media, Result, VideoDecoder, VideoDecoderConfig,
+    VideoEncoder, VideoEncoderConfig,
 };
 
 use crate::audio::{AudioDecoderAdapter, AudioEncoderAdapter};
@@ -100,14 +100,8 @@ impl Backend for AndroidBackend {
 
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
         self.caps.check(Media::Video, Direction::Decode, &config)?;
-        if config.output == OutputPreference::Native {
-            return Err(Error::unsupported(
-                Layer::Backend,
-                "native output is not offered by this decoder yet",
-            ));
-        }
         let format = crate::video::decoder_format(&config)?;
-        let adapter = VideoDecoderAdapter::new(&config);
+        let adapter = VideoDecoderAdapter::new(&config)?;
         Ok(Box::new(self.start(
             Direction::Decode,
             &config,

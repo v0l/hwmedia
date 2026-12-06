@@ -189,15 +189,19 @@ impl Codec {
         Ok(())
     }
 
-    pub fn restart_with(&mut self, format: &Format, encode: bool) -> Result<()> {
+    pub fn restart_with(
+        &mut self,
+        format: &Format,
+        window: *mut ANativeWindow,
+        encode: bool,
+    ) -> Result<()> {
         let name = self
             .name()
             .ok_or_else(|| Error::platform(0, "codec has no name"))?;
-        let mut fresh = Self::named(&name)?;
-        fresh.configure(format, ptr::null_mut(), encode)?;
-        fresh.start()?;
+        let fresh = Self::named(&name)?;
         *self = fresh;
-        Ok(())
+        self.configure(format, window, encode)?;
+        self.start()
     }
 
     pub fn dequeue_input(&mut self, timeout_us: i64) -> Result<Option<usize>> {

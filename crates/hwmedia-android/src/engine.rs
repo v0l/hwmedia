@@ -40,6 +40,10 @@ pub(crate) trait Adapter: Send + 'static {
 
     fn started(&mut self, _codec: &mut Codec) {}
 
+    fn window(&self) -> *mut ndk_sys::ANativeWindow {
+        std::ptr::null_mut()
+    }
+
     fn render(&self) -> bool {
         false
     }
@@ -197,7 +201,7 @@ impl<A: Adapter> State<A> {
     }
 
     fn restart(&mut self, codec: &mut Codec) -> hwmedia_core::Result<()> {
-        codec.restart_with(&self.config, self.encode)?;
+        codec.restart_with(&self.config, self.adapter.window(), self.encode)?;
         self.submitted = 0;
         self.eos_seen = false;
         self.adapter.started(codec);

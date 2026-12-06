@@ -9,6 +9,7 @@ mod formats;
 mod images;
 mod instance;
 mod nal;
+mod native;
 mod pipeline;
 mod probe;
 mod queue;
