@@ -98,6 +98,29 @@ Verified and not verified on this TV:
 | H.264, Opus, flush, picture, sound, A/V sync | UNVERIFIED |
 | HEVC, VP9, AV1, 4K, HDR, AAC, V1 ABI, webOS below 11, playerAPIs | UNVERIFIED |
 
+## LG TV 4 V4L2 decoder path
+
+A separate route that needs no app identity: the kernel's own stateful V4L2 decoder. Run 8 (read only, open, `VIDIOC_QUERYCAP`, `VIDIOC_ENUM_FMT`) on `/dev/video21`:
+
+```
+driver vdec-decoder card LG SoC Video Decoder bus platform:lgsoc-vdec-decoder caps 0x84204000
+capture_mplane: NM12, NV12, LFBC (LG private frame buffer compression)
+output_mplane: H264 H263 MPG1 MPG2 MPG4 VP80 VP90 HEVC AV01 VVC1 FLV1
+```
+
+These are the plain compressed formats, not the `_SLICE` ones, so it is the stateful model and needs no `/dev/media*` node. The new crate `hwmedia-v4l2` drives it through the hwmedia `Backend` API (`open_video_decoder`, NV12 CPU frames, submit and poll, flush through `VIDIOC_DECODER_CMD`) and `crates/hwmedia-v4l2/examples/v4l2_decode.rs` decodes an Annex B H.264 file to raw NV12.
+
+Run 9 and 10 (640x360 H.264, 60 access units, `/dev/video21`, no window, nothing on screen):
+
+```
+probe ok: device /dev/video21
+Video Decode h264 Hardware 4096x4096 1 frames   (vp8, vp9, hevc, av1 the same)
+sample: 60 access units
+decoder open ok
+```
+
+Run 9 stopped at `height 360 is above the largest supported 16`, a bug in reading the stepwise frame size range, fixed with a regression test. Run 10 opened the decoder (S_FMT on both queues, REQBUFS, event subscription, STREAMON on the output queue) and the telnet session dropped while feeding the first access unit. The TV stayed up (uptime 15412 s afterwards, ping fine), no process of the test was left and the output file was empty. No frame was decoded, so the V4L2 decode path is UNVERIFIED. The probable cause is that the decoder only starts its capture queue on the `SOURCE_CHANGE` event and a blocking step was in the poll loop, but this is a guess until a run logs the point of the stall.
+
 ## Build the ipk
 
 You need the webosbrew native toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`, run its `relocate-sdk.sh`) and `ares-package` (ares-cli-rs or the official `@webos-tools/cli`).

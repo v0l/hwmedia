@@ -141,6 +141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwmedia-v4l2"
+version = "0.1.0"
+dependencies = [
+ "hwmedia-core",
+]
+
+[[package]]
 name = "hwmedia-web"
 version = "0.1.0"
 dependencies = [
