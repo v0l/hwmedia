@@ -1,12 +1,12 @@
 # Running the webOS check on a TV
 
-Nothing in this crate has run on a TV. This page is the exact procedure for the person who owns one, to run when they decide to. The design and the list of what is unverified are in `docs/design.md` (D22).
+Nothing in this crate has decoded on a TV yet. A first set of runs on an LG C4 got as far as probing the library and failed when the process asked SDL for a window, see "LG TV 4 findings, UNVERIFIED" below. The design and the list of what is unverified are in `docs/design.md` (D22).
 
 ## What the program does
 
-`tv_check` probes the NDL library, prints the capability table, opens a presented H.264 decoder on a layer and a presented AAC decoder, feeds 10 seconds of test pattern and a sine tone, flushes, and writes every step with a millisecond stamp to a log file. Exit code 0 means NDL accepted everything and `Started` and `FirstFramePresented` arrived. Whether a picture is on screen and sound plays is for you to see and hear.
+`tv_check` probes the NDL library, prints the capability table, opens a presented H.264 decoder on a layer and a presented Opus decoder, feeds up to 10 seconds of test pattern and a sine tone, flushes, and writes every step with a millisecond stamp to a log file. `HWMEDIA_TV_STEP` picks `window` (open the video and hold it 3 s), `video`, `audio` or `both` (default), and `HWMEDIA_TV_SECONDS` limits the sample length. Exit code 0 means NDL accepted everything and `Started` and `FirstFramePresented` arrived. Whether a picture is on screen and sound plays is for you to see and hear.
 
-On a webOS 5 or later TV the program opens the AAC audio and the library offers Opus only, so the log will say the audio open failed and the run continues with video only. That is the expected result there.
+On a webOS 5 or later TV the library offers Opus only, so the audio sample is Opus. AAC is not named anywhere in the C4 impl library.
 
 ## Samples
 
@@ -14,7 +14,58 @@ On a webOS 5 or later TV the program opens the AAC audio and the library offers 
 scripts/webos-samples.sh /tmp/hwmedia-samples
 ```
 
-This writes `sample.h264` (1280x720, Main profile, Annex B, no B frames) and `sample.aac` (ADTS, 48 kHz stereo) using ffmpeg on the build machine only. Copy both to the TV folder named below.
+This writes `sample.h264` (1280x720, Main profile, Annex B, no B frames) and `sample.opus` (Ogg Opus, 48 kHz stereo, 20 ms frames, 440 Hz sine) using ffmpeg on the build machine only. Copy both to the TV folder named below.
+
+## Build for the C4 (webOS 11, 32 bit soft float ARM)
+
+The C4 kernel is aarch64 but its whole userland is 32 bit ARM with the soft float ABI (interpreter `/lib/ld-linux.so.3`, glibc 2.39). The Rust target is `armv7-unknown-linux-gnueabi`, not the hard float one.
+
+```sh
+sudo apt install gcc-arm-linux-gnueabi libc6-dev-armel-cross
+rustup target add armv7-unknown-linux-gnueabi
+CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc \
+  cargo build --release --target armv7-unknown-linux-gnueabi -p hwmedia-webos --example tv_check
+arm-linux-gnueabi-strip target/armv7-unknown-linux-gnueabi/release/examples/tv_check
+```
+
+The result is a 462 KB PIE that needs only libgcc_s, libc and ld-linux. `scripts/webos-run-on-tv.sh` does the build, serves the three files over a short lived local http server, runs the binary on a TV with a root telnet or ssh shell and cleans up.
+
+## LG TV 4 findings, UNVERIFIED
+
+Test on 6 Dec, OLED65C44LA, webOS 11.2.0, 7 runs of the binary through the telnet root shell, files pulled with wget into `/tmp/hwmedia`. Nothing was seen or heard on the TV: no picture and no sound has been confirmed. Window creation, H.264 and Opus playback are UNVERIFIED.
+
+What worked on the TV:
+
+```
+probe ok: library libNDL_directmedia.so.1 abi V2 release Some("11.2.0") multichannel callback true
+Video Decode h264 Hardware 3840x2160 present   (hevc, vp9, av1 the same)
+Audio Decode opus Hardware present
+```
+
+What failed, in order:
+
+| Run | Change | Result |
+| --- | --- | --- |
+| 1 | no window id, no SDL | `video open failed: NDL DirectMedia v2 needs the exported window id`; NDL itself then logged `fail creating exported window : no video device` |
+| 2 | SDL_Init(VIDEO) from the backend, then exported window | SDL video started on wayland-0 and the TV logged `exportedwindow create fail : no SDL windows` |
+| 3 to 6 | hidden SDL_CreateWindow first, empty or set `APPID` | segfault inside SDL `Wayland_CreateWindow` at `wl_webos_shell_get_shell_surface` (with `APPID` set SDL also registers itself through luna) |
+| 7 | audio only, no window code | segfault before the first log line after the sample load, so NDL's own init also needs an app identity |
+
+The run 2 variant without `APPID` stopped earlier with `NDL_DirectMediaInit failed` because NDL needs a non empty app id.
+
+Cause, from reading the TV (read only): real native apps are started by `sam` (the application manager) with a JSON launch payload (`event launch`, `appId`, `@system_native_app`) and run with `XDG_RUNTIME_DIR=/tmp/xdg`, `SDL_VIDEODRIVER=wayland`, `QT_WAYLAND_SHELL_INTEGRATION=webos` and the app registered under its appId. A process started from the telnet shell has none of that, so `wl_webos_shell_get_shell_surface` has no app to bind. The backend now detects this: before it calls SDL it forks a probe child, and a crash in the child becomes an `Unsupported` error that names the socket and the missing registration, never a crashed process.
+
+Options from here: install the binary as a developer app (needs Developer Mode reopened on the TV by its owner, then `ares-install` and `ares-launch` with `scripts/webos-ipk.sh`), or use a different video path. Both are for the TV owner to decide.
+
+Verified and not verified on this TV:
+
+| Item | State |
+| --- | --- |
+| NDL library load, V2 ABI detection, release string | verified |
+| capability table from a real library | verified (static table, not measured per codec) |
+| creating the exported window from a telnet shell | fails, see above |
+| H.264, Opus, flush, picture, sound, A/V sync | UNVERIFIED |
+| HEVC, VP9, AV1, 4K, HDR, AAC, V1 ABI, webOS below 11, playerAPIs | UNVERIFIED |
 
 ## Build the ipk
 
@@ -25,7 +76,7 @@ export WEBOS_SDK=$HOME/arm-webos-linux-gnueabi_sdk-buildroot
 scripts/webos-ipk.sh
 ```
 
-The ipk lands in `target/webos`. If your TV is not 32 bit ARM hard float, set `WEBOS_RUST_TARGET` and point the linker at a matching compiler.
+The ipk lands in `target/webos`. The default target is `armv7-unknown-linux-gnueabi`. Without `WEBOS_SDK` the script links with the Debian cross compiler `arm-linux-gnueabi-gcc`. Set `WEBOS_RUST_TARGET` for another TV.
 
 ## Install and run on a rooted TV
 
@@ -43,7 +94,7 @@ APPID=org.hwmedia.tvcheck HWMEDIA_WEBOS_WINDOW=<exported window id> \
   /media/developer/org.hwmedia.tvcheck/tv_check /media/developer/hwmedia /media/developer/hwmedia/tv_check.log
 ```
 
-Environment: `APPID` is the app id NDL wants, `HWMEDIA_WEBOS_WINDOW` is the exported window id (required on webOS 5 and later, an app has to create the exported window first, for example through SDL-webOS), `HWMEDIA_WEBOS_NDL` overrides the library path, `HWMEDIA_WEBOS_WIDTH` and `HWMEDIA_WEBOS_HEIGHT` describe the sample (default 1280 and 720).
+Environment: `APPID` is the app id the TV's SDL registers (leave it unset when not run as an app, it changes the SDL window path), `HWMEDIA_WEBOS_APPID` is the app id given to NDL only, `HWMEDIA_WEBOS_WINDOW` is an exported window id the application made itself (without it the backend creates and owns one through the TV's SDL, loaded at run time), `HWMEDIA_WEBOS_SDL` overrides the SDL library path, `HWMEDIA_WEBOS_NDL` overrides the NDL library path, `HWMEDIA_WEBOS_WIDTH` and `HWMEDIA_WEBOS_HEIGHT` describe the sample (default 1280 and 720).
 
 Read the log:
 
