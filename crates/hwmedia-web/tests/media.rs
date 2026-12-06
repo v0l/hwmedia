@@ -108,6 +108,7 @@ async fn opus_round_trip() {
             sample_rate: 48000,
             channels: 2,
             side_data: Vec::new(),
+            sample_format: None,
             allow_not_hardware: true,
         })
         .unwrap();
