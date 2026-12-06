@@ -302,7 +302,7 @@ Verified on the M1 Pro, macOS 26 (2026-11): fmt and clippy with warnings denied 
 
 Not verified: running on an iOS device or simulator (only the builds were done, no simulator was booted); HEIC and AVIF behaviour on older macOS versions; HEIC round trips with alpha, which the suite does not cover; whether ImageIO really uses the hardware HEVC block, since the OS does not say.
 
-## D19. Android MediaCodec backend
+## D20. Android MediaCodec backend
 
 Location: `crates/hwmedia-android/`. The crate is `#![cfg(target_os = "android")]` and its dependencies sit under the android target table, so it is an empty crate elsewhere. Bindings: `ndk-sys` (MIT OR Apache-2.0) for the raw `AMediaCodec`, `AMediaFormat`, `AImageReader` and `AHardwareBuffer` calls. The `ndk` crate wraps the same calls and was read: its `MediaCodec` borrows buffers from the codec with lifetimes that do not fit a worker that owns the codec, and its async callback needs API 28 in every build. `mediacodec` (MIT, 0.1.2, 2022) goes through JNI and needs a Java VM, which this crate must not need at run time. So `ffi.rs` is a thin wrapper of our own over `ndk-sys`. Symbols newer than the build API level (`AMediaCodecStore_*`, `ACodecVideoCapabilities_*`, `AImageDecoder_*`, `AndroidBitmap_compress`) are resolved with `libloading` at run time, so one binary runs on older devices.
 
