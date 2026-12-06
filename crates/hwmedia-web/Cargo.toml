@@ -28,7 +28,9 @@ features = [
   "AudioData", "AudioDataInit", "AudioDataCopyToOptions", "AudioSampleFormat",
   "ImageDecoder", "ImageDecoderInit", "ImageDecodeResult", "ImageDecodeOptions",
   "HardwareAcceleration", "CodecState", "BitrateMode", "LatencyMode",
-  "VideoColorSpace", "VideoColorSpaceInit",
+  "VideoColorSpace", "VideoColorSpaceInit", "VideoColorPrimaries", "VideoTransferCharacteristics",
+  "VideoMatrixCoefficients", "VideoEncoderBitrateMode", "DomRectReadOnly", "DomRectInit",
+  "ImageDecodeOptions", "VideoFrameMetadata",
 ]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
