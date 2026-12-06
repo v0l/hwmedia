@@ -116,6 +116,122 @@ fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
     frames
 }
 
+#[test]
+fn hevc_encode_round_trips_through_the_decoder() {
+    let Some(b) = backend() else { return };
+    if b.capabilities()
+        .find(Media::Video, Direction::Encode, &Codec::Hevc)
+        .is_empty()
+    {
+        panic!("HWMEDIA_VAAPI_TESTS is set but the capability table has no hevc Encode entry");
+    }
+    for rate_control in [
+        hwmedia_core::RateControl::Cbr,
+        hwmedia_core::RateControl::Vbr,
+        hwmedia_core::RateControl::ConstantQuality,
+    ] {
+        round_trip(&b, rate_control);
+    }
+}
+
+fn round_trip(b: &VaapiBackend, rate_control: hwmedia_core::RateControl) {
+    let (w, h) = (330u32, 250u32);
+    let source = |n: u32| -> Vec<u8> {
+        let mut data = vec![128u8; (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                data[(y * w + x) as usize] = ((x + n * 3) * 2 % 180 + y % 40 + 20) as u8;
+            }
+        }
+        data
+    };
+    let mut enc = b
+        .open_video_encoder(hwmedia_core::VideoEncoderConfig {
+            codec: Codec::Hevc,
+            width: w,
+            height: h,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            bitrate_bps: 4_000_000,
+            rate_control,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut chunks = Vec::new();
+    for n in 0..20u32 {
+        let frame = VideoFrame {
+            width: w,
+            height: h,
+            pts_us: i64::from(n) * 33_333,
+            duration_us: None,
+            color: Default::default(),
+            hdr: None,
+            data: FrameData::Cpu {
+                format: PixelFormat::Nv12,
+                planes: vec![hwmedia_core::Plane {
+                    data: source(n),
+                    stride: w as usize,
+                }],
+            },
+        };
+        assert!(enc
+            .submit(hwmedia_core::VideoEncoderInput {
+                frame,
+                key_frame: n == 10,
+            })
+            .is_ok());
+        while let Some(e) = enc.poll() {
+            match e {
+                Event::Output(c) => chunks.push(c),
+                Event::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(chunks.len(), 20);
+    assert!(chunks[0].key && chunks[10].key && !chunks[5].key);
+    let mut dec = b
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::Hevc,
+            width: w,
+            height: h,
+            output: OutputPreference::Cpu(PixelFormat::Nv12),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut frames = Vec::new();
+    for c in chunks {
+        assert!(dec.submit(c).is_ok());
+        while let Some(e) = dec.poll() {
+            match e {
+                Event::Output(f) => frames.push(f),
+                Event::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+    }
+    let id = dec.flush().unwrap();
+    while let Some(e) = dec.poll() {
+        match e {
+            Event::Output(f) => frames.push(f),
+            Event::Flushed(got) if got == id => break,
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(frames.len(), 20);
+    for (n, f) in frames.iter().enumerate() {
+        assert_eq!((f.width, f.height), (w, h));
+        assert_eq!(f.pts_us, n as i64 * 33_333);
+        let FrameData::Cpu { planes, .. } = &f.data else {
+            panic!("cpu frame expected")
+        };
+        let luma = (w * h) as usize;
+        let p = psnr(&planes[0].data[..luma], &source(n as u32)[..luma]);
+        assert!(p > 40.0, "{rate_control:?} frame {n} luma PSNR {p:.2} dB");
+    }
+}
+
 fn psnr(a: &[u8], b: &[u8]) -> f64 {
     let mse = a
         .iter()

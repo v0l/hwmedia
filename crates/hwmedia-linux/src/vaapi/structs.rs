@@ -365,6 +365,105 @@ pub struct IqMatrixHevc {
     pub reserved: [u32; PADDING_LOW],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncSequenceHevc {
+    pub general_profile_idc: u8,
+    pub general_level_idc: u8,
+    pub general_tier_flag: u8,
+    pub intra_period: u32,
+    pub intra_idr_period: u32,
+    pub ip_period: u32,
+    pub bits_per_second: u32,
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub seq_fields: u32,
+    pub log2_min_luma_coding_block_size_minus3: u8,
+    pub log2_diff_max_min_luma_coding_block_size: u8,
+    pub log2_min_transform_block_size_minus2: u8,
+    pub log2_diff_max_min_transform_block_size: u8,
+    pub max_transform_hierarchy_depth_inter: u8,
+    pub max_transform_hierarchy_depth_intra: u8,
+    pub pcm_sample_bit_depth_luma_minus1: u32,
+    pub pcm_sample_bit_depth_chroma_minus1: u32,
+    pub log2_min_pcm_luma_coding_block_size_minus3: u32,
+    pub log2_max_pcm_luma_coding_block_size_minus3: u32,
+    pub vui_parameters_present_flag: u8,
+    pub vui_fields: u32,
+    pub aspect_ratio_idc: u8,
+    pub sar_width: u32,
+    pub sar_height: u32,
+    pub vui_num_units_in_tick: u32,
+    pub vui_time_scale: u32,
+    pub min_spatial_segmentation_idc: u16,
+    pub max_bytes_per_pic_denom: u8,
+    pub max_bits_per_min_cu_denom: u8,
+    pub scc_fields: u32,
+    pub reserved: [u32; PADDING_MEDIUM - 1],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncPictureHevc {
+    pub decoded_curr_pic: PictureHevc,
+    pub reference_frames: [PictureHevc; 15],
+    pub coded_buf: u32,
+    pub collocated_ref_pic_index: u8,
+    pub last_picture: u8,
+    pub pic_init_qp: u8,
+    pub diff_cu_qp_delta_depth: u8,
+    pub pps_cb_qp_offset: i8,
+    pub pps_cr_qp_offset: i8,
+    pub num_tile_columns_minus1: u8,
+    pub num_tile_rows_minus1: u8,
+    pub column_width_minus1: [u8; 19],
+    pub row_height_minus1: [u8; 21],
+    pub log2_parallel_merge_level_minus2: u8,
+    pub ctu_max_bitsize_allowed: u8,
+    pub num_ref_idx_l0_default_active_minus1: u8,
+    pub num_ref_idx_l1_default_active_minus1: u8,
+    pub slice_pic_parameter_set_id: u8,
+    pub nal_unit_type: u8,
+    pub pic_fields: u32,
+    pub hierarchical_level_plus1: u8,
+    pub va_byte_reserved: u8,
+    pub scc_fields: u16,
+    pub reserved: [u32; 15],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncSliceHevc {
+    pub slice_segment_address: u32,
+    pub num_ctu_in_slice: u32,
+    pub slice_type: u8,
+    pub slice_pic_parameter_set_id: u8,
+    pub num_ref_idx_l0_active_minus1: u8,
+    pub num_ref_idx_l1_active_minus1: u8,
+    pub ref_pic_list0: [PictureHevc; 15],
+    pub ref_pic_list1: [PictureHevc; 15],
+    pub luma_log2_weight_denom: u8,
+    pub delta_chroma_log2_weight_denom: i8,
+    pub delta_luma_weight_l0: [i8; 15],
+    pub luma_offset_l0: [i8; 15],
+    pub delta_chroma_weight_l0: [[i8; 2]; 15],
+    pub chroma_offset_l0: [[i8; 2]; 15],
+    pub delta_luma_weight_l1: [i8; 15],
+    pub luma_offset_l1: [i8; 15],
+    pub delta_chroma_weight_l1: [[i8; 2]; 15],
+    pub chroma_offset_l1: [[i8; 2]; 15],
+    pub max_num_merge_cand: u8,
+    pub slice_qp_delta: i8,
+    pub slice_cb_qp_offset: i8,
+    pub slice_cr_qp_offset: i8,
+    pub slice_beta_offset_div2: i8,
+    pub slice_tc_offset_div2: i8,
+    pub slice_fields: u32,
+    pub pred_weight_table_bit_offset: u32,
+    pub pred_weight_table_bit_length: u32,
+    pub reserved: [u32; PADDING_MEDIUM - 2],
+}
+
 pub fn misc_buffer<T: Copy>(kind: u32, payload: &T) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + std::mem::size_of::<T>());
     out.extend_from_slice(&kind.to_ne_bytes());
@@ -417,5 +516,17 @@ mod tests {
             248
         );
         assert_eq!(size_of::<IqMatrixHevc>(), 1016);
+        assert_eq!(size_of::<EncSequenceHevc>(), 116);
+        assert_eq!(std::mem::offset_of!(EncSequenceHevc, seq_fields), 24);
+        assert_eq!(std::mem::offset_of!(EncSequenceHevc, vui_fields), 56);
+        assert_eq!(std::mem::offset_of!(EncSequenceHevc, scc_fields), 84);
+        assert_eq!(size_of::<EncPictureHevc>(), 576);
+        assert_eq!(std::mem::offset_of!(EncPictureHevc, coded_buf), 448);
+        assert_eq!(std::mem::offset_of!(EncPictureHevc, pic_fields), 508);
+        assert_eq!(std::mem::offset_of!(EncPictureHevc, scc_fields), 514);
+        assert_eq!(size_of::<EncSliceHevc>(), 1076);
+        assert_eq!(std::mem::offset_of!(EncSliceHevc, ref_pic_list0), 12);
+        assert_eq!(std::mem::offset_of!(EncSliceHevc, max_num_merge_cand), 1034);
+        assert_eq!(std::mem::offset_of!(EncSliceHevc, slice_fields), 1040);
     }
 }

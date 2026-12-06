@@ -267,6 +267,24 @@ impl H264Encoder {
     }
 
     fn upload(&self, frame: &VideoFrame) -> Result<()> {
+        upload_nv12(
+            &self.dev,
+            self.input.id,
+            self.cfg.width,
+            self.cfg.height,
+            frame,
+        )
+    }
+}
+
+pub fn upload_nv12(
+    dev: &Arc<Device>,
+    target: VaSurfaceId,
+    width: u32,
+    height: u32,
+    frame: &VideoFrame,
+) -> Result<()> {
+    {
         let FrameData::Cpu { format, planes } = &frame.data else {
             return Err(Error::unsupported(
                 Layer::Backend,
@@ -279,10 +297,10 @@ impl H264Encoder {
                 "the VA-API encoder takes NV12 frames only",
             ));
         }
-        if frame.width != self.cfg.width || frame.height != self.cfg.height {
+        if frame.width != width || frame.height != height {
             return Err(Error::invalid_config(format!(
                 "frame is {}x{} but the encoder is {}x{}",
-                frame.width, frame.height, self.cfg.width, self.cfg.height
+                frame.width, frame.height, width, height
             )));
         }
         let (w, h) = (frame.width as usize, frame.height as usize);
@@ -307,7 +325,7 @@ impl H264Encoder {
             align16(frame.width) as usize,
             align16(frame.height) as usize,
         );
-        let mut image = MappedImage::create(&self.dev, coded_w as u32, coded_h as u32)?;
+        let mut image = MappedImage::create(dev, coded_w as u32, coded_h as u32)?;
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
         let uv_offset = image.image.offsets[1] as usize;
@@ -336,9 +354,9 @@ impl H264Encoder {
             }
         }
         let status = unsafe {
-            (self.dev.va.put_image)(
-                self.dev.display,
-                self.input.id,
+            (dev.va.put_image)(
+                dev.display,
+                target,
                 image.image.image_id,
                 0,
                 0,
@@ -350,9 +368,11 @@ impl H264Encoder {
                 coded_h as u32,
             )
         };
-        check(&self.dev, status, "vaPutImage")
+        check(dev, status, "vaPutImage")
     }
+}
 
+impl H264Encoder {
     fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
         self.upload(&input.frame)?;
         let force_key = input.key_frame || !self.has_reference;
@@ -513,34 +533,7 @@ impl H264Encoder {
     }
 
     fn push_rate_control(&self, buffers: &mut Vec<VaBufferId>) -> Result<()> {
-        let ctx = &self.ctx;
-        let mut rc: MiscRateControl = zeroed();
-        rc.bits_per_second = self.cfg.bitrate_bps;
-        rc.target_percentage = match self.cfg.rate_control {
-            RateControl::Vbr => 66,
-            _ => 100,
-        };
-        rc.window_size = 1000;
-        rc.initial_qp = self.qp;
-        rc.min_qp = 10;
-        rc.max_qp = 51;
-        let bytes = misc_buffer(MISC_RATE_CONTROL, &rc);
-        buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
-        let fr = MiscFrameRate {
-            framerate: self.cfg.frame_rate_num | (self.cfg.frame_rate_den << 16),
-            flags: 0,
-            reserved: [0; PADDING_LOW],
-        };
-        let bytes = misc_buffer(MISC_FRAME_RATE, &fr);
-        buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
-        let hrd = MiscHrd {
-            initial_buffer_fullness: self.cfg.bitrate_bps,
-            buffer_size: self.cfg.bitrate_bps * 2,
-            reserved: [0; PADDING_LOW],
-        };
-        let bytes = misc_buffer(MISC_HRD, &hrd);
-        buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
-        Ok(())
+        push_rate_control(&self.ctx, &self.cfg, self.qp, buffers)
     }
 
     fn push_packed(
@@ -597,9 +590,50 @@ impl H264Encoder {
     }
 
     fn read_coded(&self, coded: VaBufferId, out: &mut Vec<u8>) -> Result<()> {
+        read_coded(&self.dev, coded, out)
+    }
+}
+
+pub fn push_rate_control(
+    ctx: &Context,
+    cfg: &VideoEncoderConfig,
+    qp: u32,
+    buffers: &mut Vec<VaBufferId>,
+) -> Result<()> {
+    let mut rc: MiscRateControl = zeroed();
+    rc.bits_per_second = cfg.bitrate_bps;
+    rc.target_percentage = match cfg.rate_control {
+        RateControl::Vbr => 66,
+        _ => 100,
+    };
+    rc.window_size = 1000;
+    rc.initial_qp = qp;
+    rc.min_qp = 10;
+    rc.max_qp = 51;
+    let bytes = misc_buffer(MISC_RATE_CONTROL, &rc);
+    buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
+    let fr = MiscFrameRate {
+        framerate: cfg.frame_rate_num | (cfg.frame_rate_den << 16),
+        flags: 0,
+        reserved: [0; PADDING_LOW],
+    };
+    let bytes = misc_buffer(MISC_FRAME_RATE, &fr);
+    buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
+    let hrd = MiscHrd {
+        initial_buffer_fullness: cfg.bitrate_bps,
+        buffer_size: cfg.bitrate_bps * 2,
+        reserved: [0; PADDING_LOW],
+    };
+    let bytes = misc_buffer(MISC_HRD, &hrd);
+    buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
+    Ok(())
+}
+
+pub fn read_coded(dev: &Device, coded: VaBufferId, out: &mut Vec<u8>) -> Result<()> {
+    {
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        let status = unsafe { (self.dev.va.map_buffer)(self.dev.display, coded, &mut ptr) };
-        check(&self.dev, status, "vaMapBuffer coded")?;
+        let status = unsafe { (dev.va.map_buffer)(dev.display, coded, &mut ptr) };
+        check(dev, status, "vaMapBuffer coded")?;
         let mut segment = ptr as *const CodedSegment;
         while !segment.is_null() {
             let s = unsafe { &*segment };
@@ -607,7 +641,7 @@ impl H264Encoder {
             out.extend_from_slice(bytes);
             segment = s.next as *const CodedSegment;
         }
-        unsafe { (self.dev.va.unmap_buffer)(self.dev.display, coded) };
+        unsafe { (dev.va.unmap_buffer)(dev.display, coded) };
         Ok(())
     }
 }

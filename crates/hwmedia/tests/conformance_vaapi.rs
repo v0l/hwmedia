@@ -136,3 +136,8 @@ fn check(codec: Codec) {
 fn vaapi_h264_conformance() {
     check(Codec::H264);
 }
+
+#[test]
+fn vaapi_hevc_conformance() {
+    check(Codec::Hevc);
+}
