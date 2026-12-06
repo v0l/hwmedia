@@ -1,0 +1,10 @@
+[package]
+name = "hwmedia-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "hwmedia backend for the web"
+
+[dependencies]
+hwmedia-core.workspace = true

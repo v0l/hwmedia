@@ -1,0 +1,33 @@
+[package]
+name = "hwmedia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Hardware media encode and decode behind one small API"
+
+[features]
+default = []
+conformance = []
+
+[dependencies]
+hwmedia-core.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+hwmedia-apple.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+hwmedia-android.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+hwmedia-windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hwmedia-linux.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+hwmedia-web.workspace = true
+
+[[test]]
+name = "conformance"
+required-features = ["conformance"]

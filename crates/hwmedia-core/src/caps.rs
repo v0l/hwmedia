@@ -1,0 +1,162 @@
+use std::fmt::Write;
+
+use crate::codec::{ChromaFormat, Codec, Direction, Media, RateControl};
+use crate::config::ConfigInfo;
+use crate::error::{Error, Layer, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Implementation {
+    Hardware,
+    NotHardware,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileCaps {
+    pub profile: u32,
+    pub max_level: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct CodecCaps {
+    pub media: Media,
+    pub direction: Direction,
+    pub codec: Codec,
+    pub implementation: Implementation,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_frame_rate: u32,
+    pub profiles: Vec<ProfileCaps>,
+    pub bit_depths: Vec<u8>,
+    pub chroma_formats: Vec<ChromaFormat>,
+    pub max_instances: u32,
+    pub low_latency: bool,
+    pub rate_control: Vec<RateControl>,
+    pub max_temporal_layers: u8,
+    pub sample_rates: Vec<u32>,
+    pub max_channels: u16,
+}
+
+impl CodecCaps {
+    pub fn new(
+        media: Media,
+        direction: Direction,
+        codec: Codec,
+        implementation: Implementation,
+    ) -> Self {
+        Self {
+            media,
+            direction,
+            codec,
+            implementation,
+            max_width: 0,
+            max_height: 0,
+            max_frame_rate: 0,
+            profiles: Vec::new(),
+            bit_depths: Vec::new(),
+            chroma_formats: Vec::new(),
+            max_instances: 0,
+            low_latency: false,
+            rate_control: Vec::new(),
+            max_temporal_layers: 0,
+            sample_rates: Vec::new(),
+            max_channels: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Capabilities {
+    pub backend: String,
+    pub entries: Vec<CodecCaps>,
+}
+
+impl Capabilities {
+    pub fn empty(backend: impl Into<String>) -> Self {
+        Self {
+            backend: backend.into(),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn find(&self, media: Media, direction: Direction, codec: &Codec) -> Vec<&CodecCaps> {
+        self.entries
+            .iter()
+            .filter(|e| e.media == media && e.direction == direction && &e.codec == codec)
+            .collect()
+    }
+
+    pub fn max_instances(&self, media: Media, direction: Direction, codec: &Codec) -> Option<u32> {
+        let limit = self
+            .find(media, direction, codec)
+            .iter()
+            .map(|e| e.max_instances)
+            .max()?;
+        (limit != 0).then_some(limit)
+    }
+
+    pub fn check<C: ConfigInfo>(
+        &self,
+        media: Media,
+        direction: Direction,
+        config: &C,
+    ) -> Result<()> {
+        config.validate()?;
+        let entries = self.find(media, direction, config.codec());
+        if entries.is_empty() {
+            return Err(Error::unsupported(
+                Layer::Capability,
+                format!(
+                    "{} {:?} {:?} is not offered by the {} backend",
+                    config.codec(),
+                    media,
+                    direction,
+                    self.backend
+                ),
+            ));
+        }
+        let mut last = None;
+        for entry in entries {
+            if entry.implementation == Implementation::NotHardware && !config.allow_not_hardware() {
+                last = Some(Error::no_hardware(format!(
+                    "{} has only a non hardware path and the config did not allow it",
+                    config.codec()
+                )));
+                continue;
+            }
+            match config.fits(entry) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.expect("entries is not empty"))
+    }
+
+    pub fn table(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "backend: {}", self.backend);
+        if self.entries.is_empty() {
+            let _ = writeln!(out, "no codec is supported in hardware or otherwise");
+            return out;
+        }
+        let _ = writeln!(
+            out,
+            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9}",
+            "media", "dir", "codec", "implementation", "max size", "fps", "instances"
+        );
+        for e in &self.entries {
+            let _ = writeln!(
+                out,
+                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9}",
+                format!("{:?}", e.media),
+                format!("{:?}", e.direction),
+                e.codec.name(),
+                format!("{:?}", e.implementation),
+                e.max_width,
+                e.max_height,
+                e.max_frame_rate,
+                e.max_instances
+            );
+        }
+        out
+    }
+}

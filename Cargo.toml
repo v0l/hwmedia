@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hwmedia-core",
+    "crates/hwmedia",
+    "crates/hwmedia-apple",
+    "crates/hwmedia-android",
+    "crates/hwmedia-windows",
+    "crates/hwmedia-linux",
+    "crates/hwmedia-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+hwmedia-core = { path = "crates/hwmedia-core", version = "0.1.0" }
+hwmedia-apple = { path = "crates/hwmedia-apple", version = "0.1.0" }
+hwmedia-android = { path = "crates/hwmedia-android", version = "0.1.0" }
+hwmedia-windows = { path = "crates/hwmedia-windows", version = "0.1.0" }
+hwmedia-linux = { path = "crates/hwmedia-linux", version = "0.1.0" }
+hwmedia-web = { path = "crates/hwmedia-web", version = "0.1.0" }

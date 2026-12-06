@@ -1,0 +1,152 @@
+# Design
+
+This file records every design decision. Each one has the reasons next to it. The WebCodecs model and the crates in `prior-art.md` are references, not a spec. Where a plainer Rust shape is easier for the OS backends, we use the plainer shape.
+
+## D1. One small shape, not WebCodecs
+
+Decision: every codec instance has the same five calls: `submit`, `poll`, `flush`, `reset`, `close`. It is created already configured. There is no configure call, no unconfigured state, no `dequeue` event, no promises and no WebCodecs names.
+
+Reasons:
+
+1. It is the common ground of what the platforms really offer. VideoToolbox and Media Foundation deliver output on their own threads. MediaCodec offers a synchronous buffer mode and an asynchronous callback mode. VA-API and NVDEC or NVENC give explicit surfaces and bitstream buffers that the caller drains. The browser is callback based. Submit plus poll maps onto all of them without a blocking call and without an async runtime.
+2. A configure call that can fail later and leave an object half alive is a state the callers must track. Opening with a config makes an instance that is either valid or an error.
+3. The web backend adapts to us: its callbacks push into a queue that `poll` drains. We do not bend the native backends to a callback model.
+
+Unusual points against WebCodecs:
+
+| WebCodecs | hwmedia | Why |
+| --- | --- | --- |
+| `configure` then `decode` | `open_*(config)` then `submit` | One valid state. |
+| codec registry string is the identifier | `Codec` enum with `Other(String)` | Typed matching, compile time coverage, strings only for the unknown. |
+| `decode` always accepts | `submit` returns the input back when the queue is full | Bounded memory and no hidden blocking. |
+| `flush()` promise | `flush()` returns a `FlushId`, `poll` yields `Flushed(id)` | No runtime needed, works for polling loops. |
+| `decodeQueueSize` and `dequeue` event | `NeedMoreInput` event and the `Full` result | One mechanism each. |
+| `isConfigSupported` result is advisory | `Capabilities::check` is the single source of truth | `open_*` runs the same check, so a config that passes the query opens and a config that fails never does. |
+
+## D2. The instance contract
+
+```rust
+pub trait Instance: Send {
+    type Input;
+    type Output;
+    fn submit(&mut self, input: Self::Input) -> Result<(), SubmitError<Self::Input>>;
+    fn poll(&mut self) -> Option<Event<Self::Output>>;
+    fn flush(&mut self) -> Result<FlushId>;
+    fn reset(&mut self) -> Result<()>;
+    fn close(&mut self);
+}
+```
+
+The six public kinds are aliases of this trait: `VideoDecoder` (chunk in, frame out), `VideoEncoder` (frame in, chunk out), `AudioDecoder`, `AudioEncoder`, `ImageDecoder` (chunk in, image out), `ImageEncoder` (image in, chunk out). One trait means one conformance suite and one set of rules.
+
+Rules:
+
+1. `submit` never blocks. When the bounded input queue is full it returns `SubmitError::Full(input)` and the caller keeps the input. Any other refusal is `SubmitError::Failed(error, input)`. The input is always handed back.
+2. `poll` never blocks and returns `None` when nothing is ready. `None` does not mean finished.
+3. Events are `Output(o)`, `Flushed(id)`, `FormatChanged(format)`, `NeedMoreInput` and `Error(e)`.
+4. `NeedMoreInput` is sent once each time the backend has consumed everything submitted and drained every output it can produce without more input. A backend that still holds frames for reordering does not send it: the caller must flush.
+5. `flush` returns an id at once. `Flushed(id)` comes after every output of everything submitted before the flush, and before any output of later submits. Ids grow with each flush and are not reused after reset.
+6. `reset` drops queued input, undelivered output and pending flush ids, and clears a failed state. A decoder then needs a key chunk first. Chunks of work already inside the OS are discarded when they come back.
+7. `close` is idempotent and releases the OS resources and the instance slot. Drop calls it. After close `submit` fails with `InvalidState`, `flush` and `reset` fail with `InvalidState`, and `poll` returns `None`.
+8. Output is bounded too. When the caller does not poll, the backend stops consuming input and `submit` reports `Full`.
+9. A decoder needs a key chunk as its first input after open or reset. A delta chunk then fails with `InvalidState`.
+10. An `Error` event leaves the instance failed: later submits fail with the same error until `reset` or `close`.
+11. Dropping an instance never leaves a thread behind. A backend that owns a worker joins it in `close`, with a documented bound in its slice.
+
+## D3. Ordering
+
+Decoders accept chunks in decode order and emit frames in presentation order with their timestamps. Reordering of B frames is the backend's job. Encoders emit chunks in decode order with the pts of the frame they carry. Timestamps are signed microseconds (`i64`), and negative values are legal.
+
+Reason: callers should not need a codec specific reorder buffer, and every backend either already reorders (VideoToolbox, Media Foundation, MediaCodec) or has the DPB logic in its own slice (VA-API, NVDEC).
+
+## D4. Codecs
+
+```rust
+pub enum Codec { H264, Hevc, Av1, Vp8, Vp9, ProRes, Aac, Opus, Alac, Flac, Mp3, Jpeg, Png, Heic, Avif, Webp, Other(String) }
+```
+
+A closed enum with an `Other(String)` escape. Codec level details (profile, level, bit depth, chroma format) are typed fields in the config, not packed in a string. Backends map to their own names (fourcc, MIME type, `avc1.64001f` for the browser). Parsing a registry string into a config is a helper for applications, not part of the contract.
+
+Parameter sets are side data: H.264 and HEVC parameter sets, AV1 sequence header, AAC AudioSpecificConfig. Chunks carry `side_data` and so do decoder configs. A config with parameter sets in `side_data` and a stream with in band sets both work: the backend normalises (avcC, hvcC, av1C, Annex B) and the config declares the packaging (`AnnexB` or `LengthPrefixed`).
+
+## D5. Frames and buffers
+
+`VideoFrame` has a size, a pts, a duration, a `ColorSpace`, optional `HdrMetadata` and a `FrameData`: either `Cpu { format, planes }` (RGBA8, NV12, I420, P010) or `Native(NativeFrame)`. A `NativeFrame` names its kind: IOSurface, CVPixelBuffer, AHardwareBuffer, D3D11 shared handle, DMABuf (planes with fd, offset, stride, plus DRM fourcc and format modifier) or a browser `VideoFrame`. It also holds an optional owner that releases the OS object on drop.
+
+Returned frames and buffers are owned by the caller. Native frames hold a reference to the OS object until dropped, so the caller can keep one past the next poll. A config asks for `Any`, `Cpu(format)` or `Native` output. A backend that cannot give the request answers `Unsupported` at open, never a silent copy.
+
+`AudioData` is interleaved or planar f32 or i16 PCM with a sample rate, channel count and pts. `ImageData` is a `FrameData` with a size and a colour space. Colour space is primaries, transfer, matrix and range. HDR metadata is mastering display plus content light levels.
+
+## D6. Errors
+
+Every error names the layer that refused and the kind.
+
+| Layer | Meaning |
+| --- | --- |
+| `Api` | The call was wrong: bad config values, wrong state. |
+| `Capability` | The capability query says no. |
+| `Backend` | The backend crate has not got the feature (the empty backends say this). |
+| `Os` | The platform returned a code. |
+
+| Kind | Meaning |
+| --- | --- |
+| `Unsupported` | Not offered by this backend or machine. |
+| `NoHardware` | Only a path that is not hardware exists and the config did not allow it. |
+| `ResourceLimit` | Instance limit or memory. |
+| `InvalidConfig` | The values are wrong, for example zero width. |
+| `InvalidState` | Closed instance, delta chunk before a key chunk. |
+| `Platform(code)` | OS error code, with its message. |
+
+There is never a software fallback. The config flag `allow_not_hardware` lets a caller accept an implementation that the OS reports as not hardware (for example a system codec). Without it that path answers `NoHardware`. We never open our own software path.
+
+## D7. Capability query
+
+`Backend::capabilities()` returns a `Capabilities` value with one `CodecCaps` per media kind, direction, codec and implementation kind. Each entry has the largest size and frame rate, profiles with their highest level, bit depths, chroma formats, maximum concurrent instances, low latency support, and for encoders the rate control modes and temporal layers. Audio entries have sample rates and the channel limit.
+
+`Capabilities::check(media, direction, config)` is the one function that decides whether a config may be opened. `open_*` calls it first. It returns the refusal of the closest entry, so the message says what failed. A zero in a limit means the backend does not report one, and the check then leaves that limit open. A backend must fill in what it knows from a real probe of the machine (VA-API profile queries, NVDEC capability queries, MediaCodec capability info, VideoToolbox hardware support calls), and must leave a codec out when the probe says no.
+
+The numbers in a `CodecCaps` come from the probe at run time. The core carries no default limit.
+
+## D8. Backends
+
+```rust
+pub trait Backend: Send + Sync {
+    fn name(&self) -> &str;
+    fn capabilities(&self) -> Capabilities;
+    fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>>;
+}
+```
+
+One trait covers the six kinds, with one `open_*` method each. The default methods run the capability check and then answer `Unsupported` from the `Backend` layer. A backend implements `capabilities` and the `open_*` methods it has. The `hwmedia-apple`, `-android`, `-windows`, `-linux` and `-web` crates each expose `backend()`. They start as the empty backend: no capability, every open an `Unsupported` error. `hwmedia::default_backend()` picks one by `cfg(target_os)` and `cfg(target_arch = "wasm32")`.
+
+Reason for one trait with defaults: a backend crate can fill in one kind per slice without touching the others, and the object safe signature lets `hwmedia` hold it as `Arc<dyn Backend>`.
+
+## D9. Web
+
+Browser WebCodecs is callback based and its promises are async. The web backend owns a queue that its callbacks push into. `poll` drains that queue and never awaits. `flush` calls the browser `flush()` and pushes `Flushed(id)` into the queue when the promise resolves. The capability query on the web cannot be synchronous because `isConfigSupported` is a promise, so `hwmedia-web` offers an async `probe()` that fills a cached `Capabilities` which `capabilities()` returns. Until the probe has run, `capabilities()` is empty and says so. This is the only async function in the crate, and it is only in the web crate.
+
+## D10. Zero copy handoff to wgpu
+
+Planned as the function `import_to_wgpu(device: &wgpu::Device, frame: &NativeFrame) -> Result<wgpu::Texture>`, behind a `wgpu` feature, built in its own slice after the backends exist. Per platform route:
+
+| Native frame | Route |
+| --- | --- |
+| IOSurface or CVPixelBuffer | Metal: a texture from the IOSurface on the device's Metal device, imported through the wgpu Metal hal. |
+| DMABuf | Vulkan: external memory fd import with the DRM format modifier extension. |
+| AHardwareBuffer | Vulkan: `VK_ANDROID_external_memory_android_hardware_buffer`. |
+| D3D11 shared handle | D3D12 or D3D11 shared handle open on the wgpu device. |
+| Browser `VideoFrame` | External texture where the browser allows it, else a copy to a texture. |
+
+A route the device cannot do returns `Unsupported` from the `Backend` layer, so the caller can pick a CPU upload.
+
+## D11. Workspace
+
+`hwmedia-core` holds the types, errors, capability query and traits so that the backend crates depend on it and not on `hwmedia`, which depends on them. `hwmedia` re-exports the core, holds the fake backend and the conformance suite (feature `conformance`), and selects the backend. The public surface is `hwmedia`.
+
+## D12. Fake backend and conformance
+
+The fake backend is scripted and deterministic. It has no thread and no clock. A script sets the capability set, the latency in poll calls, the input and output queue sizes, the depth of reordering by pts, and the index of a chunk at which to fail. The conformance suite is a function that takes a backend factory and a set of configs and checks the contract of D2 on every kind the configs name. Real backends run the same suite on their own hardware in their slices.
+
+## D13. Not decided here
+
+Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
