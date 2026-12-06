@@ -829,7 +829,7 @@ impl H264Decoder {
         let ctx = self.ctx.as_ref().expect("context exists");
         ctx.sync(surface.id)?;
         let data = match self.cfg.output {
-            OutputPreference::Cpu(_) => self.read_back(surface, size)?,
+            OutputPreference::Cpu(_) => read_back(&self.dev, surface, size)?,
             _ => FrameData::Native(export_dma(&self.dev, surface)?),
         };
         Ok(VideoFrame {
@@ -843,13 +843,20 @@ impl H264Decoder {
         })
     }
 
-    fn read_back(&self, surface: &Arc<Surface>, size: (u32, u32)) -> Result<FrameData> {
+    fn fail(&mut self, error: Error) {
+        self.failed = Some(error.clone());
+        self.events.push_back(Event::Error(error));
+    }
+}
+
+pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) -> Result<FrameData> {
+    {
         let coded_w = surface.pool.width;
         let coded_h = surface.pool.height;
-        let image = MappedImage::create(&self.dev, coded_w, coded_h)?;
+        let image = MappedImage::create(dev, coded_w, coded_h)?;
         let status = unsafe {
-            (self.dev.va.get_image)(
-                self.dev.display,
+            (dev.va.get_image)(
+                dev.display,
                 surface.id,
                 0,
                 0,
@@ -858,7 +865,7 @@ impl H264Decoder {
                 image.image.image_id,
             )
         };
-        check(&self.dev, status, "vaGetImage")?;
+        check(dev, status, "vaGetImage")?;
         let bytes = image.bytes();
         let (w, h) = (size.0 as usize, size.1 as usize);
         let pitch = image.image.pitches[0] as usize;
@@ -880,11 +887,6 @@ impl H264Decoder {
                 stride: w,
             }],
         })
-    }
-
-    fn fail(&mut self, error: Error) {
-        self.failed = Some(error.clone());
-        self.events.push_back(Event::Error(error));
     }
 }
 

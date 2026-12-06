@@ -240,6 +240,131 @@ pub struct PackedHeaderParameter {
     pub reserved: [u32; PADDING_LOW],
 }
 
+pub const PICTURE_HEVC_INVALID: u32 = 0x01;
+pub const PICTURE_HEVC_LONG_TERM: u32 = 0x08;
+pub const PICTURE_HEVC_ST_CURR_BEFORE: u32 = 0x10;
+pub const PICTURE_HEVC_ST_CURR_AFTER: u32 = 0x20;
+pub const PICTURE_HEVC_LT_CURR: u32 = 0x40;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureHevc {
+    pub picture_id: u32,
+    pub pic_order_cnt: i32,
+    pub flags: u32,
+    pub reserved: [u32; PADDING_LOW],
+}
+
+impl PictureHevc {
+    pub fn invalid() -> Self {
+        Self {
+            picture_id: VA_INVALID_ID,
+            pic_order_cnt: 0,
+            flags: PICTURE_HEVC_INVALID,
+            reserved: [0; PADDING_LOW],
+        }
+    }
+
+    pub fn new(surface: u32, poc: i32, flags: u32) -> Self {
+        Self {
+            picture_id: surface,
+            pic_order_cnt: poc,
+            flags,
+            reserved: [0; PADDING_LOW],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureParameterHevc {
+    pub curr_pic: PictureHevc,
+    pub reference_frames: [PictureHevc; 15],
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub pic_fields: u32,
+    pub sps_max_dec_pic_buffering_minus1: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub pcm_sample_bit_depth_luma_minus1: u8,
+    pub pcm_sample_bit_depth_chroma_minus1: u8,
+    pub log2_min_luma_coding_block_size_minus3: u8,
+    pub log2_diff_max_min_luma_coding_block_size: u8,
+    pub log2_min_transform_block_size_minus2: u8,
+    pub log2_diff_max_min_transform_block_size: u8,
+    pub log2_min_pcm_luma_coding_block_size_minus3: u8,
+    pub log2_diff_max_min_pcm_luma_coding_block_size: u8,
+    pub max_transform_hierarchy_depth_intra: u8,
+    pub max_transform_hierarchy_depth_inter: u8,
+    pub init_qp_minus26: i8,
+    pub diff_cu_qp_delta_depth: u8,
+    pub pps_cb_qp_offset: i8,
+    pub pps_cr_qp_offset: i8,
+    pub log2_parallel_merge_level_minus2: u8,
+    pub num_tile_columns_minus1: u8,
+    pub num_tile_rows_minus1: u8,
+    pub column_width_minus1: [u16; 19],
+    pub row_height_minus1: [u16; 21],
+    pub slice_parsing_fields: u32,
+    pub log2_max_pic_order_cnt_lsb_minus4: u8,
+    pub num_short_term_ref_pic_sets: u8,
+    pub num_long_term_ref_pic_sps: u8,
+    pub num_ref_idx_l0_default_active_minus1: u8,
+    pub num_ref_idx_l1_default_active_minus1: u8,
+    pub pps_beta_offset_div2: i8,
+    pub pps_tc_offset_div2: i8,
+    pub num_extra_slice_header_bits: u8,
+    pub st_rps_bits: u32,
+    pub reserved: [u32; PADDING_MEDIUM],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SliceParameterHevc {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub slice_data_byte_offset: u32,
+    pub slice_segment_address: u32,
+    pub ref_pic_list: [[u8; 15]; 2],
+    pub long_slice_flags: u32,
+    pub collocated_ref_idx: u8,
+    pub num_ref_idx_l0_active_minus1: u8,
+    pub num_ref_idx_l1_active_minus1: u8,
+    pub slice_qp_delta: i8,
+    pub slice_cb_qp_offset: i8,
+    pub slice_cr_qp_offset: i8,
+    pub slice_beta_offset_div2: i8,
+    pub slice_tc_offset_div2: i8,
+    pub luma_log2_weight_denom: u8,
+    pub delta_chroma_log2_weight_denom: i8,
+    pub delta_luma_weight_l0: [i8; 15],
+    pub luma_offset_l0: [i8; 15],
+    pub delta_chroma_weight_l0: [[i8; 2]; 15],
+    pub chroma_offset_l0: [[i8; 2]; 15],
+    pub delta_luma_weight_l1: [i8; 15],
+    pub luma_offset_l1: [i8; 15],
+    pub delta_chroma_weight_l1: [[i8; 2]; 15],
+    pub chroma_offset_l1: [[i8; 2]; 15],
+    pub five_minus_max_num_merge_cand: u8,
+    pub num_entry_point_offsets: u16,
+    pub entry_offset_to_subset_array: u16,
+    pub slice_data_num_emu_prevn_bytes: u16,
+    pub reserved: [u32; PADDING_LOW - 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IqMatrixHevc {
+    pub scaling_list_4x4: [[u8; 16]; 6],
+    pub scaling_list_8x8: [[u8; 64]; 6],
+    pub scaling_list_16x16: [[u8; 64]; 6],
+    pub scaling_list_32x32: [[u8; 64]; 2],
+    pub scaling_list_dc_16x16: [u8; 6],
+    pub scaling_list_dc_32x32: [u8; 2],
+    pub reserved: [u32; PADDING_LOW],
+}
+
 pub fn misc_buffer<T: Copy>(kind: u32, payload: &T) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + std::mem::size_of::<T>());
     out.extend_from_slice(&kind.to_ne_bytes());
@@ -275,5 +400,22 @@ mod tests {
         assert_eq!(size_of::<MiscRateControl>(), 60);
         assert_eq!(size_of::<MiscFrameRate>(), 24);
         assert_eq!(size_of::<MiscHrd>(), 24);
+        assert_eq!(size_of::<PictureHevc>(), 28);
+        assert_eq!(size_of::<PictureParameterHevc>(), 604);
+        assert_eq!(
+            std::mem::offset_of!(PictureParameterHevc, slice_parsing_fields),
+            556
+        );
+        assert_eq!(std::mem::offset_of!(PictureParameterHevc, st_rps_bits), 568);
+        assert_eq!(size_of::<SliceParameterHevc>(), 264);
+        assert_eq!(
+            std::mem::offset_of!(SliceParameterHevc, long_slice_flags),
+            52
+        );
+        assert_eq!(
+            std::mem::offset_of!(SliceParameterHevc, num_entry_point_offsets),
+            248
+        );
+        assert_eq!(size_of::<IqMatrixHevc>(), 1016);
     }
 }

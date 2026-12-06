@@ -5,6 +5,7 @@ mod encoder;
 mod ffi;
 mod h264;
 mod hevc;
+mod hevc_decoder;
 mod probe;
 mod structs;
 mod va;
@@ -85,8 +86,15 @@ impl<T: hwmedia_core::Instance> hwmedia_core::Instance for Slotted<T> {
 fn implemented(entries: Vec<hwmedia_core::CodecCaps>) -> Vec<hwmedia_core::CodecCaps> {
     entries
         .into_iter()
-        .filter(|e| e.codec == Codec::H264)
+        .filter(|e| {
+            e.codec == Codec::H264 || (e.codec == Codec::Hevc && e.direction == Direction::Decode)
+        })
         .map(|mut e| {
+            if e.codec == Codec::Hevc {
+                e.profiles.retain(|p| p.profile == 1);
+                e.bit_depths = vec![8];
+                e.chroma_formats = vec![hwmedia_core::ChromaFormat::Yuv420];
+            }
             e.max_instances = MAX_INSTANCES;
             e.low_latency = e.direction == Direction::Decode || e.low_latency;
             e.max_frame_rate = 0;
@@ -168,9 +176,13 @@ impl Backend for VaapiBackend {
                 inner: decoder::H264Decoder::open(self.device()?, config)?,
                 _slot: slot,
             })),
+            Codec::Hevc => Ok(Box::new(Slotted {
+                inner: hevc_decoder::HevcDecoder::open(self.device()?, config)?,
+                _slot: slot,
+            })),
             _ => Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API decoder is built for H.264 only so far",
+                "the VA-API decoder is built for H.264 and HEVC only so far",
             )),
         }
     }

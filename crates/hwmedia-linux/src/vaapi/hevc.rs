@@ -4,7 +4,6 @@ pub const NAL_RASL_R: u8 = 9;
 pub const NAL_BLA_W_LP: u8 = 16;
 pub const NAL_IDR_W_RADL: u8 = 19;
 pub const NAL_IDR_N_LP: u8 = 20;
-pub const NAL_CRA: u8 = 21;
 pub const NAL_VPS: u8 = 32;
 pub const NAL_SPS: u8 = 33;
 pub const NAL_PPS: u8 = 34;
@@ -100,6 +99,46 @@ impl ScalingList {
     }
 }
 
+pub fn diagonal_scan(size: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(size * size);
+    let (mut x, mut y) = (0i32, 0i32);
+    while out.len() < size * size {
+        while y >= 0 {
+            if (x as usize) < size && (y as usize) < size {
+                out.push(y as usize * size + x as usize);
+            }
+            y -= 1;
+            x += 1;
+        }
+        y = x;
+        x = 0;
+    }
+    out
+}
+
+fn to_raster<const N: usize>(coded: &[u8; N], scan: &[usize]) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (k, &pos) in scan.iter().enumerate() {
+        out[pos] = coded[k];
+    }
+    out
+}
+
+impl ScalingList {
+    pub fn raster(&self) -> ScalingList {
+        let s4 = diagonal_scan(4);
+        let s8 = diagonal_scan(8);
+        ScalingList {
+            l4: self.l4.map(|l| to_raster(&l, &s4)),
+            l8: self.l8.map(|l| to_raster(&l, &s8)),
+            l16: self.l16.map(|l| to_raster(&l, &s8)),
+            l32: self.l32.map(|l| to_raster(&l, &s8)),
+            dc16: self.dc16,
+            dc32: self.dc32,
+        }
+    }
+}
+
 fn parse_scaling_list(r: &mut BitReader) -> Option<ScalingList> {
     let mut out = ScalingList::default_lists();
     let defaults = ScalingList::default_lists();
@@ -154,7 +193,11 @@ impl ShortTermRps {
 pub fn parse_st_rps(r: &mut BitReader, idx: usize, sets: &[ShortTermRps]) -> Option<ShortTermRps> {
     let inter = idx != 0 && r.flag()?;
     if inter {
-        let delta_idx = if idx == sets.len() { r.ue()? as usize + 1 } else { 1 };
+        let delta_idx = if idx == sets.len() {
+            r.ue()? as usize + 1
+        } else {
+            1
+        };
         let reference = sets.get(idx.checked_sub(delta_idx)?)?;
         let sign = r.flag()?;
         let abs = r.ue()? as i32 + 1;
@@ -229,7 +272,6 @@ pub fn parse_st_rps(r: &mut BitReader, idx: usize, sets: &[ShortTermRps]) -> Opt
 pub struct Sps {
     pub id: u32,
     pub profile_idc: u8,
-    pub level_idc: u8,
     pub chroma_format_idc: u32,
     pub separate_colour_plane: bool,
     pub width: u32,
@@ -299,11 +341,10 @@ impl Sps {
     }
 }
 
-fn skip_profile_tier_level(r: &mut BitReader, max_sub_layers_minus1: u32) -> Option<(u8, u8)> {
+fn skip_profile_tier_level(r: &mut BitReader, max_sub_layers_minus1: u32) -> Option<u8> {
     r.skip(3)?;
     let profile_idc = r.bits(5)? as u8;
-    r.skip(32 + 4 + 43 + 1)?;
-    let level_idc = r.bits(8)? as u8;
+    r.skip(32 + 4 + 43 + 1 + 8)?;
     let mut present = Vec::new();
     for _ in 0..max_sub_layers_minus1 {
         present.push((r.flag()?, r.flag()?));
@@ -321,7 +362,7 @@ fn skip_profile_tier_level(r: &mut BitReader, max_sub_layers_minus1: u32) -> Opt
             r.skip(8)?;
         }
     }
-    Some((profile_idc, level_idc))
+    Some(profile_idc)
 }
 
 pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
@@ -330,7 +371,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     r.skip(4)?;
     let max_sub_layers_minus1 = r.bits(3)?;
     r.skip(1)?;
-    let (profile_idc, level_idc) = skip_profile_tier_level(&mut r, max_sub_layers_minus1)?;
+    let profile_idc = skip_profile_tier_level(&mut r, max_sub_layers_minus1)?;
     let id = r.ue()?;
     let chroma_format_idc = r.ue()?;
     let separate_colour_plane = chroma_format_idc == 3 && r.flag()?;
@@ -410,7 +451,6 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     Some(Sps {
         id,
         profile_idc,
-        level_idc,
         chroma_format_idc,
         separate_colour_plane,
         width,
@@ -845,8 +885,7 @@ pub fn parse_slice_header(
                 sh.st_rps_bits = (r.position() - start) as u32;
             } else {
                 let idx = if sps.st_rps.len() > 1 {
-                    r.bits(ceil_log2(sps.st_rps.len() as u32))
-                        .ok_or_else(bad)? as usize
+                    r.bits(ceil_log2(sps.st_rps.len() as u32)).ok_or_else(bad)? as usize
                 } else {
                     0
                 };
@@ -1006,8 +1045,8 @@ pub fn parse_slice_header(
         return Err("bad slice header alignment".into());
     }
     let rbsp_bytes = r.position().div_ceil(8);
-    let (offset, removed) = escaped_offset(nal, rbsp_bytes);
-    sh.data_byte_offset = offset as u32;
+    let (_, removed) = escaped_offset(nal, rbsp_bytes);
+    sh.data_byte_offset = 2 + rbsp_bytes as u32;
     sh.emulation_bytes = removed as u32;
     Ok((sh, sps, pps))
 }
@@ -1019,6 +1058,14 @@ mod tests {
     use std::collections::HashMap;
 
     const STREAM: &[u8] = include_bytes!("../../tests/fixtures/hevc_b.h265");
+
+    #[test]
+    fn diagonal_scan_matches_the_spec() {
+        assert_eq!(
+            diagonal_scan(4),
+            vec![0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15]
+        );
+    }
 
     #[test]
     fn inter_rps_derives_from_the_previous_set() {
