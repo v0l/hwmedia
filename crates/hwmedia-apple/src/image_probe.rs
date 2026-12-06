@@ -79,7 +79,7 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    fn entry<'a>(caps: &'a Capabilities, codec: Codec, d: Direction) -> Option<&'a CodecCaps> {
+    fn entry(caps: &Capabilities, codec: Codec, d: Direction) -> Option<&CodecCaps> {
         caps.find(Media::Image, d, &codec).into_iter().next()
     }
 

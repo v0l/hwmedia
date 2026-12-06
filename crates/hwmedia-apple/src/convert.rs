@@ -97,7 +97,7 @@ pub fn nv12_to_rgba(width: usize, height: usize, y: &Plane, uv: &Plane) -> Vec<u
 }
 
 pub fn premultiply(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if a != 255 {
             for c in &mut p[..3] {
@@ -108,7 +108,7 @@ pub fn premultiply(rgba: &mut [u8]) {
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if a != 0 && a != 255 {
             for c in &mut p[..3] {
