@@ -11,6 +11,7 @@ mod probe;
 mod structs;
 mod va;
 mod vp9;
+mod vp9_decoder;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -88,8 +89,17 @@ impl<T: hwmedia_core::Instance> hwmedia_core::Instance for Slotted<T> {
 fn implemented(entries: Vec<hwmedia_core::CodecCaps>) -> Vec<hwmedia_core::CodecCaps> {
     entries
         .into_iter()
-        .filter(|e| e.codec == Codec::H264 || e.codec == Codec::Hevc)
+        .filter(|e| {
+            e.codec == Codec::H264
+                || e.codec == Codec::Hevc
+                || (e.codec == Codec::Vp9 && e.direction == Direction::Decode)
+        })
         .map(|mut e| {
+            if e.codec == Codec::Vp9 {
+                e.profiles.retain(|p| p.profile == 0);
+                e.bit_depths = vec![8];
+                e.chroma_formats = vec![hwmedia_core::ChromaFormat::Yuv420];
+            }
             if e.codec == Codec::Hevc {
                 e.profiles.retain(|p| p.profile == 1);
                 e.bit_depths = vec![8];
@@ -180,9 +190,13 @@ impl Backend for VaapiBackend {
                 inner: hevc_decoder::HevcDecoder::open(self.device()?, config)?,
                 _slot: slot,
             })),
+            Codec::Vp9 => Ok(Box::new(Slotted {
+                inner: vp9_decoder::Vp9Decoder::open(self.device()?, config)?,
+                _slot: slot,
+            })),
             _ => Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API decoder is built for H.264 and HEVC only so far",
+                "the VA-API decoder is built for H.264, HEVC and VP9 only so far",
             )),
         }
     }

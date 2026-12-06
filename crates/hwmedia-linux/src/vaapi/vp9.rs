@@ -429,7 +429,6 @@ mod tests {
         let mut shown = 0;
         let mut hidden = 0;
         for packet in ivf_frames() {
-            eprintln!("packet {} frames {} last {:02x}", packet.len(), split_superframe(packet).len(), packet[packet.len() - 1]);
             for frame in split_superframe(packet) {
                 let h = parse_frame_header(frame, &mut state).expect("header");
                 if h.show_existing.is_some() {

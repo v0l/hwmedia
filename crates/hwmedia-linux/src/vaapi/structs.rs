@@ -464,6 +464,48 @@ pub struct EncSliceHevc {
     pub reserved: [u32; PADDING_MEDIUM - 2],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureParameterVp9 {
+    pub frame_width: u16,
+    pub frame_height: u16,
+    pub reference_frames: [u32; 8],
+    pub pic_fields: u32,
+    pub filter_level: u8,
+    pub sharpness_level: u8,
+    pub log2_tile_rows: u8,
+    pub log2_tile_columns: u8,
+    pub frame_header_length_in_bytes: u8,
+    pub first_partition_size: u16,
+    pub mb_segment_tree_probs: [u8; 7],
+    pub segment_pred_probs: [u8; 3],
+    pub profile: u8,
+    pub bit_depth: u8,
+    pub reserved: [u32; PADDING_MEDIUM],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SegmentParameterVp9 {
+    pub segment_flags: u16,
+    pub filter_level: [[u8; 2]; 4],
+    pub luma_ac_quant_scale: i16,
+    pub luma_dc_quant_scale: i16,
+    pub chroma_ac_quant_scale: i16,
+    pub chroma_dc_quant_scale: i16,
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SliceParameterVp9 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub seg_param: [SegmentParameterVp9; 8],
+    pub reserved: [u32; PADDING_LOW],
+}
+
 pub fn misc_buffer<T: Copy>(kind: u32, payload: &T) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + std::mem::size_of::<T>());
     out.extend_from_slice(&kind.to_ne_bytes());
@@ -516,6 +558,19 @@ mod tests {
             248
         );
         assert_eq!(size_of::<IqMatrixHevc>(), 1016);
+        assert_eq!(size_of::<PictureParameterVp9>(), 92);
+        assert_eq!(std::mem::offset_of!(PictureParameterVp9, pic_fields), 36);
+        assert_eq!(
+            std::mem::offset_of!(PictureParameterVp9, first_partition_size),
+            46
+        );
+        assert_eq!(std::mem::offset_of!(PictureParameterVp9, profile), 58);
+        assert_eq!(size_of::<SegmentParameterVp9>(), 36);
+        assert_eq!(
+            std::mem::offset_of!(SegmentParameterVp9, luma_ac_quant_scale),
+            10
+        );
+        assert_eq!(size_of::<SliceParameterVp9>(), 316);
         assert_eq!(size_of::<EncSequenceHevc>(), 116);
         assert_eq!(std::mem::offset_of!(EncSequenceHevc, seq_fields), 24);
         assert_eq!(std::mem::offset_of!(EncSequenceHevc, vui_fields), 56);
