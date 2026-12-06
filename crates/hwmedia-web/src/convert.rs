@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use hwmedia_core::{
-    AudioData, ColorSpace, Error, Layer, Matrix, NativeFrame, NativeKind, PixelFormat,
-    Plane, Primaries, Range, Result, SampleFormat, Samples, Transfer,
+    AudioData, ColorSpace, Error, Layer, Matrix, NativeFrame, NativeKind, PixelFormat, Plane,
+    Primaries, Range, Result, SampleFormat, Samples, Transfer,
 };
 use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -128,7 +128,9 @@ pub async fn copy_frame_to_cpu(
             PixelFormat::Rgba8
         }),
     };
-    let size = frame.allocation_size_with_options(&options).map_err(|e| js_error(&e))?;
+    let size = frame
+        .allocation_size_with_options(&options)
+        .map_err(|e| js_error(&e))?;
     let buffer = Uint8Array::new_with_length(size);
     let layouts = JsFuture::from(frame.copy_to_with_u8_array_and_options(&buffer, &options))
         .await
@@ -153,7 +155,6 @@ pub async fn copy_frame_to_cpu(
     }
     Ok((format, planes))
 }
-
 
 pub fn audio_format_from_web(format: AudioSampleFormat) -> Option<SampleFormat> {
     match format {
@@ -231,7 +232,12 @@ pub fn audio_from_web(data: &web_sys::AudioData) -> Result<AudioData> {
     } else {
         let mut out = vec![0f32; frames as usize * channels as usize];
         let decode = |bytes: &[u8], i: usize| {
-            f32::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]])
+            f32::from_le_bytes([
+                bytes[i * 4],
+                bytes[i * 4 + 1],
+                bytes[i * 4 + 2],
+                bytes[i * 4 + 3],
+            ])
         };
         if planar {
             for (c, plane) in planes.iter().enumerate() {

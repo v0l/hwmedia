@@ -23,7 +23,9 @@ async fn sleep() {
 }
 
 fn raw_frame(pts_us: i64, seed: u8) -> VideoFrame {
-    let y: Vec<u8> = (0..W * H).map(|i| (i as u8).wrapping_add(seed.wrapping_mul(7))).collect();
+    let y: Vec<u8> = (0..W * H)
+        .map(|i| (i as u8).wrapping_add(seed.wrapping_mul(7)))
+        .collect();
     let uv = vec![128u8; (W * H / 4) as usize];
     VideoFrame {
         width: W,
@@ -35,9 +37,18 @@ fn raw_frame(pts_us: i64, seed: u8) -> VideoFrame {
         data: FrameData::Cpu {
             format: PixelFormat::I420,
             planes: vec![
-                Plane { data: y, stride: W as usize },
-                Plane { data: uv.clone(), stride: (W / 2) as usize },
-                Plane { data: uv, stride: (W / 2) as usize },
+                Plane {
+                    data: y,
+                    stride: W as usize,
+                },
+                Plane {
+                    data: uv.clone(),
+                    stride: (W / 2) as usize,
+                },
+                Plane {
+                    data: uv,
+                    stride: (W / 2) as usize,
+                },
             ],
         },
     }
@@ -135,23 +146,44 @@ fn outputs<O: Timed>(events: &[Event<O>]) -> Vec<i64> {
 }
 
 fn flushed_at<O>(events: &[Event<O>], id: FlushId) -> Option<usize> {
-    events.iter().position(|e| matches!(e, Event::Flushed(g) if *g == id))
+    events
+        .iter()
+        .position(|e| matches!(e, Event::Flushed(g) if *g == id))
 }
 
-async fn make_stream(backend: &Arc<dyn Backend>, codec: &Codec, base: i64, n: i64) -> Result<Vec<Chunk>, String> {
+async fn make_stream(
+    backend: &Arc<dyn Backend>,
+    codec: &Codec,
+    base: i64,
+    n: i64,
+) -> Result<Vec<Chunk>, String> {
     let mut enc = backend
         .open_video_encoder(encoder_config(codec))
         .map_err(|e| format!("stream encoder: {e}"))?;
     let mut events = Vec::new();
     let inputs = (0..n)
-        .map(|i| VideoEncoderInput { frame: raw_frame(base + i * STEP, i as u8), key_frame: false })
+        .map(|i| VideoEncoderInput {
+            frame: raw_frame(base + i * STEP, i as u8),
+            key_frame: false,
+        })
         .collect();
     submit_all(enc.as_mut(), inputs, &mut events).await?;
     let id = enc.flush().map_err(|e| e.to_string())?;
-    pump(enc.as_mut(), &mut events, |e| matches!(e, Event::Flushed(g) if *g == id)).await?;
+    pump(
+        enc.as_mut(),
+        &mut events,
+        |e| matches!(e, Event::Flushed(g) if *g == id),
+    )
+    .await?;
     let chunks: Vec<Chunk> = events
         .into_iter()
-        .filter_map(|e| if let Event::Output(c) = e { Some(c) } else { None })
+        .filter_map(|e| {
+            if let Event::Output(c) = e {
+                Some(c)
+            } else {
+                None
+            }
+        })
         .collect();
     check(chunks.len() as i64 == n, "stream encoder lost frames")?;
     check(chunks[0].key, "first stream chunk is not a key chunk")?;
@@ -161,7 +193,11 @@ async fn make_stream(backend: &Arc<dyn Backend>, codec: &Codec, base: i64, n: i6
 
 async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String, Check)> {
     let mut results: Vec<(String, Check)> = Vec::new();
-    let open = || backend.open_video_decoder(decoder_config(codec)).map_err(|e| format!("open failed: {e}"));
+    let open = || {
+        backend
+            .open_video_decoder(decoder_config(codec))
+            .map_err(|e| format!("open failed: {e}"))
+    };
     macro_rules! case {
         ($name:literal, $body:expr) => {
             results.push((format!("{}_video_decoder_{}", codec, $name), $body.await));
@@ -209,7 +245,10 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut d = open()?;
         let mut full_at = None;
         for n in 0..10_000i64 {
-            let c = Chunk { pts_us: n * STEP, ..stream[0].clone() };
+            let c = Chunk {
+                pts_us: n * STEP,
+                ..stream[0].clone()
+            };
             match d.submit(c) {
                 Ok(()) => {}
                 Err(SubmitError::Full(_)) => {
@@ -227,7 +266,12 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
                     return Err(format!("error event: {e}"));
                 }
             }
-            if d.submit(Chunk { pts_us: 9_000_000, ..stream[0].clone() }).is_ok() {
+            if d.submit(Chunk {
+                pts_us: 9_000_000,
+                ..stream[0].clone()
+            })
+            .is_ok()
+            {
                 accepted = true;
                 break;
             }
@@ -243,14 +287,22 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut events = Vec::new();
         submit_all(d.as_mut(), stream, &mut events).await?;
         let first = d.flush().map_err(|e| e.to_string())?;
-        match d.submit(Chunk { key: false, ..second_segment[1].clone() }) {
+        match d.submit(Chunk {
+            key: false,
+            ..second_segment[1].clone()
+        }) {
             Err(SubmitError::Failed(e, _)) if e.kind == ErrorKind::InvalidState => {}
             _ => return Err("a delta chunk was accepted right after a flush".into()),
         }
         submit_all(d.as_mut(), second_segment, &mut events).await?;
         let second = d.flush().map_err(|e| e.to_string())?;
         check(second > first, "flush ids did not grow")?;
-        pump(d.as_mut(), &mut events, |e| matches!(e, Event::Flushed(g) if *g == second)).await?;
+        pump(
+            d.as_mut(),
+            &mut events,
+            |e| matches!(e, Event::Flushed(g) if *g == second),
+        )
+        .await?;
         let a = flushed_at(&events, first).ok_or("first flush id never arrived")?;
         let b = flushed_at(&events, second).ok_or("second flush id never arrived")?;
         check(a < b, "flushed ids arrived out of order")?;
@@ -266,7 +318,10 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let got = outputs(&events);
         let want: Vec<i64> = (0..14).map(|i| 7_000 + i * STEP).collect();
         d.close();
-        check(got == want, &format!("timestamps changed: {got:?} wanted {want:?}"))
+        check(
+            got == want,
+            &format!("timestamps changed: {got:?} wanted {want:?}"),
+        )
     });
     case!("reset_drops_pending_work", async {
         let old = make_stream(backend, codec, 0, 6).await?;
@@ -278,17 +333,28 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
             }
         }
         d.reset().map_err(|e| e.to_string())?;
-        match d.submit(Chunk { key: false, ..fresh[1].clone() }) {
+        match d.submit(Chunk {
+            key: false,
+            ..fresh[1].clone()
+        }) {
             Err(SubmitError::Failed(e, _)) if e.kind == ErrorKind::InvalidState => {}
             _ => return Err("a delta chunk was accepted after reset".into()),
         }
         let mut events = Vec::new();
         submit_all(d.as_mut(), fresh, &mut events).await?;
         let id = d.flush().map_err(|e| e.to_string())?;
-        pump(d.as_mut(), &mut events, |e| matches!(e, Event::Flushed(g) if *g == id)).await?;
+        pump(
+            d.as_mut(),
+            &mut events,
+            |e| matches!(e, Event::Flushed(g) if *g == id),
+        )
+        .await?;
         let pts = outputs(&events);
         d.close();
-        check(pts.iter().all(|p| *p >= 5_000_000), "output from before the reset was delivered")?;
+        check(
+            pts.iter().all(|p| *p >= 5_000_000),
+            "output from before the reset was delivered",
+        )?;
         check(pts.len() == 6, "work after the reset was lost")
     });
     case!("drop_releases_instance_slot", async {
@@ -302,10 +368,17 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
 
 async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String, Check)> {
     let mut results: Vec<(String, Check)> = Vec::new();
-    let open = || backend.open_video_encoder(encoder_config(codec)).map_err(|e| format!("open failed: {e}"));
+    let open = || {
+        backend
+            .open_video_encoder(encoder_config(codec))
+            .map_err(|e| format!("open failed: {e}"))
+    };
     let inputs = |base: i64, n: i64, key_at: Option<i64>| -> Vec<VideoEncoderInput> {
         (0..n)
-            .map(|i| VideoEncoderInput { frame: raw_frame(base + i * STEP, i as u8), key_frame: key_at == Some(i) })
+            .map(|i| VideoEncoderInput {
+                frame: raw_frame(base + i * STEP, i as u8),
+                key_frame: key_at == Some(i),
+            })
             .collect()
     };
     macro_rules! case {
@@ -316,11 +389,17 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
     case!("submit_after_close_fails", async {
         let mut e = open()?;
         e.close();
-        match e.submit(VideoEncoderInput { frame: raw_frame(0, 0), key_frame: true }) {
+        match e.submit(VideoEncoderInput {
+            frame: raw_frame(0, 0),
+            key_frame: true,
+        }) {
             Err(SubmitError::Failed(err, _)) if err.kind == ErrorKind::InvalidState => {}
             _ => return Err("submit after close was not InvalidState".into()),
         }
-        check(e.flush().is_err() && e.reset().is_err(), "flush or reset after close accepted")?;
+        check(
+            e.flush().is_err() && e.reset().is_err(),
+            "flush or reset after close accepted",
+        )?;
         check(e.poll().is_none(), "poll after close returned an event")
     });
     case!("close_is_idempotent", async {
@@ -341,7 +420,10 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut e = open()?;
         let mut full = false;
         for i in 0..10_000i64 {
-            match e.submit(VideoEncoderInput { frame: raw_frame(i * STEP, i as u8), key_frame: false }) {
+            match e.submit(VideoEncoderInput {
+                frame: raw_frame(i * STEP, i as u8),
+                key_frame: false,
+            }) {
                 Ok(()) => {}
                 Err(SubmitError::Full(back)) => {
                     check(back.frame.pts_us == i * STEP, "input was not handed back")?;
@@ -355,7 +437,12 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut accepted = false;
         for _ in 0..3000 {
             while e.poll().is_some() {}
-            if e.submit(VideoEncoderInput { frame: raw_frame(0, 1), key_frame: false }).is_ok() {
+            if e.submit(VideoEncoderInput {
+                frame: raw_frame(0, 1),
+                key_frame: false,
+            })
+            .is_ok()
+            {
                 accepted = true;
                 break;
             }
@@ -371,18 +458,29 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         submit_all(e.as_mut(), inputs(7_000 + 7 * STEP, 7, None), &mut events).await?;
         let second = e.flush().map_err(|x| x.to_string())?;
         check(second > first, "flush ids did not grow")?;
-        pump(e.as_mut(), &mut events, |ev| matches!(ev, Event::Flushed(g) if *g == second)).await?;
+        pump(
+            e.as_mut(),
+            &mut events,
+            |ev| matches!(ev, Event::Flushed(g) if *g == second),
+        )
+        .await?;
         let a = flushed_at(&events, first).ok_or("first flush id never arrived")?;
         let b = flushed_at(&events, second).ok_or("second flush id never arrived")?;
         check(a < b, "flushed ids arrived out of order")?;
         for (i, ev) in events.iter().enumerate() {
             if let Event::Output(o) = ev {
-                check((o.pts_us < 7_000 + 7 * STEP) == (i < a), "output crossed the flush barrier")?;
+                check(
+                    (o.pts_us < 7_000 + 7 * STEP) == (i < a),
+                    "output crossed the flush barrier",
+                )?;
             }
         }
         let got = outputs(&events);
         let want: Vec<i64> = (0..14).map(|i| 7_000 + i * STEP).collect();
-        check(got == want, &format!("timestamps changed: {got:?} wanted {want:?}"))
+        check(
+            got == want,
+            &format!("timestamps changed: {got:?} wanted {want:?}"),
+        )
     });
     case!("reset_drops_pending_work", async {
         let mut e = open()?;
@@ -395,9 +493,17 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut events = Vec::new();
         submit_all(e.as_mut(), inputs(5_000_000, 6, None), &mut events).await?;
         let id = e.flush().map_err(|x| x.to_string())?;
-        pump(e.as_mut(), &mut events, |ev| matches!(ev, Event::Flushed(g) if *g == id)).await?;
+        pump(
+            e.as_mut(),
+            &mut events,
+            |ev| matches!(ev, Event::Flushed(g) if *g == id),
+        )
+        .await?;
         let pts = outputs(&events);
-        check(pts.iter().all(|p| *p >= 5_000_000), "output from before the reset was delivered")?;
+        check(
+            pts.iter().all(|p| *p >= 5_000_000),
+            "output from before the reset was delivered",
+        )?;
         check(pts.len() == 6, "work after the reset was lost")
     });
     case!("key_frame_request", async {
@@ -405,14 +511,28 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut events = Vec::new();
         submit_all(e.as_mut(), inputs(0, 6, Some(3)), &mut events).await?;
         let id = e.flush().map_err(|x| x.to_string())?;
-        pump(e.as_mut(), &mut events, |ev| matches!(ev, Event::Flushed(g) if *g == id)).await?;
+        pump(
+            e.as_mut(),
+            &mut events,
+            |ev| matches!(ev, Event::Flushed(g) if *g == id),
+        )
+        .await?;
         let keys: Vec<bool> = events
             .iter()
-            .filter_map(|ev| if let Event::Output(c) = ev { Some(c.key) } else { None })
+            .filter_map(|ev| {
+                if let Event::Output(c) = ev {
+                    Some(c.key)
+                } else {
+                    None
+                }
+            })
             .collect();
         check(keys.len() == 6, "encoder lost frames")?;
         check(keys[0], "the first output was not a key chunk")?;
-        check(keys[3], "a requested key frame did not come out as a key chunk")?;
+        check(
+            keys[3],
+            "a requested key frame did not come out as a key chunk",
+        )?;
         check(!keys[1] && !keys[2], "unrequested frames were key chunks")
     });
     case!("drop_releases_instance_slot", async {
@@ -452,7 +572,10 @@ fn refusal_cases(backend: &Arc<dyn Backend>) -> Vec<(String, Check)> {
 #[wasm_bindgen_test]
 async fn conformance() {
     let web = WebBackend::new();
-    assert!(web.capabilities().entries.is_empty(), "capabilities were not empty before the probe");
+    assert!(
+        web.capabilities().entries.is_empty(),
+        "capabilities were not empty before the probe"
+    );
     let caps = web.probe().await;
     let mut log = String::new();
     log.push_str("PROBE (prefer-hardware vs no-preference)\n");
@@ -464,10 +587,16 @@ async fn conformance() {
         strict.allow_not_hardware = false;
         match backend.open_video_decoder(strict) {
             Err(e) => e.kind == ErrorKind::NoHardware,
-            Ok(_) => !caps.find(Media::Video, Direction::Decode, &Codec::Vp8).iter().any(|e| e.implementation == hwmedia_core::Implementation::NotHardware),
+            Ok(_) => !caps
+                .find(Media::Video, Direction::Decode, &Codec::Vp8)
+                .iter()
+                .any(|e| e.implementation == hwmedia_core::Implementation::NotHardware),
         }
     };
-    assert!(honest_refusal, "a not hardware codec opened without allow_not_hardware");
+    assert!(
+        honest_refusal,
+        "a not hardware codec opened without allow_not_hardware"
+    );
     let mut results = refusal_cases(&backend);
     let mut ran = Vec::new();
     for codec in [Codec::Vp8, Codec::H264] {

@@ -11,9 +11,7 @@ use web_sys::{
     VideoEncoderInit, VideoFrameBufferInit,
 };
 
-use crate::convert::{
-    color_from_web, copy_frame_to_cpu, native_frame, pixel_format_to_web,
-};
+use crate::convert::{color_from_web, copy_frame_to_cpu, native_frame, pixel_format_to_web};
 use crate::instance::{Build, Engine, WebInstance};
 use crate::shared::{self, js_error, Handle};
 use crate::strings;
@@ -125,7 +123,10 @@ fn build_decoder(
     let error = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
         shared::fail(&error_handle, js_error(&e))
     });
-    let init = VideoDecoderInit::new(error.as_ref().unchecked_ref(), output.as_ref().unchecked_ref());
+    let init = VideoDecoderInit::new(
+        error.as_ref().unchecked_ref(),
+        output.as_ref().unchecked_ref(),
+    );
     let decoder = web_sys::VideoDecoder::new(&init).map_err(|e| js_error(&e))?;
     let web_config = web_sys::VideoDecoderConfig::new(&codec);
     web_config.set_coded_width(config.width);
@@ -166,8 +167,10 @@ pub fn web_frame_from(frame: &VideoFrame) -> hwmedia_core::Result<(web_sys::Vide
                 layout.push(&PlaneLayout::new(offset, plane.stride as u32));
                 bytes.extend_from_slice(&plane.data);
             }
-            let layouts: Vec<PlaneLayout> =
-                layout.iter().map(|v| v.unchecked_into::<PlaneLayout>()).collect();
+            let layouts: Vec<PlaneLayout> = layout
+                .iter()
+                .map(|v| v.unchecked_into::<PlaneLayout>())
+                .collect();
             let init = VideoFrameBufferInit::new_with_f64(
                 frame.height,
                 frame.width,
@@ -221,8 +224,7 @@ pub struct VideoEncoderEngine {
 
 impl Engine<VideoEncoderInput> for VideoEncoderEngine {
     fn feed(&mut self, input: &VideoEncoderInput) -> Result<(), JsValue> {
-        let (frame, _) = web_frame_from(&input.frame)
-            .map_err(|e| JsValue::from_str(&e.message))?;
+        let (frame, _) = web_frame_from(&input.frame).map_err(|e| JsValue::from_str(&e.message))?;
         let options = VideoEncoderEncodeOptions::new();
         options.set_key_frame(input.key_frame);
         let result = self.encoder.encode_with_options(&frame, &options);
@@ -262,7 +264,10 @@ fn build_encoder(
     let error = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
         shared::fail(&error_handle, js_error(&e))
     });
-    let init = VideoEncoderInit::new(error.as_ref().unchecked_ref(), output.as_ref().unchecked_ref());
+    let init = VideoEncoderInit::new(
+        error.as_ref().unchecked_ref(),
+        output.as_ref().unchecked_ref(),
+    );
     let encoder = web_sys::VideoEncoder::new(&init).map_err(|e| js_error(&e))?;
     let web_config = web_encoder_config(config, &codec);
     encoder.configure(&web_config).map_err(|e| js_error(&e))?;
@@ -276,7 +281,8 @@ fn build_encoder(
 pub fn web_encoder_config(config: &VideoEncoderConfig, codec: &str) -> web_sys::VideoEncoderConfig {
     let web_config = web_sys::VideoEncoderConfig::new(codec, config.height, config.width);
     web_config.set_bitrate(config.bitrate_bps);
-    web_config.set_framerate(f64::from(config.frame_rate_num) / f64::from(config.frame_rate_den.max(1)));
+    web_config
+        .set_framerate(f64::from(config.frame_rate_num) / f64::from(config.frame_rate_den.max(1)));
     web_config.set_hardware_acceleration(acceleration(config.allow_not_hardware));
     web_config.set_latency_mode(if config.low_latency {
         LatencyMode::Realtime
@@ -298,7 +304,10 @@ pub fn web_encoder_config(config: &VideoEncoderConfig, codec: &str) -> web_sys::
         hwmedia_core::Codec::Hevc => "hevc",
         _ => "avc",
     };
-    if matches!(config.codec, hwmedia_core::Codec::H264 | hwmedia_core::Codec::Hevc) {
+    if matches!(
+        config.codec,
+        hwmedia_core::Codec::H264 | hwmedia_core::Codec::Hevc
+    ) {
         let _ = Reflect::set(&web_config, &key.into(), &nested);
     }
     web_config

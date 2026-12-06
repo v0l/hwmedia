@@ -1,4 +1,6 @@
-use hwmedia_core::{AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, OutputFormat, SideData};
+use hwmedia_core::{
+    AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, OutputFormat, SideData,
+};
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -74,13 +76,13 @@ fn build_decoder(
     let error = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
         shared::fail(&error_handle, js_error(&e))
     });
-    let init = AudioDecoderInit::new(error.as_ref().unchecked_ref(), output.as_ref().unchecked_ref());
-    let decoder = web_sys::AudioDecoder::new(&init).map_err(|e| js_error(&e))?;
-    let web_config = web_sys::AudioDecoderConfig::new(
-        &codec,
-        u32::from(config.channels),
-        config.sample_rate,
+    let init = AudioDecoderInit::new(
+        error.as_ref().unchecked_ref(),
+        output.as_ref().unchecked_ref(),
     );
+    let decoder = web_sys::AudioDecoder::new(&init).map_err(|e| js_error(&e))?;
+    let web_config =
+        web_sys::AudioDecoderConfig::new(&codec, u32::from(config.channels), config.sample_rate);
     if let Some(description) = strings::audio_description(&config.side_data) {
         web_config.set_description_u8_array(&Uint8Array::from(description.as_slice()));
     }
@@ -173,13 +175,13 @@ fn build_encoder(
     let error = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
         shared::fail(&error_handle, js_error(&e))
     });
-    let init = AudioEncoderInit::new(error.as_ref().unchecked_ref(), output.as_ref().unchecked_ref());
-    let encoder = web_sys::AudioEncoder::new(&init).map_err(|e| js_error(&e))?;
-    let web_config = web_sys::AudioEncoderConfig::new(
-        &codec,
-        u32::from(config.channels),
-        config.sample_rate,
+    let init = AudioEncoderInit::new(
+        error.as_ref().unchecked_ref(),
+        output.as_ref().unchecked_ref(),
     );
+    let encoder = web_sys::AudioEncoder::new(&init).map_err(|e| js_error(&e))?;
+    let web_config =
+        web_sys::AudioEncoderConfig::new(&codec, u32::from(config.channels), config.sample_rate);
     web_config.set_bitrate(config.bitrate_bps);
     encoder.configure(&web_config).map_err(|e| js_error(&e))?;
     Ok(AudioEncoderEngine {

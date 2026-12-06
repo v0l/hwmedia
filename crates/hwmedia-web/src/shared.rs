@@ -49,11 +49,7 @@ pub fn new_handle<O>() -> Handle<O> {
     }))
 }
 
-pub fn gate<O, T>(
-    handle: &Handle<O>,
-    browser_queue: u32,
-    input: T,
-) -> Result<T, SubmitError<T>> {
+pub fn gate<O, T>(handle: &Handle<O>, browser_queue: u32, input: T) -> Result<T, SubmitError<T>> {
     let shared = handle.borrow();
     if shared.closed {
         return Err(SubmitError::Failed(

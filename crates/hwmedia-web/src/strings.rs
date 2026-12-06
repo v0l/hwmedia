@@ -48,7 +48,14 @@ pub fn avcc_from_parameter_sets(side_data: &[SideData]) -> Option<Vec<u8>> {
     if first.len() < 4 || pps.is_empty() {
         return None;
     }
-    let mut out = vec![1, first[1], first[2], first[3], 0xff, 0xe0 | sps.len() as u8];
+    let mut out = vec![
+        1,
+        first[1],
+        first[2],
+        first[3],
+        0xff,
+        0xe0 | sps.len() as u8,
+    ];
     for set in &sps {
         out.extend_from_slice(&(set.len() as u16).to_be_bytes());
         out.extend_from_slice(set);

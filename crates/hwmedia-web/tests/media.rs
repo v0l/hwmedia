@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use hwmedia_core::{
     AudioData, AudioDecoderConfig, AudioEncoderConfig, Backend, Chunk, Codec, Event, FrameData,
-    ImageDecoderConfig, Instance, NativeKind, OutputPreference, PixelFormat, SampleFormat,
-    Samples, SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
+    ImageDecoderConfig, Instance, NativeKind, OutputPreference, PixelFormat, SampleFormat, Samples,
+    SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
 };
 use hwmedia_web::WebBackend;
 use wasm_bindgen_test::*;
@@ -26,7 +26,10 @@ async fn sleep() {
     wasm_bindgen_futures::JsFuture::from(p).await.unwrap();
 }
 
-async fn collect<I, O>(inst: &mut dyn Instance<Input = I, Output = O>, id: hwmedia_core::FlushId) -> Vec<Event<O>> {
+async fn collect<I, O>(
+    inst: &mut dyn Instance<Input = I, Output = O>,
+    id: hwmedia_core::FlushId,
+) -> Vec<Event<O>> {
     let mut events = Vec::new();
     for _ in 0..3000 {
         match inst.poll() {
@@ -89,7 +92,13 @@ async fn opus_round_trip() {
     let events = collect(enc.as_mut(), id).await;
     let chunks: Vec<Chunk> = events
         .into_iter()
-        .filter_map(|e| if let Event::Output(c) = e { Some(c) } else { None })
+        .filter_map(|e| {
+            if let Event::Output(c) = e {
+                Some(c)
+            } else {
+                None
+            }
+        })
         .collect();
     assert!(!chunks.is_empty());
 
@@ -123,9 +132,18 @@ async fn opus_round_trip() {
     events.extend(collect(dec.as_mut(), id).await);
     let frames: usize = events
         .iter()
-        .filter_map(|e| if let Event::Output(a) = e { Some(a.frames()) } else { None })
+        .filter_map(|e| {
+            if let Event::Output(a) = e {
+                Some(a.frames())
+            } else {
+                None
+            }
+        })
         .sum();
-    assert!(frames >= 960 * 8, "decoded {frames} frames from {count} chunks");
+    assert!(
+        frames >= 960 * 8,
+        "decoded {frames} frames from {count} chunks"
+    );
     assert!(events.iter().any(|e| matches!(e, Event::FormatChanged(_))));
 }
 
@@ -134,7 +152,10 @@ async fn png_decodes_to_cpu_and_native() {
     let web = WebBackend::new();
     web.probe().await;
     let backend: Arc<dyn Backend> = Arc::new(web);
-    for (output, native) in [(OutputPreference::Cpu(PixelFormat::Rgba8), false), (OutputPreference::Native, true)] {
+    for (output, native) in [
+        (OutputPreference::Cpu(PixelFormat::Rgba8), false),
+        (OutputPreference::Native, true),
+    ] {
         let mut dec = backend
             .open_image_decoder(ImageDecoderConfig {
                 codec: Codec::Png,
@@ -142,12 +163,20 @@ async fn png_decodes_to_cpu_and_native() {
                 allow_not_hardware: true,
             })
             .unwrap();
-        dec.submit(Chunk::new(PNG_1X1.to_vec(), 0, true)).map_err(|_| "submit").unwrap();
+        dec.submit(Chunk::new(PNG_1X1.to_vec(), 0, true))
+            .map_err(|_| "submit")
+            .unwrap();
         let id = dec.flush().unwrap();
         let events = collect(dec.as_mut(), id).await;
         let image = events
             .into_iter()
-            .find_map(|e| if let Event::Output(i) = e { Some(i) } else { None })
+            .find_map(|e| {
+                if let Event::Output(i) = e {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
             .expect("an image");
         assert_eq!((image.width, image.height), (1, 1));
         match image.data {
@@ -182,9 +211,18 @@ async fn decoded_video_is_native_or_cpu_on_request() {
         data: FrameData::Cpu {
             format: PixelFormat::I420,
             planes: vec![
-                hwmedia_core::Plane { data: vec![90; (w * h) as usize], stride: w as usize },
-                hwmedia_core::Plane { data: vec![128; (w * h / 4) as usize], stride: (w / 2) as usize },
-                hwmedia_core::Plane { data: vec![128; (w * h / 4) as usize], stride: (w / 2) as usize },
+                hwmedia_core::Plane {
+                    data: vec![90; (w * h) as usize],
+                    stride: w as usize,
+                },
+                hwmedia_core::Plane {
+                    data: vec![128; (w * h / 4) as usize],
+                    stride: (w / 2) as usize,
+                },
+                hwmedia_core::Plane {
+                    data: vec![128; (w * h / 4) as usize],
+                    stride: (w / 2) as usize,
+                },
             ],
         },
     };
@@ -200,14 +238,28 @@ async fn decoded_video_is_native_or_cpu_on_request() {
             ..Default::default()
         })
         .unwrap();
-    enc.submit(VideoEncoderInput { frame: frame(0), key_frame: true }).map_err(|_| "submit").unwrap();
+    enc.submit(VideoEncoderInput {
+        frame: frame(0),
+        key_frame: true,
+    })
+    .map_err(|_| "submit")
+    .unwrap();
     let id = enc.flush().unwrap();
     let chunk = collect(enc.as_mut(), id)
         .await
         .into_iter()
-        .find_map(|e| if let Event::Output(c) = e { Some(c) } else { None })
+        .find_map(|e| {
+            if let Event::Output(c) = e {
+                Some(c)
+            } else {
+                None
+            }
+        })
         .unwrap();
-    for (output, native) in [(OutputPreference::Native, true), (OutputPreference::Cpu(PixelFormat::I420), false)] {
+    for (output, native) in [
+        (OutputPreference::Native, true),
+        (OutputPreference::Cpu(PixelFormat::I420), false),
+    ] {
         let mut dec = backend
             .open_video_decoder(VideoDecoderConfig {
                 codec: Codec::Vp8,
@@ -223,24 +275,36 @@ async fn decoded_video_is_native_or_cpu_on_request() {
         let frame = collect(dec.as_mut(), id)
             .await
             .into_iter()
-            .find_map(|e| if let Event::Output(f) = e { Some(f) } else { None })
+            .find_map(|e| {
+                if let Event::Output(f) = e {
+                    Some(f)
+                } else {
+                    None
+                }
+            })
             .unwrap();
         match frame.data {
             FrameData::Native(n) => {
                 assert!(native);
                 assert_eq!(n.kind, NativeKind::BrowserVideoFrame);
                 let browser = hwmedia_web::browser_video_frame(&n).unwrap();
-                let (format, planes) = hwmedia_web::copy_frame_to_cpu(&browser, None).await.unwrap();
+                let (format, planes) = hwmedia_web::copy_frame_to_cpu(&browser, None)
+                    .await
+                    .unwrap();
                 browser.close();
                 assert!(!planes.is_empty());
-                assert!(matches!(format, PixelFormat::I420 | PixelFormat::Nv12 | PixelFormat::Rgba8));
+                assert!(matches!(
+                    format,
+                    PixelFormat::I420 | PixelFormat::Nv12 | PixelFormat::Rgba8
+                ));
             }
             FrameData::Cpu { format, planes } => {
                 assert!(!native);
                 assert_eq!(format, PixelFormat::I420);
                 assert_eq!(planes.len(), 3);
                 assert_eq!(planes[0].data.len(), (w * h) as usize);
-                let mean = planes[0].data.iter().map(|b| *b as u32).sum::<u32>() / planes[0].data.len() as u32;
+                let mean = planes[0].data.iter().map(|b| *b as u32).sum::<u32>()
+                    / planes[0].data.len() as u32;
                 assert!((70..110).contains(&mean), "luma mean {mean}");
             }
         }

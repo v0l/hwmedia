@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use hwmedia_core::{
     AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend, Capabilities,
-    ChromaFormat, Codec, CodecCaps, Direction, Implementation, ImageDecoder, ImageDecoderConfig,
+    ChromaFormat, Codec, CodecCaps, Direction, ImageDecoder, ImageDecoderConfig, Implementation,
     Media, RateControl, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
 };
 use wasm_bindgen_futures::JsFuture;
@@ -11,8 +11,20 @@ use web_sys::HardwareAcceleration;
 use crate::{audio, image, strings, video};
 
 const VIDEO_CODECS: [Codec; 5] = [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp8, Codec::Vp9];
-const AUDIO_CODECS: [Codec; 5] = [Codec::Aac, Codec::Opus, Codec::Flac, Codec::Mp3, Codec::Alac];
-const IMAGE_CODECS: [Codec; 5] = [Codec::Jpeg, Codec::Png, Codec::Webp, Codec::Avif, Codec::Heic];
+const AUDIO_CODECS: [Codec; 5] = [
+    Codec::Aac,
+    Codec::Opus,
+    Codec::Flac,
+    Codec::Mp3,
+    Codec::Alac,
+];
+const IMAGE_CODECS: [Codec; 5] = [
+    Codec::Jpeg,
+    Codec::Png,
+    Codec::Webp,
+    Codec::Avif,
+    Codec::Heic,
+];
 const SIZES: [(u32, u32); 3] = [(1920, 1080), (3840, 2160), (7680, 4320)];
 const CHANNELS: [u32; 3] = [2, 6, 8];
 
@@ -115,9 +127,15 @@ async fn video_entry(
         return None;
     }
     let (implementation, accel) = if hardware {
-        (Implementation::Hardware, HardwareAcceleration::PreferHardware)
+        (
+            Implementation::Hardware,
+            HardwareAcceleration::PreferHardware,
+        )
     } else {
-        (Implementation::NotHardware, HardwareAcceleration::NoPreference)
+        (
+            Implementation::NotHardware,
+            HardwareAcceleration::NoPreference,
+        )
     };
     let mut entry = CodecCaps::new(Media::Video, direction, codec.clone(), implementation);
     entry.max_width = SIZES[0].0;
@@ -152,14 +170,20 @@ async fn audio_entry(
             match direction {
                 Direction::Decode => {
                     let config = web_sys::AudioDecoderConfig::new(&string, channels, 48000);
-                    supported(web_sys::AudioDecoder::is_config_supported(&config).unchecked_into_promise())
-                        .await
+                    supported(
+                        web_sys::AudioDecoder::is_config_supported(&config)
+                            .unchecked_into_promise(),
+                    )
+                    .await
                 }
                 Direction::Encode => {
                     let config = web_sys::AudioEncoderConfig::new(&string, channels, 48000);
                     config.set_bitrate(128_000);
-                    supported(web_sys::AudioEncoder::is_config_supported(&config).unchecked_into_promise())
-                        .await
+                    supported(
+                        web_sys::AudioEncoder::is_config_supported(&config)
+                            .unchecked_into_promise(),
+                    )
+                    .await
                 }
             }
         }
@@ -211,7 +235,14 @@ async fn image_entry(codec: &Codec, report: &mut ProbeReport) -> Option<CodecCap
         hardware: false,
         any: ok,
     });
-    ok.then(|| CodecCaps::new(Media::Image, Direction::Decode, codec.clone(), Implementation::NotHardware))
+    ok.then(|| {
+        CodecCaps::new(
+            Media::Image,
+            Direction::Decode,
+            codec.clone(),
+            Implementation::NotHardware,
+        )
+    })
 }
 
 #[derive(Clone)]
