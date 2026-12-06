@@ -147,6 +147,20 @@ A route the device cannot do returns `Unsupported` from the `Backend` layer, so 
 
 The fake backend is scripted and deterministic. It has no thread and no clock. A script sets the capability set, the latency in poll calls, the input and output queue sizes, the depth of reordering by pts, and the index of a chunk at which to fail. The conformance suite is a function that takes a backend factory and a set of configs and checks the contract of D2 on every kind the configs name. Real backends run the same suite on their own hardware in their slices.
 
+## D14. Linux NVIDIA backend
+
+Location: `crates/hwmedia-linux/src/nvidia/`. `LinuxBackend` holds a list of parts (NVIDIA now, VA-API beside it) and merges their capabilities. An open goes to the first part whose capability check passes. With no part it answers `NoHardware`, so a machine without the driver starts normally.
+
+1. Bindings: `kodecs-nvenc` (MIT) for the raw NVENC and NVDEC types and the dlopen of `libnvcuvid`. Its safe encoder wrapper is not used because it refuses a missing config on reconfigure and hides the caps calls we need, so `encode_api.rs` loads `libnvidia-encode` itself and calls the function table. CUDA comes from `cudarc` with dynamic loading, so nothing links against the driver.
+2. Caps: decode comes from `cuvidGetDecoderCaps` per codec, chroma and bit depth. Encode comes from the NVENC caps per codec GUID (size, 10 bit, 4:4:4, rate control mask, temporal layers, profile GUIDs). `max_frame_rate` and `max_instances` stay 0 because the driver reports neither.
+3. Device: `HWMEDIA_NVIDIA_ORDINAL` picks the CUDA device, default 0.
+4. Each instance owns one worker thread with bounded input and output queues (`queue.rs`). `reset` bumps a generation so work already inside the driver is dropped when it returns. `close` and drop join the thread.
+5. Encoder: P1 preset, ultra low latency tuning, no B frames, no lookahead, so one frame in is one chunk out. Key requests use FORCEIDR with SPS and PPS output. CBR, VBR and constant quality map to the config. Input is CPU NV12 or P010. Output is Annex B.
+6. Decoder: parser callbacks feed `cuvidDecodePicture`, frames are copied to CPU NV12 or P010. `flush` sends end of stream to the parser and then `Flushed`.
+7. Not done: CUDA device frames and DMABuf export. `OutputPreference::Native` answers `Unsupported`.
+
+GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run`.
+
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.

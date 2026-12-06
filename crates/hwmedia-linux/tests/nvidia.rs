@@ -10,6 +10,10 @@ const W: u32 = 640;
 const H: u32 = 360;
 
 fn backend() -> Option<NvidiaBackend> {
+    if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_GPU_TESTS=1 and run under gpu-run");
+        return None;
+    }
     match NvidiaBackend::probe() {
         Ok(b) => Some(b),
         Err(e) => {
