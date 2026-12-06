@@ -223,6 +223,32 @@ Location: `crates/hwmedia-apple/`. Bindings: `objc2-video-toolbox`, `objc2-core-
 6. AV1: this chip has no hardware AV1 decoder, so no AV1 entry exists and opens answer `Unsupported`. AV1 decode is unverified on hardware that has it.
 7. ProRes decode: four real frames from `prores_ks` (4:2:2 10 bit, 160x96) decode at the right size and pts, luma within 1 code of ffmpeg's decode (measured worst 1, mean 0.18). No ProRes encode.
 
+## D16. Windows Media Foundation backend
+
+Location: `crates/hwmedia-windows/`. It compiles to the empty backend off Windows. Bindings: the `windows` crate (MIT OR Apache-2.0).
+
+1. Probe (`probe.rs`, `mfprobe.rs`): video decode comes from the D3D11 video device (`CheckVideoDecoderFormat` and `GetVideoDecoderConfigCount` per DXVA profile, NV12 for 8 bit and P010 for 10 bit, over a size ladder up to 8192x8192) and then needs a D3D11 aware decoder MFT that accepts the device manager. Video encode comes from `MFTEnumEx` with the hardware flag, and the size is the largest `SetOutputType` that the MFT accepts. Rate control modes are the ones `ICodecAPI::SetValue` accepts. `max_frame_rate` and `max_instances` stay 0. The adapter is the first non software DXGI adapter, or `HWMEDIA_WINDOWS_ADAPTER`.
+2. Decode through DXVA is reported `Hardware` even when the decoder MFT is the Microsoft one (`Microsoft H264 Video Decoder MFT`, `HEVCVideoExtension`, `VP9VideoExtensionDecoder`): those are software shells that drive the GPU, and `MFTEnumEx` does not flag them hardware. The probe notes (`hwmedia_windows::probe_notes()`) record which MFT and whether it was enumerated as hardware. An MFT that hands back a system memory sample instead of a D3D11 surface is refused with `NoHardware`.
+3. Encode: only the vendor hardware MFTs (`NVIDIA H.264 Encoder MFT`, `NVIDIA HEVC Encoder MFT`, both async). H.264 and HEVC, NV12 input, low delay settings, no B frames, key requests through `CODECAPI_AVEncVideoForceKeyFrame`, CBR, VBR (peak constrained) and constant quality. Output is Annex B, or length prefixed on request. Parameter sets are read from key chunks and attached as side data. AV1 and VP9 encode have no hardware MFT on this machine.
+4. Instances: one worker thread per instance (`queue.rs`, bounded queues, a generation counter for reset, join on close), COM initialised on that thread. Async MFTs are driven by polling `IMFMediaEventGenerator` with no wait (`mftrun.rs`), sync MFTs by `ProcessInput` and `ProcessOutput`. `reset` sends `MFT_MESSAGE_COMMAND_FLUSH` and a new start of stream. `flush` sends drain and waits for the drain event.
+5. Decode order: the MFT already returns frames in presentation order, so there is no reorder layer here. A stream of repeated IDR frames with shuffled timestamps comes back in decode order, so the conformance subject sets `decoder_outputs_sorted: false`.
+6. Frames: `OutputPreference::Cpu` and `Any` copy NV12 or P010 through a staging texture. `Native` copies the surface into a texture with `D3D11_RESOURCE_MISC_SHARED` and returns its `GetSharedHandle` as `D3d11SharedHandle`; the texture lives as long as the `NativeFrame` owner. The legacy shared handle is not an NT handle, so the caller opens it with `OpenSharedResource`. Encoder input is CPU NV12 only.
+7. Audio: AAC through the Microsoft AAC MFTs, reported `NotHardware` (no hardware audio MFT exists), so opens need `allow_not_hardware`. Input and output are 16 bit PCM. The AudioSpecificConfig comes from the encoder output type (`MF_MT_USER_DATA` after its 12 byte HE-AAC header) and goes in chunk side data; the decoder takes it from its config. Timestamps are derived from the sample count since the first input, not from the MFT.
+8. Images: WIC (`wic.rs`), reported `NotHardware` for every codec because WIC codecs are system codecs. The capability list comes from enumerating the installed WIC decoders and encoders by MIME type, so HEIC and AVIF appear only when the codec packs are installed. On the test box: JPEG, PNG, HEIC, WebP and AVIF decode, JPEG and PNG encode (HEIC encode exists in WIC but is not offered). Decode gives RGBA8. Encode takes RGBA8 and writes JPEG or PNG.
+
+Measured on the Windows test box (RTX 2060, driver 591.86), from `cargo run -p hwmedia-windows --example caps`:
+
+| dir | codec | max size | notes |
+| --- | --- | --- | --- |
+| decode | h264 | 4096x4096 | DXVA, 8 bit |
+| decode | hevc | 8192x8192 | DXVA, 8 and 10 bit |
+| decode | vp9 | 8192x8192 | DXVA |
+| decode | av1 | none | the RTX 2060 has no AV1 decode |
+| encode | h264 | 4096x4096 | NVIDIA MFT |
+| encode | hevc | 8192x8192 | NVIDIA MFT |
+
+The shared conformance suite runs through `Subject.real` in `crates/hwmedia/tests/conformance_windows.rs`: all 21 cases pass for H.264 and HEVC on the RTX 2060, plus CPU gradient and native shared handle decode checks. `crates/hwmedia-windows/tests/media.rs` covers the AAC round trip, the not hardware reporting and the WIC PNG and JPEG round trips. Unverified: 10 bit decode and encode, the iGPU path (this box has none), AV1 and VP9 decode through real streams, HEIC and AVIF round trips.
+
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.

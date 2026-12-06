@@ -112,6 +112,9 @@ pub(crate) fn entries() -> Vec<CodecCaps> {
             (Direction::Decode, &decoders),
             (Direction::Encode, &encoders),
         ] {
+            if direction == Direction::Encode && !matches!(codec, Codec::Jpeg | Codec::Png) {
+                continue;
+            }
             if list.iter().any(|m| m.contains(mime)) {
                 let mut caps = CodecCaps::new(
                     Media::Image,
