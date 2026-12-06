@@ -32,7 +32,6 @@ pub struct Sdl {
     create: CreateFn,
     set: SetFn,
     destroy: DestroyFn,
-    path: String,
     _lib: Library,
 }
 
@@ -84,7 +83,6 @@ impl Sdl {
             create: required(&lib, "SDL_webOSCreateExportedWindow", path)?,
             set: required(&lib, "SDL_webOSSetExportedWindow", path)?,
             destroy: required(&lib, "SDL_webOSDestroyExportedWindow", path)?,
-            path: path.to_string(),
             _lib: lib,
         };
         let code = unsafe { (sdl.init)(SDL_INIT_VIDEO) };
@@ -95,10 +93,6 @@ impl Sdl {
             ));
         }
         Ok(sdl)
-    }
-
-    pub fn path(&self) -> &str {
-        &self.path
     }
 
     fn error_text(&self) -> String {
