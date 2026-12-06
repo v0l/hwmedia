@@ -40,7 +40,7 @@ pub fn is_rasl(kind: u8) -> bool {
 }
 
 pub fn is_sub_layer_non_ref(kind: u8) -> bool {
-    kind <= 14 && kind % 2 == 0
+    kind <= 14 && kind.is_multiple_of(2)
 }
 
 fn ceil_log2(v: u32) -> u32 {

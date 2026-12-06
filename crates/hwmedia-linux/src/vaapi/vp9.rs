@@ -436,9 +436,9 @@ mod tests {
                     continue;
                 }
                 assert_eq!((h.width, h.height), (330, 250));
-                for i in 0..8 {
+                for (i, size) in state.slot_sizes.iter_mut().enumerate() {
                     if h.refresh_flags & (1 << i) != 0 {
-                        state.slot_sizes[i] = (h.width, h.height);
+                        *size = (h.width, h.height);
                     }
                 }
                 if h.show_frame {
