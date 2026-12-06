@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use hwmedia_core::{
     Backend, Chunk, Codec, ErrorKind, Event, FlushId, FrameData, Instance, OutputPreference,
     PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
@@ -30,13 +32,27 @@ fn frame(shift: usize, pts: i64) -> VideoFrame {
 }
 
 fn backend() -> Option<VaapiBackend> {
-    let b = VaapiBackend::probe();
-    if b.capabilities().entries.is_empty() {
-        eprintln!("no VA-API device: {}", b.status());
-        None
-    } else {
-        Some(b)
+    if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
+        eprintln!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
+        return None;
     }
+    let b = VaapiBackend::probe();
+    let caps = b.capabilities();
+    for direction in [
+        hwmedia_core::Direction::Decode,
+        hwmedia_core::Direction::Encode,
+    ] {
+        if caps
+            .find(hwmedia_core::Media::Video, direction, &Codec::H264)
+            .is_empty()
+        {
+            panic!(
+                "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 {direction:?} entry: {}",
+                b.status()
+            );
+        }
+    }
+    Some(b)
 }
 
 fn encoder_config() -> VideoEncoderConfig {

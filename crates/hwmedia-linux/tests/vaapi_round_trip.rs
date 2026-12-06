@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use hwmedia_core::{
     Backend, Chunk, Codec, Event, FrameData, Instance, OutputPreference, PixelFormat, Plane,
     VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
@@ -76,10 +78,25 @@ fn drain<T>(inst: &mut dyn Instance<Input = impl Sized, Output = T>, until_flush
 
 #[test]
 fn h264_encode_then_decode_round_trip() {
-    let backend = VaapiBackend::probe();
-    if backend.capabilities().entries.is_empty() {
-        eprintln!("no VA-API device: {}", backend.status());
+    if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
+        eprintln!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
         return;
+    }
+    let backend = VaapiBackend::probe();
+    let caps = backend.capabilities();
+    for direction in [
+        hwmedia_core::Direction::Decode,
+        hwmedia_core::Direction::Encode,
+    ] {
+        if caps
+            .find(hwmedia_core::Media::Video, direction, &Codec::H264)
+            .is_empty()
+        {
+            panic!(
+                "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 {direction:?} entry: {}",
+                backend.status()
+            );
+        }
     }
     let (w, h) = (320usize, 240usize);
     let mut encoder = backend

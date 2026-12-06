@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use hwmedia::conformance::{run, RealStreams, Subject};
 use hwmedia::{
-    Backend, Chunk, Codec, Event, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
-    VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+    Backend, Chunk, Codec, Direction, Event, FrameData, Media, PixelFormat, Plane, RateControl,
+    VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 use hwmedia_linux::VaapiBackend;
 
@@ -76,10 +76,25 @@ fn key_chunk(backend: &VaapiBackend, codec: Codec) -> Chunk {
 }
 
 fn vaapi_subject(codec: Codec) -> Option<Subject> {
+    if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
+        return None;
+    }
     let probe = VaapiBackend::probe();
     if probe.capabilities().entries.is_empty() {
-        println!("skipped: {}", probe.status());
-        return None;
+        panic!(
+            "HWMEDIA_VAAPI_TESTS is set but the probe found no codec: {}",
+            probe.status()
+        );
+    }
+    let caps = probe.capabilities();
+    for direction in [Direction::Decode, Direction::Encode] {
+        if caps.find(Media::Video, direction, &codec).is_empty() {
+            panic!(
+                "HWMEDIA_VAAPI_TESTS is set but the capability table has no {codec} {direction:?} entry: {}",
+                probe.status()
+            );
+        }
     }
     let key = key_chunk(&probe, codec.clone());
     drop(probe);
