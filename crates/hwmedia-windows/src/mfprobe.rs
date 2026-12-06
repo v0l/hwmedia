@@ -222,10 +222,14 @@ pub(crate) fn hardware_encoders(codec: &Codec) -> Vec<EncoderMft> {
 pub(crate) fn encoder_largest(codec: &Codec, transform: &IMFTransform) -> Option<(u32, u32)> {
     let subtype = video_subtype(codec)?;
     unlock_async(transform);
-    SIZE_LADDER.iter().copied().find(|(w, h)| {
-        let Ok(t) = video_type(subtype, *w, *h, (30, 1), 8_000_000) else {
-            return false;
+    let mut best = None;
+    for (w, h) in SIZE_LADDER.iter().rev().copied() {
+        let Ok(t) = video_type(subtype, w, h, (30, 1), 8_000_000) else {
+            continue;
         };
-        unsafe { transform.SetOutputType(0, &t, 0) }.is_ok()
-    })
+        if unsafe { transform.SetOutputType(0, &t, 0) }.is_ok() {
+            best = Some((w, h));
+        }
+    }
+    best
 }

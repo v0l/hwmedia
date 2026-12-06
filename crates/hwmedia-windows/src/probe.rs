@@ -121,10 +121,15 @@ fn decode_entry(
 fn encode_entry(codec: &Codec, entries: &mut Vec<CodecCaps>, notes: &mut Vec<String>) {
     let mut found = None;
     for candidate in hardware_encoders(codec) {
-        let Ok(transform) = activate(&candidate.activate) else {
-            continue;
+        let transform = match activate(&candidate.activate) {
+            Ok(t) => t,
+            Err(e) => {
+                notes.push(format!("{codec} encode: {} did not activate: {e}", candidate.name));
+                continue;
+            }
         };
         let Some(size) = encoder_largest(codec, &transform) else {
+            notes.push(format!("{codec} encode: {} accepts no size", candidate.name));
             continue;
         };
         let api: Option<ICodecAPI> = transform.cast().ok();

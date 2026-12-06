@@ -1,5 +1,5 @@
 fn main() {
-    let backend = hwmedia::default_backend();
+    let backend = hwmedia_windows::backend();
     for note in hwmedia_windows::probe_notes() {
         println!("note: {note}");
     }
