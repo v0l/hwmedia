@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use crate::{
     AudioData, AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend,
-    Capabilities, Chunk, ConfigInfo, Direction, Error, Event, FlushId, FrameData, ImageData,
+    Capabilities, Chunk, Codec, ConfigInfo, Direction, Error, Event, FlushId, FrameData, ImageData,
     ImageDecoder, ImageDecoderConfig, ImageEncoder, ImageEncoderConfig, Instance, Media,
-    PixelFormat, Plane, Result, SampleFormat, Samples, SubmitError, Timed, VideoDecoder,
+    PixelFormat, Plane, PresentEvent, PresentTarget, PresentedAudioDecoder,
+    PresentedAudioDecoderConfig, PresentedInstance, PresentedVideoDecoder,
+    PresentedVideoDecoderConfig, Result, SampleFormat, Samples, SubmitError, Timed, VideoDecoder,
     VideoDecoderConfig, VideoEncoder, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
@@ -37,7 +39,7 @@ type Slots = Arc<AtomicU32>;
 
 pub struct FakeBackend {
     script: Script,
-    slots: [Slots; 6],
+    slots: [Slots; 8],
 }
 
 impl FakeBackend {
@@ -64,6 +66,21 @@ impl FakeBackend {
         I: Send + 'static,
         O: Timed + Send + 'static,
     {
+        let counter = self.acquire(slot, media, direction, config)?;
+        Ok(Box::new(FakeInstance::new(
+            self.script.clone(),
+            counter,
+            shape,
+        )))
+    }
+
+    fn acquire(
+        &self,
+        slot: usize,
+        media: Media,
+        direction: Direction,
+        config: &impl ConfigInfo,
+    ) -> Result<Slots> {
         self.script.capabilities.check(media, direction, config)?;
         let limit = self
             .script
@@ -80,11 +97,7 @@ impl FakeBackend {
                 direction
             )));
         }
-        Ok(Box::new(FakeInstance::new(
-            self.script.clone(),
-            counter,
-            shape,
-        )))
+        Ok(counter)
     }
 }
 
@@ -210,6 +223,34 @@ impl Backend for FakeBackend {
                 sorts: false,
             },
         )
+    }
+
+    fn open_presented_video_decoder(
+        &self,
+        config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        let counter = self.acquire(6, Media::Video, Direction::Decode, &config)?;
+        Ok(Box::new(FakePresented::new(
+            self.script.clone(),
+            counter,
+            config.target,
+            Media::Video,
+            config.decoder.codec,
+        )))
+    }
+
+    fn open_presented_audio_decoder(
+        &self,
+        config: PresentedAudioDecoderConfig,
+    ) -> Result<Box<PresentedAudioDecoder>> {
+        let counter = self.acquire(7, Media::Audio, Direction::Decode, &config)?;
+        Ok(Box::new(FakePresented::new(
+            self.script.clone(),
+            counter,
+            config.target,
+            Media::Audio,
+            config.decoder.codec,
+        )))
     }
 }
 
@@ -417,6 +458,206 @@ impl<I: Send, O: Timed + Send> Instance for FakeInstance<I, O> {
         self.inputs.clear();
         self.held.clear();
         self.out.clear();
+    }
+}
+
+enum PresentItem {
+    Chunk(i64),
+    Flush(FlushId),
+}
+
+struct FakePresented {
+    media: Media,
+    codec: Codec,
+    script: Script,
+    slot: Slots,
+    target: PresentTarget,
+    needs_key_first: bool,
+    closed: bool,
+    failed: Option<Error>,
+    need_key: bool,
+    started: bool,
+    pending: VecDeque<PresentItem>,
+    out: VecDeque<Event<PresentEvent>>,
+    wait: u32,
+    next_flush: u64,
+    submits: u64,
+}
+
+impl FakePresented {
+    fn new(script: Script, slot: Slots, target: PresentTarget, media: Media, codec: Codec) -> Self {
+        let needs_key_first = media == Media::Video;
+        Self {
+            media,
+            codec,
+            script,
+            slot,
+            target,
+            needs_key_first,
+            closed: false,
+            failed: None,
+            need_key: needs_key_first,
+            started: false,
+            pending: VecDeque::new(),
+            out: VecDeque::new(),
+            wait: 0,
+            next_flush: 1,
+            submits: 0,
+        }
+    }
+
+    fn step(&mut self) {
+        let Some(item) = self.pending.pop_front() else {
+            return;
+        };
+        self.wait = self.script.latency_polls;
+        match item {
+            PresentItem::Chunk(pts_us) => {
+                if !self.started {
+                    self.started = true;
+                    self.out.push_back(Event::Output(PresentEvent::Started));
+                    self.out
+                        .push_back(Event::Output(PresentEvent::FirstFramePresented { pts_us }));
+                }
+                if self.pending.is_empty() {
+                    self.out.push_back(Event::NeedMoreInput);
+                }
+            }
+            PresentItem::Flush(id) => {
+                self.out.push_back(Event::Output(PresentEvent::Ended));
+                self.out.push_back(Event::Flushed(id));
+            }
+        }
+    }
+
+    fn release_slot(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.slot.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Instance for FakePresented {
+    type Input = Chunk;
+    type Output = PresentEvent;
+
+    fn submit(&mut self, input: Chunk) -> std::result::Result<(), SubmitError<Chunk>> {
+        if self.closed {
+            return Err(SubmitError::Failed(
+                Error::invalid_state("the instance is closed"),
+                input,
+            ));
+        }
+        if let Some(error) = &self.failed {
+            return Err(SubmitError::Failed(error.clone(), input));
+        }
+        if self.need_key && !input.key {
+            return Err(SubmitError::Failed(
+                Error::invalid_state("the first input after open or reset must be a key chunk"),
+                input,
+            ));
+        }
+        if self.pending.len() >= self.script.input_capacity {
+            return Err(SubmitError::Full(input));
+        }
+        self.need_key = false;
+        self.pending.push_back(PresentItem::Chunk(input.pts_us));
+        if self.script.fail_at_submit == Some(self.submits) {
+            let error = Error::platform(-1, "scripted failure");
+            self.failed = Some(error.clone());
+            self.out.push_back(Event::Error(error));
+        }
+        self.submits += 1;
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<Event<PresentEvent>> {
+        if self.closed {
+            return None;
+        }
+        loop {
+            if let Some(event) = self.out.pop_front() {
+                return Some(event);
+            }
+            if self.failed.is_some() {
+                return None;
+            }
+            if self.wait > 0 {
+                self.wait -= 1;
+                return None;
+            }
+            if self.pending.is_empty() {
+                return None;
+            }
+            self.step();
+        }
+    }
+
+    fn flush(&mut self) -> Result<FlushId> {
+        if self.closed {
+            return Err(Error::invalid_state("the instance is closed"));
+        }
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
+        let id = FlushId(self.next_flush);
+        self.next_flush += 1;
+        self.pending.push_back(PresentItem::Flush(id));
+        Ok(id)
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        if self.closed {
+            return Err(Error::invalid_state("the instance is closed"));
+        }
+        self.pending.clear();
+        self.out.clear();
+        self.failed = None;
+        self.wait = 0;
+        self.started = false;
+        self.need_key = self.needs_key_first;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.release_slot();
+        self.pending.clear();
+        self.out.clear();
+    }
+}
+
+impl PresentedInstance for FakePresented {
+    fn target(&self) -> &PresentTarget {
+        &self.target
+    }
+
+    fn set_target(&mut self, target: PresentTarget) -> Result<()> {
+        if self.closed {
+            return Err(Error::invalid_state("the instance is closed"));
+        }
+        target.validate()?;
+        let allowed = self
+            .script
+            .capabilities
+            .find(self.media, Direction::Decode, &self.codec)
+            .iter()
+            .filter_map(|e| e.output.present.as_ref())
+            .any(|p| p.targets.contains(&target.kind()));
+        if !allowed {
+            return Err(Error::unsupported(
+                crate::Layer::Capability,
+                format!("present target {:?} is not offered", target.kind()),
+            ));
+        }
+        self.target = target;
+        Ok(())
+    }
+}
+
+impl Drop for FakePresented {
+    fn drop(&mut self) {
+        self.release_slot();
     }
 }
 

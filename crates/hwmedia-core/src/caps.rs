@@ -3,6 +3,7 @@ use std::fmt::Write;
 use crate::codec::{ChromaFormat, Codec, Direction, Media, RateControl};
 use crate::config::ConfigInfo;
 use crate::error::{Error, Layer, Result};
+use crate::present::OutputModes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Implementation {
@@ -34,6 +35,7 @@ pub struct CodecCaps {
     pub max_temporal_layers: u8,
     pub sample_rates: Vec<u32>,
     pub max_channels: u16,
+    pub output: OutputModes,
 }
 
 impl CodecCaps {
@@ -60,6 +62,7 @@ impl CodecCaps {
             max_temporal_layers: 0,
             sample_rates: Vec::new(),
             max_channels: 0,
+            output: OutputModes::frames_only(),
         }
     }
 }
@@ -94,6 +97,18 @@ impl Capabilities {
         (limit != 0).then_some(limit)
     }
 
+    pub fn can_deliver_frames(&self, media: Media, codec: &Codec) -> bool {
+        self.find(media, Direction::Decode, codec)
+            .iter()
+            .any(|e| e.output.frames)
+    }
+
+    pub fn can_present(&self, media: Media, codec: &Codec) -> bool {
+        self.find(media, Direction::Decode, codec)
+            .iter()
+            .any(|e| e.output.present.is_some())
+    }
+
     pub fn check<C: ConfigInfo>(
         &self,
         media: Media,
@@ -114,8 +129,23 @@ impl Capabilities {
                 ),
             ));
         }
+        let delivery = config.delivery();
         let mut last = None;
         for entry in entries {
+            if !entry.output.allows(delivery) {
+                last = Some(Error::unsupported(
+                    Layer::Capability,
+                    format!(
+                        "{} {:?} on the {} backend is {} only, {:?} was asked for",
+                        config.codec(),
+                        media,
+                        self.backend,
+                        entry.output.label(),
+                        delivery
+                    ),
+                ));
+                continue;
+            }
             if entry.implementation == Implementation::NotHardware && !config.allow_not_hardware() {
                 last = Some(Error::no_hardware(format!(
                     "{} has only a non hardware path and the config did not allow it",
@@ -140,13 +170,13 @@ impl Capabilities {
         }
         let _ = writeln!(
             out,
-            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9}",
+            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9} output",
             "media", "dir", "codec", "implementation", "max size", "fps", "instances"
         );
         for e in &self.entries {
             let _ = writeln!(
                 out,
-                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9}",
+                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9} {}",
                 format!("{:?}", e.media),
                 format!("{:?}", e.direction),
                 e.codec.name(),
@@ -154,7 +184,8 @@ impl Capabilities {
                 e.max_width,
                 e.max_height,
                 e.max_frame_rate,
-                e.max_instances
+                e.max_instances,
+                e.output.label()
             );
         }
         out

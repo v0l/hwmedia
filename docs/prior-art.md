@@ -25,3 +25,4 @@ Read in December before designing. Licences come from the crates.io metadata of 
 3. A capability query that probes real hardware is rare. wcodecs says its native queries do not probe hardware. We make the query the first class feature.
 4. Nobody hands out native frames behind one type. Copy only output is the common limit, so our frame type carries native handles from the start.
 5. Out of band codec setup (av1C, avcC, hvcC) differs per OS. The chunk and config types carry description bytes and let backends normalise them.
+6. Nobody models a decoder that presents the picture itself. Players built on the OS media stack hide it behind a whole player object. The TV platforms (LG webOS, Samsung Tizen) only offer that shape, so D21 adds a presented output kind to the same submit and poll API instead of a player.

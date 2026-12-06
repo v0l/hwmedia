@@ -11,9 +11,11 @@ type Check = Result<(), String>;
 
 mod audio;
 mod images;
+mod presented;
 
 pub use audio::{run_audio, AudioStreams, AudioSubject};
 pub use images::{gradient_rgba, run_images, ImageSubject};
+pub use presented::{run_presented, PresentedSubject};
 
 pub struct RealStreams {
     pub chunk: Arc<dyn Fn(i64) -> Chunk + Send + Sync>,

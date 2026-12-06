@@ -2,6 +2,7 @@ use crate::caps::CodecCaps;
 use crate::codec::{ChromaFormat, Codec, ColorSpace, Packaging, RateControl, SideData};
 use crate::error::{Error, Result};
 use crate::frame::{PixelFormat, SampleFormat};
+use crate::present::Delivery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum OutputPreference {
@@ -87,6 +88,9 @@ pub struct ImageEncoderConfig {
 pub trait ConfigInfo {
     fn codec(&self) -> &Codec;
     fn allow_not_hardware(&self) -> bool;
+    fn delivery(&self) -> Delivery {
+        Delivery::Frames
+    }
     fn validate(&self) -> Result<()>;
     fn fits(&self, entry: &CodecCaps) -> Result<()>;
 }

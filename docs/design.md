@@ -329,3 +329,61 @@ Measured on that emulator (API 34, x86_64 on KVM), with the backend built for AP
 Every codec on the emulator is a Google software codec and the probe reports it as `NotHardware`, so the tests open with `allow_not_hardware`, and a test checks that the open is refused without it. The shared video suite passes every case for H.264, HEVC and VP9 on the emulator, the audio suite passes for AAC and Opus, the image suite for JPEG and PNG, and a native decode returns an `AHardwareBuffer`.
 
 Not verified: any real phone or tablet. No hardware codec was exercised, so the hardware classification on real devices (API 36 store info and the vendor name rules below it), vendor quirks (stride and slice height, colour formats other than NV12 and I420, B frames, key frame requests), native frames on a real GPU path, 10 bit and HDR, and AV1 encode on hardware are unverified. The API 36 store probe was not run: the emulator image is API 34.
+
+## D21. Presented output for TV decoders
+
+The facts below come from the vendors' own documentation (the webOS native media guide for LG, the Tizen WASM Player features page for Samsung). Nothing here has run on a TV yet.
+
+Problem: on LG webOS and Samsung Tizen the application feeds encoded packets and the TV decodes and shows them. LG puts the picture on its own layer under the application UI (the app leaves a transparent hole and places a rectangle, with an exported window on webOS 5 and later or ACB on webOS 4) and never hands out a decoded frame. Samsung renders to an HTMLMediaElement or, optionally, to an OpenGL video texture that the application draws. A decoder that can only present has no frame to poll, so D2 and D5 alone cannot describe it. The shape is decided here so that no TV backend needs a private escape hatch.
+
+Decision: a decoder opened for presentation is a second kind of instance beside the frame decoders. It has the same five calls as every instance (D2) and the same rules, but its output type is `PresentEvent`, not a frame.
+
+```rust
+pub enum PresentEvent { Started, FirstFramePresented { pts_us: i64 }, Ended }
+
+pub trait PresentedInstance: Instance<Input = Chunk, Output = PresentEvent> {
+    fn target(&self) -> &PresentTarget;
+    fn set_target(&mut self, target: PresentTarget) -> Result<()>;
+}
+
+pub type PresentedVideoDecoder = dyn PresentedInstance;
+pub type PresentedAudioDecoder = dyn PresentedInstance;
+```
+
+The instance has no output queue of frames. `poll` returns `Event::Output(PresentEvent)`, `Flushed`, `NeedMoreInput` and `Error`. `Started` comes once when the platform begins playing, `FirstFramePresented` once with the pts of the first picture or sound that reached the screen or speaker, and `Ended` after the platform has presented everything submitted before a `flush`, just before `Flushed(id)`. A mid stream platform error is `Event::Error` and fails the instance as in D2 rule 10. `reset` drops queued input and starts the presentation over, so `Started` and `FirstFramePresented` come again. Back pressure, key chunk first, close and drop rules are the D2 rules unchanged.
+
+1. Open: `Backend::open_presented_video_decoder(PresentedVideoDecoderConfig)` and `open_presented_audio_decoder(PresentedAudioDecoderConfig)`. Each config holds the ordinary decoder config, a `PresentTarget` and a `ClockOwner`. The capability check runs first, as for every open.
+2. Target: `PresentTarget` is a typed enum, so a backend names what it takes and refuses the rest with `Unsupported`.
+
+| Variant | Meaning | Expected user |
+| --- | --- | --- |
+| `Default` | The platform's own output, no placement. Audio always uses this. | LG and Samsung audio |
+| `Layer { window, x, y, width, height }` | A rectangle on the platform video layer, in application pixels, with the exported window id where the platform needs one. | LG webOS |
+| `HtmlElement(id)` | The id of a media element or canvas in the page. | Samsung Tizen, web |
+| `GlTexture(id)` | An OpenGL texture the platform renders into and the application draws. | Samsung Tizen option |
+
+   `set_target` moves or resizes the picture while it plays. Each backend documents which variants it takes and what the numbers mean. Zero sizes, an empty element id and texture 0 are `InvalidConfig` in the core, before the backend sees them.
+3. Clock: `ClockOwner::Platform` is the normal TV mode. The platform runs the playback clock, the API passes `pts_us` through for the application to read back in `FirstFramePresented`, and the application must not expect any pacing from `submit`. `ClockOwner::Application` is the low latency mode: the application owns the clock, the platform shows each chunk as soon as it is decoded and does not wait for its pts. A backend lists the clock owners it implements in its capability entry. Asking for one it lacks is `Unsupported`. The core does not run a clock or sleep (D13 and the non goals).
+4. Audio: `Presented` applies to audio. LG NDL DirectMedia and Samsung's player play audio themselves, as PCM or as compressed passthrough, so the application never sees PCM. A presented audio decoder config may not ask for a sample format (`InvalidConfig`), and the capability entry says `present` for that codec, which states in one word that the audio is not decoded to PCM for the application. Mixing it with application audio is the application's job and is outside this crate.
+5. Capability: each `CodecCaps` has `output: OutputModes`, with `frames: bool` and `present: Option<PresentCaps>`. `PresentCaps` lists the target kinds and clock owners. The default of `CodecCaps::new` is frames only, so every existing backend is unchanged. `Capabilities::can_deliver_frames(media, codec)` and `can_present(media, codec)` answer from the decode entries. `Capabilities::table()` prints a `frames`, `present` or `both` column.
+6. Check: `ConfigInfo::delivery()` is `Frames` for every existing config and `Present` for the presented configs. `Capabilities::check` skips an entry that does not allow the delivery asked for, and the refusal says what the entry is ("present only, Frames was asked for"). The presented configs also check target kind and clock owner against the entry, and the ordinary decoder limits (size, profile, bit depth) are checked as for a frame decoder.
+7. No silent fallback: a present only codec asked for frames through `open_video_decoder` or `open_audio_decoder` is `Unsupported` from the `Capability` layer, never a software decode and never a hidden readback of the picture. A frames only codec asked to present is `Unsupported` the same way. A downstream player that needs frames asks `can_deliver_frames` and refuses or uses its own decoder when the answer is no, which is its choice and not this crate's. A TV only player asks `can_present`.
+8. Implementation: a presented config sets `decoder.output` to `Any` only, because there is no frame output to choose (`InvalidConfig` otherwise). A backend that offers both frames and present on one codec lists one entry with `both`, or two entries, and the open path picks the entry that allows the delivery.
+
+Conformance (`conformance::run_presented` with `PresentedSubject`): the suite cannot compare pixels, so it checks events, counts and refusals. Twelve cases: a frame request on a present only codec is `Unsupported` (and `can_deliver_frames` agrees with the subject); the same for audio and PCM; an unknown codec is refused; an invalid target, a target kind the backend lacks and a clock owner it lacks are refused; `Started`, `FirstFramePresented` with the first pts and `Ended` each arrive once and in that order around a flush; reset starts the presentation again from the new pts; submit, flush, reset and `set_target` after close fail with `InvalidState` and `close` is idempotent; a delta chunk first is refused; back pressure returns the input; `set_target` takes effect; drop releases the instance slot; and audio presents. A real backend runs the same suite on the TV and adds its own check that the picture is on screen, which only a person or a camera can confirm.
+
+Fake backend: the capability entry's `output` field decides what the fake does. A presented open on an entry that presents gives a `FakePresented` with no thread and no clock, which follows `Script` (latency in polls, input capacity, scripted failure at a submit index) and counts instance slots like the frame instances. A frame open on a present only entry is refused by the shared check. The CI runs `crates/hwmedia/tests/presented.rs` for present only, both, and latency with small queues, plus a case that the suite fails a backend that misreports frames.
+
+Capability table example, as a webOS backend would report it (invented numbers, to show the shape; no TV has been probed):
+
+| media | dir | codec | implementation | max size | output | targets | clocks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| video | decode | h264 | Hardware | 3840x2160 | present | layer | platform, application |
+| video | decode | hevc | Hardware | 3840x2160 | present | layer | platform |
+| audio | decode | aac | Hardware | 6 channels | present | default | platform |
+
+A Samsung backend would show `html element` and `gl texture` targets, and on a model that offers the texture path the same codec could be `both` only if the platform also gave frames, which today it does not.
+
+Android TV, Sony and TCL: Sony ships Google TV or Android TV on nearly all of its models and TCL on most of them. Both decode through MediaCodec, so the existing Android backend (D20) is the path and needs no presented output: they return frames like any phone. The work for them is a probe on a real TV (the hardware classification and vendor quirks D20 lists as unverified) and nothing in the common API. Some TCL models run Roku OS and some TVs run Fire TV. Roku OS and Fire OS based sets are not targeted by this project. Fire TV is Android based and may work through the Android backend, but it is unverified and not a goal.
+
+Not done here: any LG or Samsung code. The LG webOS backend, the Samsung Tizen backend and the Android TV probe note are the three follow up issues that this design unblocks. How a Rust or WASM crate reaches the webOS native media API and the Tizen WASM Player, and what `window` holds on webOS 5 and later, are for those slices to find out and write down.

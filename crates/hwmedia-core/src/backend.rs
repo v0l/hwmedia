@@ -8,6 +8,10 @@ use crate::error::{Error, Layer, Result};
 use crate::instance::{
     AudioDecoder, AudioEncoder, ImageDecoder, ImageEncoder, VideoDecoder, VideoEncoder,
 };
+use crate::present::{
+    PresentedAudioDecoder, PresentedAudioDecoderConfig, PresentedVideoDecoder,
+    PresentedVideoDecoderConfig,
+};
 
 fn not_built(backend: &str, what: &str) -> Error {
     Error::unsupported(
@@ -55,6 +59,23 @@ pub trait Backend: Send + Sync {
         self.capabilities()
             .check(Media::Image, Direction::Encode, &config)?;
         Err(not_built(self.name(), "image encoder"))
+    }
+    fn open_presented_video_decoder(
+        &self,
+        config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        self.capabilities()
+            .check(Media::Video, Direction::Decode, &config)?;
+        Err(not_built(self.name(), "presented video decoder"))
+    }
+
+    fn open_presented_audio_decoder(
+        &self,
+        config: PresentedAudioDecoderConfig,
+    ) -> Result<Box<PresentedAudioDecoder>> {
+        self.capabilities()
+            .check(Media::Audio, Direction::Decode, &config)?;
+        Err(not_built(self.name(), "presented audio decoder"))
     }
 }
 
