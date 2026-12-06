@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hwmedia_core::{
-    Chunk, Codec, ColorSpace, Error, Event, FrameData, Layer, NativeFrame, NativeKind, OutputFormat,
+    Chunk, ColorSpace, Error, Event, FrameData, Layer, NativeFrame, NativeKind, OutputFormat,
     OutputPreference, Packaging, PixelFormat, Plane, SideData, VideoDecoderConfig, VideoFrame,
 };
 use windows::core::{Interface, GUID};
@@ -35,8 +35,6 @@ pub(crate) struct VideoDecodeStep {
     size: (u32, u32),
     checked_hardware: bool,
     staging: Option<(ID3D11Texture2D, u32, u32, i32)>,
-    reorder: crate::reorder::Reorder<VideoFrame>,
-    codec: Codec,
 }
 
 unsafe impl Send for VideoDecodeStep {}
@@ -91,36 +89,10 @@ impl VideoDecodeStep {
             size: (config.width, config.height),
             checked_hardware: false,
             staging: None,
-            reorder: crate::reorder::Reorder::new(),
-            codec: config.codec.clone(),
         };
-        me.declare_depth(&me.parameter_sets.clone());
         me.choose_output_type()?;
         me.transform.start()?;
         Ok(me)
-    }
-
-    fn declare_depth(&mut self, annex_b: &[u8]) {
-        let family = if self.codec == Codec::Hevc {
-            crate::nal::Family::Hevc
-        } else {
-            crate::nal::Family::H264
-        };
-        let sets = crate::nal::parameter_sets(family, annex_b);
-        let depth = match self.codec {
-            Codec::H264 => sets
-                .iter()
-                .find(|s| s.first().is_some_and(|b| b & 0x1f == 7))
-                .and_then(|s| crate::sps::h264_reorder_depth(s)),
-            Codec::Hevc => sets
-                .iter()
-                .find(|s| s.first().is_some_and(|b| (b >> 1) & 0x3f == 33))
-                .and_then(|s| crate::sps::hevc_reorder_depth(s)),
-            _ => Some(0),
-        };
-        if depth.is_some() {
-            self.reorder.declare_depth(depth.map(|d| d as usize));
-        }
     }
 
     fn wanted_subtype(&self) -> GUID {
@@ -189,9 +161,7 @@ impl VideoDecodeStep {
             hdr: None,
             data,
         };
-        for released in self.reorder.arrived(pts_us, frame) {
-            out.push(Event::Output(released));
-        }
+        out.push(Event::Output(frame));
         Ok(())
     }
 
@@ -353,10 +323,6 @@ fn parameter_sets(side_data: &[SideData]) -> Vec<u8> {
 impl Step<Chunk, VideoFrame> for VideoDecodeStep {
     fn process(&mut self, input: Chunk, out: &mut Vec<Event<VideoFrame>>) -> Result<(), Error> {
         let mut data = self.annex_b(&input.data);
-        if input.key {
-            self.declare_depth(&data.clone());
-        }
-        self.reorder.submitted(input.pts_us);
         if self.need_sets && !self.parameter_sets.is_empty() {
             let mut joined = self.parameter_sets.clone();
             joined.extend_from_slice(&data);
@@ -390,9 +356,6 @@ impl Step<Chunk, VideoFrame> for VideoDecodeStep {
             let changed = self.transform.drain(&mut samples)?;
             self.convert_all(samples, out)?;
             if !changed {
-                for frame in self.reorder.drain() {
-                    out.push(Event::Output(frame));
-                }
                 return Ok(());
             }
             self.renegotiate(out)?;
@@ -401,7 +364,6 @@ impl Step<Chunk, VideoFrame> for VideoDecodeStep {
 
     fn reset(&mut self) -> Result<(), Error> {
         self.transform.flush()?;
-        self.reorder.clear();
         self.need_sets = true;
         Ok(())
     }
