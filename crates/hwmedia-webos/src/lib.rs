@@ -2,6 +2,7 @@
 
 pub mod adts;
 mod backend;
+mod exported;
 mod ffi;
 mod instance;
 mod session;
@@ -10,4 +11,5 @@ pub mod stream;
 pub use backend::{
     backend, webos_release, AbsentBackend, WebosBackend, APP_ID_ENV, LIBRARY_ENV, LIBRARY_NAMES,
 };
+pub use exported::{SDL_LIBRARY_ENV, SDL_LIBRARY_NAMES};
 pub use ffi::Abi;

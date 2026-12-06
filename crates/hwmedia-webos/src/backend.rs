@@ -56,11 +56,15 @@ impl WebosBackend {
     }
 
     pub fn with_library(path: &str) -> Result<Self> {
+        Self::with_libraries(path, crate::exported::candidates())
+    }
+
+    pub fn with_libraries(path: &str, sdl_candidates: Vec<String>) -> Result<Self> {
         let api = Api::load(path)?;
         let abi = api.abi();
         let app_id = std::env::var(APP_ID_ENV).unwrap_or_default();
         Ok(Self {
-            shared: Arc::new(Shared::new(api, app_id)),
+            shared: Arc::new(Shared::new(api, app_id, sdl_candidates)),
             abi,
             library: path.to_string(),
             release: webos_release(),
