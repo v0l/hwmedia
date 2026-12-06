@@ -1,0 +1,558 @@
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::sync::Arc;
+
+use cudarc::driver::sys::{cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D};
+use cudarc::driver::CudaContext;
+use hwmedia_core::{
+    ChromaFormat, Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer,
+    OutputFormat, OutputPreference, Packaging, PixelFormat, Plane, SideData, SubmitError,
+    VideoDecoderConfig, VideoFrame,
+};
+use kodecs_nvenc::cuvid::Api;
+use kodecs_nvenc::sys::cuviddec::{
+    cudaVideoChromaFormat, cudaVideoCodec, cudaVideoCreateFlags, cudaVideoDeinterlaceMode,
+    cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECREATEINFO, CUVIDPICPARAMS, CUVIDPROCPARAMS,
+};
+use kodecs_nvenc::sys::nvcuvid::{
+    CUvideopacketflags, CUvideoparser, CUVIDEOFORMAT, CUVIDPARSERDISPINFO, CUVIDPARSERPARAMS,
+    CUVIDSOURCEDATAPACKET,
+};
+
+use super::probe::{cuvid_chroma, cuvid_codec};
+use super::queue::{Command, Link, Taken, Worker};
+
+const INPUT_CAPACITY: usize = 4;
+const OUTPUT_CAPACITY: usize = 8;
+const CLOCK_RATE: u32 = 1_000_000;
+
+pub(crate) struct NvDecoder {
+    worker: Worker<Chunk, VideoFrame>,
+}
+
+pub(crate) fn open(
+    api: &'static Api,
+    context: Arc<CudaContext>,
+    config: VideoDecoderConfig,
+) -> Result<Box<NvDecoder>, Error> {
+    let codec = cuvid_codec(&config.codec)
+        .ok_or_else(|| Error::unsupported(Layer::Backend, "codec has no NVDEC id"))?;
+    if config.packaging != Packaging::AnnexB
+        && matches!(
+            config.codec,
+            hwmedia_core::Codec::H264 | hwmedia_core::Codec::Hevc
+        )
+    {
+        return Err(Error::unsupported(
+            Layer::Backend,
+            "NVDEC parses Annex B, length prefixed input is not offered",
+        ));
+    }
+    if config.chroma != ChromaFormat::Yuv420 {
+        return Err(Error::unsupported(
+            Layer::Backend,
+            "only 4:2:0 output is offered",
+        ));
+    }
+    if let OutputPreference::Cpu(format) = config.output {
+        let want = if config.bit_depth > 8 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        };
+        if format != want {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!("decoder delivers {want:?}, not {format:?}"),
+            ));
+        }
+    }
+    if config.output == OutputPreference::Native {
+        return Err(Error::unsupported(
+            Layer::Backend,
+            "native output is not offered by this decoder yet",
+        ));
+    }
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let worker = Worker::spawn(
+        INPUT_CAPACITY,
+        OUTPUT_CAPACITY,
+        true,
+        move |link| match context.bind_to_thread() {
+            Ok(()) => {
+                let _ = ready_tx.send(Ok(()));
+                run(api, context, codec, config, link);
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(Error::platform(0, format!("CUDA context: {e:?}"))));
+            }
+        },
+    )?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(Box::new(NvDecoder { worker })),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(Error::platform(0, "the NVDEC worker stopped while opening")),
+    }
+}
+
+impl Instance for NvDecoder {
+    type Input = Chunk;
+    type Output = VideoFrame;
+
+    fn submit(&mut self, input: Chunk) -> Result<(), SubmitError<Chunk>> {
+        self.worker.submit(input, |c| c.key)
+    }
+
+    fn poll(&mut self) -> Option<Event<VideoFrame>> {
+        self.worker.poll()
+    }
+
+    fn flush(&mut self) -> hwmedia_core::Result<FlushId> {
+        self.worker.flush()
+    }
+
+    fn reset(&mut self) -> hwmedia_core::Result<()> {
+        self.worker.reset()
+    }
+
+    fn close(&mut self) {
+        self.worker.close();
+    }
+}
+
+struct Frame {
+    width: u32,
+    height: u32,
+    pixel: PixelFormat,
+}
+
+struct Ctx {
+    api: &'static Api,
+    codec: cudaVideoCodec,
+    chroma: cudaVideoChromaFormat,
+    link: Link<Chunk, VideoFrame>,
+    generation: u64,
+    decoder: CUvideodecoder,
+    frame: Option<Frame>,
+    surface_height: u32,
+    color: ColorSpace,
+    emitted: u64,
+    failed: bool,
+}
+
+impl Ctx {
+    fn fail(&mut self, error: Error) {
+        if !self.failed {
+            self.failed = true;
+            self.link.emit(self.generation, Event::Error(error));
+        }
+    }
+
+    fn destroy_decoder(&mut self) {
+        if !self.decoder.is_null() {
+            unsafe { (self.api.destroy_decoder)(self.decoder) };
+            self.decoder = std::ptr::null_mut();
+        }
+    }
+}
+
+unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) -> i32 {
+    let ctx = unsafe { &mut *user.cast::<Ctx>() };
+    let format = unsafe { &*format };
+    let ten_bit = format.bit_depth_luma_minus8 > 0;
+    let surfaces = u64::from(format.min_num_decode_surfaces).max(1) + 2;
+    if format.chroma_format != ctx.chroma {
+        ctx.fail(Error::unsupported(
+            Layer::Backend,
+            "the stream chroma format is not 4:2:0",
+        ));
+        return 0;
+    }
+    ctx.destroy_decoder();
+    let mut info: CUVIDDECODECREATEINFO = unsafe { std::mem::zeroed() };
+    info.ulWidth = u64::from(format.coded_width);
+    info.ulHeight = u64::from(format.coded_height);
+    info.ulNumDecodeSurfaces = surfaces;
+    info.CodecType = ctx.codec;
+    info.ChromaFormat = format.chroma_format;
+    info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
+    info.bitDepthMinus8 = u64::from(format.bit_depth_luma_minus8);
+    info.ulMaxWidth = u64::from(format.coded_width);
+    info.ulMaxHeight = u64::from(format.coded_height);
+    info.display_area.left = format.display_area.left as i16;
+    info.display_area.top = format.display_area.top as i16;
+    info.display_area.right = format.display_area.right as i16;
+    info.display_area.bottom = format.display_area.bottom as i16;
+    info.OutputFormat = if ten_bit {
+        cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016
+    } else {
+        cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12
+    };
+    info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
+    info.ulTargetWidth = u64::from(format.coded_width);
+    info.ulTargetHeight = u64::from(format.coded_height);
+    info.ulNumOutputSurfaces = 2;
+    let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, &mut info) };
+    if status.0 != 0 {
+        ctx.decoder = std::ptr::null_mut();
+        let kind = if status.0 == CUresult::CUDA_ERROR_NOT_SUPPORTED as u32 {
+            Error::unsupported(Layer::Os, "NVDEC refused the stream format")
+        } else {
+            Error::platform(i64::from(status.0), "cuvidCreateDecoder failed")
+        };
+        ctx.fail(kind);
+        return 0;
+    }
+    let width = (format.display_area.right - format.display_area.left).max(0) as u32;
+    let height = (format.display_area.bottom - format.display_area.top).max(0) as u32;
+    let (width, height) = if width == 0 || height == 0 {
+        (format.coded_width, format.coded_height)
+    } else {
+        (width, height)
+    };
+    ctx.surface_height = format.coded_height;
+    ctx.frame = Some(Frame {
+        width,
+        height,
+        pixel: if ten_bit {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        },
+    });
+    ctx.link.emit(
+        ctx.generation,
+        Event::FormatChanged(OutputFormat::Video {
+            width,
+            height,
+            color: ctx.color,
+        }),
+    );
+    surfaces as i32
+}
+
+unsafe extern "C" fn on_decode(user: *mut c_void, pic: *mut CUVIDPICPARAMS) -> i32 {
+    let ctx = unsafe { &mut *user.cast::<Ctx>() };
+    if ctx.decoder.is_null() {
+        return 0;
+    }
+    let status = unsafe { (ctx.api.decode_picture)(ctx.decoder, pic) };
+    if status.0 != 0 {
+        ctx.fail(Error::platform(
+            i64::from(status.0),
+            "cuvidDecodePicture failed",
+        ));
+        return 0;
+    }
+    1
+}
+
+unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut CUVIDPARSERDISPINFO) -> i32 {
+    let ctx = unsafe { &mut *user.cast::<Ctx>() };
+    if disp.is_null() {
+        return 1;
+    }
+    let disp = unsafe { &*disp };
+    if ctx.decoder.is_null() || !ctx.link.current(ctx.generation) {
+        return 1;
+    }
+    match read_frame(ctx, disp) {
+        Ok(frame) => {
+            ctx.emitted += 1;
+            ctx.link.emit(ctx.generation, Event::Output(frame));
+            1
+        }
+        Err(e) => {
+            ctx.fail(e);
+            0
+        }
+    }
+}
+
+fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, Error> {
+    let frame = ctx
+        .frame
+        .as_ref()
+        .ok_or_else(|| Error::invalid_state("a picture came before the sequence header"))?;
+    let (width, height, pixel) = (frame.width, frame.height, frame.pixel);
+    let mut params: CUVIDPROCPARAMS = unsafe { std::mem::zeroed() };
+    params.progressive_frame = disp.progressive_frame;
+    params.top_field_first = disp.top_field_first;
+    let mut device = 0u64;
+    let mut pitch = 0u32;
+    let status = unsafe {
+        (ctx.api.map_video_frame)(
+            ctx.decoder,
+            disp.picture_index,
+            &mut device,
+            &mut pitch,
+            &mut params,
+        )
+    };
+    if status.0 != 0 {
+        return Err(Error::platform(
+            i64::from(status.0),
+            "cuvidMapVideoFrame64 failed",
+        ));
+    }
+    let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
+    let row_bytes = width as usize * bytes;
+    let mut luma = vec![0u8; row_bytes * height as usize];
+    let chroma_rows = (height as usize).div_ceil(2);
+    let mut chroma = vec![0u8; row_bytes * chroma_rows];
+    let luma_ok = copy_plane(
+        device,
+        pitch as usize,
+        &mut luma,
+        row_bytes,
+        height as usize,
+    );
+    let chroma_device = device + u64::from(pitch) * u64::from(ctx.surface_height);
+    let chroma_ok = copy_plane(
+        chroma_device,
+        pitch as usize,
+        &mut chroma,
+        row_bytes,
+        chroma_rows,
+    );
+    unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
+    luma_ok?;
+    chroma_ok?;
+    luma.extend_from_slice(&chroma);
+    Ok(VideoFrame {
+        width,
+        height,
+        pts_us: disp.timestamp,
+        duration_us: None,
+        color: ctx.color,
+        hdr: None,
+        data: FrameData::Cpu {
+            format: pixel,
+            planes: vec![Plane {
+                data: luma,
+                stride: row_bytes,
+            }],
+        },
+    })
+}
+
+fn copy_plane(
+    device: u64,
+    pitch: usize,
+    out: &mut [u8],
+    row_bytes: usize,
+    rows: usize,
+) -> Result<(), Error> {
+    let mut copy = CUDA_MEMCPY2D {
+        srcXInBytes: 0,
+        srcY: 0,
+        srcMemoryType: CUmemorytype::CU_MEMORYTYPE_DEVICE,
+        srcHost: std::ptr::null(),
+        srcDevice: device,
+        srcArray: std::ptr::null_mut(),
+        srcPitch: pitch,
+        dstXInBytes: 0,
+        dstY: 0,
+        dstMemoryType: CUmemorytype::CU_MEMORYTYPE_HOST,
+        dstHost: out.as_mut_ptr().cast(),
+        dstDevice: 0,
+        dstArray: std::ptr::null_mut(),
+        dstPitch: row_bytes,
+        WidthInBytes: row_bytes,
+        Height: rows,
+    };
+    let _ = &mut copy;
+    let result = unsafe { cuMemcpy2D_v2(&copy) };
+    if result == CUresult::CUDA_SUCCESS {
+        Ok(())
+    } else {
+        Err(Error::platform(
+            result as i64,
+            "cuMemcpy2D from the decoded surface failed",
+        ))
+    }
+}
+
+struct Pipeline {
+    ctx: Box<Ctx>,
+    parser: CUvideoparser,
+}
+
+impl Pipeline {
+    fn new(
+        api: &'static Api,
+        codec: cudaVideoCodec,
+        chroma: cudaVideoChromaFormat,
+        link: &Link<Chunk, VideoFrame>,
+        color: ColorSpace,
+    ) -> Result<Self, Error> {
+        let mut ctx = Box::new(Ctx {
+            api,
+            codec,
+            chroma,
+            link: link.clone(),
+            generation: 0,
+            decoder: std::ptr::null_mut(),
+            frame: None,
+            surface_height: 0,
+            color,
+            emitted: 0,
+            failed: false,
+        });
+        let mut params: CUVIDPARSERPARAMS = unsafe { std::mem::zeroed() };
+        params.CodecType = codec;
+        params.ulMaxNumDecodeSurfaces = 1;
+        params.ulClockRate = CLOCK_RATE;
+        params.ulMaxDisplayDelay = 0;
+        params.pUserData = (&mut *ctx as *mut Ctx).cast();
+        params.pfnSequenceCallback = Some(on_sequence);
+        params.pfnDecodePicture = Some(on_decode);
+        params.pfnDisplayPicture = Some(on_display);
+        let mut parser = std::ptr::null_mut();
+        let status = unsafe { (api.create_video_parser)(&mut parser, &mut params) };
+        if status.0 != 0 {
+            return Err(Error::platform(
+                i64::from(status.0),
+                "cuvidCreateVideoParser failed",
+            ));
+        }
+        Ok(Self { ctx, parser })
+    }
+
+    fn feed(&mut self, data: &[u8], pts: i64, flags: u32) -> Result<(), Error> {
+        let mut packet: CUVIDSOURCEDATAPACKET = unsafe { std::mem::zeroed() };
+        packet.flags = u64::from(flags);
+        packet.payload_size = data.len() as u64;
+        packet.payload = if data.is_empty() {
+            std::ptr::null()
+        } else {
+            data.as_ptr()
+        };
+        packet.timestamp = pts;
+        let status = unsafe { (self.ctx.api.parse_video_data)(self.parser, &mut packet) };
+        if self.ctx.failed {
+            return Ok(());
+        }
+        if status.0 != 0 {
+            return Err(Error::platform(
+                i64::from(status.0),
+                "cuvidParseVideoData failed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        unsafe { (self.ctx.api.destroy_video_parser)(self.parser) };
+        self.ctx.destroy_decoder();
+    }
+}
+
+fn start_code_prefixed(set: &[u8]) -> Vec<u8> {
+    if set.starts_with(&[0, 0, 1]) || set.starts_with(&[0, 0, 0, 1]) {
+        set.to_vec()
+    } else {
+        let mut out = vec![0, 0, 0, 1];
+        out.extend_from_slice(set);
+        out
+    }
+}
+
+fn config_headers(config: &VideoDecoderConfig) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for side in &config.side_data {
+        match side {
+            SideData::ParameterSets(sets) => {
+                out.push(sets.iter().flat_map(|s| start_code_prefixed(s)).collect())
+            }
+            SideData::SequenceHeader(header) => out.push(header.clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn run(
+    api: &'static Api,
+    context: Arc<CudaContext>,
+    codec: cudaVideoCodec,
+    config: VideoDecoderConfig,
+    link: Link<Chunk, VideoFrame>,
+) {
+    let chroma = cuvid_chroma(config.chroma);
+    let headers = config_headers(&config);
+    let mut pipeline: Option<Pipeline> = None;
+    let mut submitted = 0u64;
+    let mut failed = false;
+    let mut active = false;
+    while let Some(taken) = link.take(!active) {
+        let Some(Taken {
+            command,
+            generation,
+        }) = taken
+        else {
+            if active && !link.has_input() {
+                active = false;
+                let drained = pipeline.as_ref().is_none_or(|p| p.ctx.emitted >= submitted);
+                if drained {
+                    link.emit_now(Event::NeedMoreInput);
+                }
+            }
+            continue;
+        };
+        match command {
+            Command::Reset => {
+                pipeline = None;
+                submitted = 0;
+                failed = false;
+                active = false;
+            }
+            Command::Flush(id) => {
+                if let Some(p) = pipeline.as_mut() {
+                    p.ctx.generation = generation;
+                    let _ = p.feed(&[], 0, CUvideopacketflags::CUVID_PKT_ENDOFSTREAM as u32);
+                }
+                submitted = 0;
+                active = false;
+                link.emit(generation, Event::Flushed(id));
+            }
+            Command::Input(chunk) => {
+                if failed {
+                    continue;
+                }
+                active = true;
+                if pipeline.is_none() {
+                    match Pipeline::new(api, codec, chroma, &link, config.color) {
+                        Ok(mut p) => {
+                            p.ctx.generation = generation;
+                            for header in &headers {
+                                let _ = p.feed(header, chunk.pts_us, 0);
+                            }
+                            pipeline = Some(p);
+                        }
+                        Err(e) => {
+                            failed = true;
+                            link.emit(generation, Event::Error(e));
+                            continue;
+                        }
+                    }
+                }
+                let p = pipeline.as_mut().expect("pipeline was just made");
+                p.ctx.generation = generation;
+                submitted += 1;
+                let flags = CUvideopacketflags::CUVID_PKT_TIMESTAMP as u32;
+                if let Err(e) = p.feed(&chunk.data, chunk.pts_us, flags) {
+                    failed = true;
+                    link.emit(generation, Event::Error(e));
+                }
+                if p.ctx.failed {
+                    failed = true;
+                }
+            }
+        }
+    }
+    drop(pipeline);
+    drop(context);
+}
