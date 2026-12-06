@@ -74,12 +74,14 @@ const PATTERN: [i64; 7] = [0, 3, 1, 2, 6, 4, 5];
 const STEP_US: i64 = 1000;
 const PUMP_LIMIT: usize = 5000;
 const POLL_WAIT: Duration = Duration::from_millis(1);
+const FULL_PROBES: usize = 8;
 
 type Open<I, O> = Box<dyn Fn() -> crate::Result<Box<dyn Instance<Input = I, Output = O>>>>;
 
 struct Rig<I, O> {
     open: Open<I, O>,
     make: Box<dyn Fn(i64, bool) -> I>,
+    digest: Box<dyn Fn(&I) -> u64>,
     start_key: bool,
     outputs_sorted: bool,
     max_instances: Option<u32>,
@@ -208,7 +210,7 @@ fn poll_never_blocks<I: Send + 'static, O: Timed + Send + 'static>(rig: &Rig<I, 
     }
 }
 
-fn back_pressure<I: 'static, O: Timed + 'static>(rig: &Rig<I, O>) -> Check {
+fn back_pressure<I: Timed + 'static, O: Timed + 'static>(rig: &Rig<I, O>) -> Check {
     let mut inst = open(rig)?;
     let mut full_at = None;
     for n in 0..10_000i64 {
@@ -225,12 +227,20 @@ fn back_pressure<I: 'static, O: Timed + 'static>(rig: &Rig<I, O>) -> Check {
     let Some(full_at) = full_at else {
         return Err("queue never reported Full in 10000 submits".into());
     };
-    let rejected = (rig.make)(full_at * STEP_US, false);
-    let rejected_pts = match inst.submit(rejected) {
-        Err(SubmitError::Full(back)) => back,
-        _ => return Err("queue was no longer full on a second try".into()),
-    };
-    drop(rejected_pts);
+    for _ in 0..FULL_PROBES {
+        let rejected = (rig.make)(full_at * STEP_US, false);
+        let (pts, digest) = (rejected.pts_us(), (rig.digest)(&rejected));
+        match inst.submit(rejected) {
+            Err(SubmitError::Full(back)) => {
+                check(
+                    back.pts_us() == pts && (rig.digest)(&back) == digest,
+                    "Full returned a different input than the one submitted",
+                )?;
+            }
+            Err(SubmitError::Failed(e, _)) => return Err(format!("submit failed: {e}")),
+            Ok(()) => break,
+        }
+    }
     let mut sink = Vec::new();
     let mut accepted = false;
     for _ in 0..PUMP_LIMIT {
@@ -443,6 +453,12 @@ fn invalid_config_is_refused(subject: &Subject) -> Check {
     }
 }
 
+fn digest_bytes(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf29ce484222325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    })
+}
+
 fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Chunk>) {
     let caps = (subject.factory)().capabilities();
     let decoder_limit = caps.max_instances(
@@ -476,6 +492,7 @@ fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Ch
     let decoder = Rig {
         open: Box::new(move || decoder_backend.open_video_decoder(decoder_config.clone())),
         make: decoder_make,
+        digest: Box::new(|c: &Chunk| digest_bytes(&c.data)),
         start_key: true,
         outputs_sorted: decoder_sorted,
         max_instances: decoder_limit,
@@ -498,6 +515,12 @@ fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Ch
     let encoder = Rig {
         open: Box::new(move || encoder_backend.open_video_encoder(encoder_config.clone())),
         make: encoder_make,
+        digest: Box::new(|i: &VideoEncoderInput| match &i.frame.data {
+            FrameData::Cpu { planes, .. } => {
+                planes.iter().fold(0, |h, p| h ^ digest_bytes(&p.data))
+            }
+            FrameData::Native(n) => n.handle as u64,
+        }),
         start_key: false,
         outputs_sorted: false,
         max_instances: encoder_limit,
