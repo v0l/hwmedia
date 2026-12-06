@@ -20,6 +20,20 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFNumber",
     "CFString",
 ] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "AudioCodec",
+    "AudioConverter",
+    "AudioFormat",
+    "bitflags",
+    "objc2-core-audio-types",
+] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CoreAudioBaseTypes",
+    "bitflags",
+] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2",

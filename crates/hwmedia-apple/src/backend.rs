@@ -1,7 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
 use hwmedia_core::{
-    Backend, Capabilities, Direction, Media, Result, VideoDecoder, VideoDecoderConfig,
+    AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend, Capabilities,
+    ConfigInfo, Direction, Implementation, Media, Result, VideoDecoder, VideoDecoderConfig,
     VideoEncoder, VideoEncoderConfig,
 };
 
@@ -29,6 +30,15 @@ impl AppleBackend {
         self.caps
             .max_instances(Media::Video, direction, codec)
             .unwrap_or(0)
+    }
+
+    fn audio_is_hardware(&self, direction: Direction, config: &impl ConfigInfo) -> bool {
+        self.caps
+            .find(Media::Audio, direction, config.codec())
+            .iter()
+            .any(|entry| {
+                entry.implementation == Implementation::Hardware && config.fits(entry).is_ok()
+            })
     }
 
     pub(crate) fn open_encoder(
@@ -70,5 +80,21 @@ impl Backend for AppleBackend {
 
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
         self.open_encoder(config, EncoderOptions::default())
+    }
+
+    fn open_audio_decoder(&self, config: AudioDecoderConfig) -> Result<Box<AudioDecoder>> {
+        self.caps.check(Media::Audio, Direction::Decode, &config)?;
+        let hardware = self.audio_is_hardware(Direction::Decode, &config);
+        Ok(Box::new(crate::audio::decoder::open_decoder(
+            config, hardware,
+        )?))
+    }
+
+    fn open_audio_encoder(&self, config: AudioEncoderConfig) -> Result<Box<AudioEncoder>> {
+        self.caps.check(Media::Audio, Direction::Encode, &config)?;
+        let hardware = self.audio_is_hardware(Direction::Encode, &config);
+        Ok(Box::new(crate::audio::encoder::open_encoder(
+            config, hardware,
+        )?))
     }
 }

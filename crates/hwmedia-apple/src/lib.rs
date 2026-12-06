@@ -3,6 +3,8 @@ use std::sync::Arc;
 use hwmedia_core::Backend;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+mod audio;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod backend;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod cf;
