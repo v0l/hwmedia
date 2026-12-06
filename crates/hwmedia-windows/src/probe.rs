@@ -5,7 +5,8 @@ use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVLowLatencyMode, ICodecAPI,
-    MFAudioFormat_AAC, MFAudioFormat_Float, MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER,
+    MFAudioFormat_AAC, MFAudioFormat_Float, MFMediaType_Audio, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MFT_CATEGORY_AUDIO_DECODER,
     MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
 };
@@ -208,32 +209,28 @@ fn audio_entries(entries: &mut Vec<CodecCaps>) {
             };
             let mut rates = Vec::new();
             let mut max_channels = 0u16;
-            for rate in SAMPLE_RATES {
-                let accepted = [1u16, 2, 6].iter().any(|ch| {
-                    audio_type(&MFAudioFormat_AAC, rate, *ch, 0)
-                        .map(|t| match direction {
-                            Direction::Decode => unsafe { transform.SetInputType(0, &t, 0) }.is_ok(),
-                            Direction::Encode => unsafe { transform.SetOutputType(0, &t, 0) }.is_ok(),
-                        })
-                        .unwrap_or(false)
-                });
-                if accepted {
+            let mut index = 0;
+            loop {
+                let ty = match direction {
+                    Direction::Decode => unsafe { transform.GetInputAvailableType(0, index) },
+                    Direction::Encode => unsafe { transform.GetOutputAvailableType(0, index) },
+                };
+                let Ok(ty) = ty else { break };
+                index += 1;
+                let rate = unsafe { ty.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }.unwrap_or(0);
+                let ch = unsafe { ty.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.unwrap_or(0) as u16;
+                if rate != 0 && !rates.contains(&rate) {
                     rates.push(rate);
                 }
+                max_channels = max_channels.max(ch);
             }
-            let probe_rate = rates.first().copied().unwrap_or(48000);
-            for ch in [1u16, 2, 6, 8] {
-                let ok = audio_type(&MFAudioFormat_AAC, probe_rate, ch, 0)
-                    .map(|t| match direction {
-                        Direction::Decode => unsafe { transform.SetInputType(0, &t, 0) }.is_ok(),
-                        Direction::Encode => unsafe { transform.SetOutputType(0, &t, 0) }.is_ok(),
-                    })
-                    .unwrap_or(false);
-                if ok {
-                    max_channels = ch;
-                }
+            if direction == Direction::Decode && rates.is_empty() {
+                rates = SAMPLE_RATES.to_vec();
+                max_channels = 6;
             }
+            rates.sort_unstable();
             let _ = MFAudioFormat_Float;
+            let _ = audio_type;
             if rates.is_empty() {
                 continue;
             }

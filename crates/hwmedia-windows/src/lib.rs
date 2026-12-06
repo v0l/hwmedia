@@ -3,6 +3,8 @@ use std::sync::Arc;
 use hwmedia_core::Backend;
 
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod backend;
 #[cfg(windows)]
 mod codec_api;

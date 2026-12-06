@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use hwmedia_core::{
-    Backend, Capabilities, Chunk, Codec, Direction, Error, FrameData, ImageDecoder,
+    AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig,    Backend, Capabilities, Chunk, Codec, Direction, Error, FrameData, ImageDecoder,
     ImageDecoderConfig, ImageEncoder, ImageEncoderConfig, Layer, Media, PixelFormat, Result,
     VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig, VideoEncoderInput,
 };
@@ -118,6 +118,38 @@ impl Backend for WindowsBackend {
                 move |i: &VideoEncoderInput| check_frame(i, width, height),
                 |_| true,
             ),
+            slot,
+        )))
+    }
+
+    fn open_audio_decoder(&self, config: AudioDecoderConfig) -> Result<Box<AudioDecoder>> {
+        self.caps.check(Media::Audio, Direction::Decode, &config)?;
+        let slot = self.slots.take(Direction::Decode, &config.codec, 0)?;
+        let worker = spawn(
+            DECODE_INPUT,
+            DECODE_OUTPUT,
+            false,
+            move || crate::audio::AacDecodeStep::open(&config),
+            crate::drive::drive,
+        )?;
+        Ok(Box::new(Slotted::new(
+            Handle::new(worker, |_| Ok(()), |_| true),
+            slot,
+        )))
+    }
+
+    fn open_audio_encoder(&self, config: AudioEncoderConfig) -> Result<Box<AudioEncoder>> {
+        self.caps.check(Media::Audio, Direction::Encode, &config)?;
+        let slot = self.slots.take(Direction::Encode, &config.codec, 0)?;
+        let worker = spawn(
+            ENCODE_INPUT,
+            ENCODE_OUTPUT,
+            false,
+            move || crate::audio::AacEncodeStep::open(&config),
+            crate::drive::drive,
+        )?;
+        Ok(Box::new(Slotted::new(
+            Handle::new(worker, |_| Ok(()), |_| true),
             slot,
         )))
     }
