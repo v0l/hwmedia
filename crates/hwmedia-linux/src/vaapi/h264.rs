@@ -109,7 +109,7 @@ fn default_4x4(i: usize) -> [u8; 16] {
 }
 
 fn default_8x8(i: usize) -> [u8; 64] {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         DEFAULT_8X8_INTRA
     } else {
         DEFAULT_8X8_INTER

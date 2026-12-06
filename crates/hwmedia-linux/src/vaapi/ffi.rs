@@ -273,7 +273,7 @@ pub struct Va {
 fn open_first(names: &[&str]) -> Result<Library, String> {
     let mut last = String::new();
     for name in names {
-        match unsafe { Library::new(name) } {
+        match unsafe { Library::new(*name) } {
             Ok(lib) => return Ok(lib),
             Err(e) => last = e.to_string(),
         }

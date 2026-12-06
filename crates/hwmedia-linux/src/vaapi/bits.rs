@@ -104,7 +104,7 @@ impl BitWriter {
     }
 
     pub fn bit(&mut self, value: bool) {
-        if self.used % 8 == 0 {
+        if self.used.is_multiple_of(8) {
             self.bytes.push(0);
         }
         if value {
@@ -146,7 +146,7 @@ impl BitWriter {
 
     pub fn trailing(&mut self) {
         self.bit(true);
-        while self.used % 8 != 0 {
+        while !self.used.is_multiple_of(8) {
             self.bit(false);
         }
     }

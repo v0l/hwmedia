@@ -125,6 +125,35 @@ Reason for one trait with defaults: a backend crate can fill in one kind per sli
 
 Browser WebCodecs is callback based and its promises are async. The web backend owns a queue that its callbacks push into. `poll` drains that queue and never awaits. `flush` calls the browser `flush()` and pushes `Flushed(id)` into the queue when the promise resolves. The capability query on the web cannot be synchronous because `isConfigSupported` is a promise, so `hwmedia-web` offers an async `probe()` that fills a cached `Capabilities` which `capabilities()` returns. Until the probe has run, `capabilities()` is empty and says so. This is the only async function in the crate, and it is only in the web crate.
 
+Implementation notes from the web slice (`crates/hwmedia-web`):
+
+1. Instances hold the browser codec and closures on the main thread. They are not `Send` in practice, so the crate wraps them in an unsafe `Local` marker: use a backend instance on the thread that created it.
+2. Browser queue sizes bound input: `submit` returns `Full` once the browser `decodeQueueSize` or `encodeQueueSize` reaches 8, or 16 events wait in the output queue.
+3. `flush` resolves into `Flushed(id)` then `NeedMoreInput`. WebCodecs wants a key chunk after `flush` and `reset`, so decoders refuse a delta chunk there with `InvalidState`.
+4. `reset` closes and rebuilds the browser codec and bumps an epoch, so late callbacks from the old codec are dropped.
+5. Hardware is asked with `hardwareAcceleration: prefer-hardware`. A codec that only passes with `no-preference` is listed as `NotHardware`, and `open_*` answers `NoHardware` unless `allow_not_hardware` is set. Audio has no hardware flag in WebCodecs, so every audio and image entry is `NotHardware`.
+6. Decoded video is a `Native` frame of kind `BrowserVideoFrame` that owns the browser `VideoFrame` and closes it on drop. `OutputPreference::Cpu` copies through `copyTo`. The browser only converts to RGBA, so a CPU request for another format must match the frame format or it answers `Unsupported`.
+7. Tests run in headless Chrome with `scripts/web-test.sh` (wasm-bindgen-test, chromedriver, a named systemd unit). The script builds its tools under `~/.cache/hwmedia-web` (override with `HWMEDIA_WEB_TOOLS`): a `wasm-bindgen-cli` at the version in `Cargo.lock` and a chromedriver for the installed Chrome major version. The CI `web` job runs the same script. That job is unproven until it has run on GitHub.
+
+The web suite is `crates/hwmedia-web/tests/conformance.rs`. It is separate from the shared suite in `hwmedia::conformance` because that one sleeps and blocks, which a browser main thread cannot do while callbacks wait to fire. The web suite is async and sleeps through a timer. It feeds its decoders real streams made by its own encoder, as the shared suite does in `Subject.real` mode. It runs per codec for VP8 and H.264, with `allow_not_hardware` set because this browser has no hardware path. Mapping to the shared case names, with `<c>` the codec:
+
+| Shared case | Web case |
+| --- | --- |
+| `unsupported_config_is_refused` | `unsupported_config_is_refused` (decoder only) |
+| `invalid_config_is_refused` | `invalid_config_is_refused` (decoder only) |
+| `video_{decoder,encoder}_submit_after_close_fails` | `<c>_video_{decoder,encoder}_submit_after_close_fails` |
+| `video_{decoder,encoder}_close_is_idempotent` | `<c>_video_{decoder,encoder}_close_is_idempotent` |
+| `video_{decoder,encoder}_poll_never_blocks` | `<c>_video_{decoder,encoder}_poll_never_blocks` (1000 idle polls, no second thread) |
+| `video_{decoder,encoder}_back_pressure_returns_input` | `<c>_video_{decoder,encoder}_back_pressure_returns_input` |
+| `video_{decoder,encoder}_flush_barrier_ordering` and `_timestamps_survive_round_trip` | `<c>_video_{decoder,encoder}_flush_barrier_and_timestamps` (one case) |
+| `video_{decoder,encoder}_reset_drops_pending_work` | `<c>_video_{decoder,encoder}_reset_drops_pending_work` |
+| `video_{decoder,encoder}_drop_releases_instance_slot` | `<c>_video_{decoder,encoder}_drop_releases_instance_slot` |
+| `video_{decoder,encoder}_instance_limit_is_enforced` | `<c>_{Decode,Encode}_instance_limit_is_enforced` |
+| `video_decoder_delta_first_is_refused` | `<c>_video_decoder_delta_first_is_refused` |
+| `video_encoder_key_frame_request` | `<c>_video_encoder_key_frame_request` |
+
+That is 2 shared cases plus 16 per codec, 34 in all, plus the 4 instance limit cases. The web probe reports no instance limit (`max_instances` is 0, the browser publishes none), so the instance limit cases pass without opening anything. They are present so a limit added later is checked. Not mirrored: the threaded form of `poll_never_blocks`, the unsupported and invalid config checks for the encoder, and the shared suite's `Subject` factory shape. Audio and image cases exist only in `tests/media.rs` (Opus round trip, PNG decode to CPU and native, VP8 decode to native and CPU), not in either conformance suite.
+
 ## D10. Zero copy handoff to wgpu
 
 Planned as the function `import_to_wgpu(device: &wgpu::Device, frame: &NativeFrame) -> Result<wgpu::Texture>`, behind a `wgpu` feature, built in its own slice after the backends exist. Per platform route:
@@ -147,11 +176,97 @@ A route the device cannot do returns `Unsupported` from the `Backend` layer, so 
 
 The fake backend is scripted and deterministic. It has no thread and no clock. A script sets the capability set, the latency in poll calls, the input and output queue sizes, the depth of reordering by pts, and the index of a chunk at which to fail. The conformance suite is a function that takes a backend factory and a set of configs and checks the contract of D2 on every kind the configs name. Real backends run the same suite on their own hardware in their slices.
 
+## D14. Linux NVIDIA backend
+
+Location: `crates/hwmedia-linux/src/nvidia/`. `LinuxBackend` holds a list of parts (NVIDIA now, VA-API beside it) and merges their capabilities. An open goes to the first part whose capability check passes. With no part it answers `NoHardware`, so a machine without the driver starts normally.
+
+1. Bindings: `kodecs-nvenc` (MIT) for the raw NVENC and NVDEC types and the dlopen of `libnvcuvid`. Its safe encoder wrapper is not used because it refuses a missing config on reconfigure and hides the caps calls we need, so `encode_api.rs` loads `libnvidia-encode` itself and calls the function table. CUDA comes from `cudarc` with dynamic loading, so nothing links against the driver.
+2. Caps: decode comes from `cuvidGetDecoderCaps` per codec, chroma and bit depth. Encode comes from the NVENC caps per codec GUID (size, 10 bit, 4:4:4, rate control mask, temporal layers, profile GUIDs). `max_frame_rate` and `max_instances` stay 0 because the driver reports neither.
+3. Device: `HWMEDIA_NVIDIA_ORDINAL` picks the CUDA device, default 0.
+4. Each instance owns one worker thread with bounded input and output queues (`queue.rs`). `reset` bumps a generation so work already inside the driver is dropped when it returns. `close` and drop join the thread.
+5. Encoder: P1 preset, ultra low latency tuning, no B frames, no lookahead, so one frame in is one chunk out. Key requests use FORCEIDR with SPS and PPS output. CBR, VBR and constant quality map to the config. Input is CPU NV12 or P010. Output is Annex B.
+6. Decoder: parser callbacks feed `cuvidDecodePicture`, frames are copied to CPU NV12 or P010. `flush` sends end of stream to the parser and then `Flushed`.
+7. Not done: CUDA device frames and DMABuf export. `OutputPreference::Native` answers `Unsupported`.
+
+7. Not done, filed as the follow up #1982: CUDA device frames, DMABuf export and native encoder input. `OutputPreference::Native` answers `Unsupported`, and the encoder refuses native frames.
+8. Library names come from a `Libraries` value (`probe.rs`), so a test can point the probe at a name that does not exist. A missing libcuda gives `NoHardware`. A missing libnvcuvid or libnvidia-encode drops that direction from the caps and its open answers `Unsupported`.
+9. Encode input formats from the driver are checked: NV12 gates 8 bit and P010 gates 10 bit.
+
+Measured on the RTX PRO 6000 Blackwell (driver 595.112.07), from `cargo run -p hwmedia --example caps` on GPU1:
+
+| dir | codec | max size | notes |
+| --- | --- | --- | --- |
+| decode | h264 | 8192x8192 | |
+| decode | hevc | 8192x8192 | |
+| decode | vp8 | 4096x4096 | |
+| decode | vp9 | 8192x8192 | |
+| decode | av1 | 8192x8192 | |
+| encode | h264 | 4096x4096 | |
+| encode | hevc | 8192x8192 | |
+| encode | av1 | 8192x8192 | |
+
+`max_frame_rate` and `max_instances` are 0 for every row: the driver reports neither, and a zero leaves the limit open (D7).
+
+The shared conformance suite runs on this backend through `Subject.real` (`RealStreams`: a valid key chunk and a real frame supplier). The fake keeps its zero byte mode. On GPU1 all 21 cases pass for H.264, HEVC and AV1 (`crates/hwmedia/tests/conformance_nvidia.rs`).
+
+GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run 1`.
+
+## D15. Apple VideoToolbox backend
+
+Location: `crates/hwmedia-apple/`. Bindings: `objc2-video-toolbox`, `objc2-core-media`, `objc2-core-video`, `objc2-io-surface` (Zlib OR Apache-2.0 OR MIT). `video-toolbox` and `shiguredo_video_toolbox` were not used: the objc2 family is the same one the audio slice will use and exposes the property and callback calls we need.
+
+1. Hardware only: decoder sessions pass the Enable and Require hardware decoder specifications, encoder sessions pass Require, and an encoder session must also report `UsingHardwareAcceleratedVideoEncoder` true or it is dropped. The iOS simulator therefore reports no decode and no encode entries (measured on the iOS 18.1 simulator: `no codec is supported in hardware or otherwise`).
+2. Probe: sizes, profiles and levels come from trial sessions (decode trials use a stream from our own encoder, ProRes uses a bare format description). Rate control modes and temporal layers come from which properties a trial session accepts. `max_instances` is the number of hardware sessions opened before creation fails, capped at 32 (`INSTANCE_PROBE_CAP`); reaching the cap reports 0 (open). On the M1 Pro: encode 31 for H.264 and HEVC, decode reached the cap so it is left open. Opens beyond the limit answer `ResourceLimit` through a process wide slot counter.
+3. Order: VideoToolbox returns frames in decode order even when samples carry decode timestamps. The decoder holds frames in `reorder.rs` and releases the lowest pts once no earlier pts is in flight and the held count exceeds the depth. The depth is the larger of the SPS or HEVC SPS declared reorder depth (`sps.rs`: `max_num_reorder_frames` for HEVC, `max_num_reorder_frames` or the VUI bitstream restriction for H.264) and the depth learned from submitted timestamps (how many submitted frames had a higher pts than the one arriving). No fixed fallback number exists. Flush releases everything.
+4. Frames: native output is a `CVPixelBuffer` with IOSurface backing (`io_surface_handle` returns the surface), CPU output is NV12 or P010 copied on request. A native frame is accepted as encoder input without a copy. ProRes decodes to P010.
+5. Temporal layers: the probe reports 1 on this Mac, so `temporal_layers` of 2 is refused as `Unsupported` for H.264 and HEVC. Layered output was therefore not exercised; the tests accept either a refusal or output that carries temporal ids.
+6. AV1: this chip has no hardware AV1 decoder, so no AV1 entry exists and opens answer `Unsupported`. AV1 decode is unverified on hardware that has it.
+7. ProRes decode: four real frames from `prores_ks` (4:2:2 10 bit, 160x96) decode at the right size and pts, luma within 1 code of ffmpeg's decode (measured worst 1, mean 0.18). No ProRes encode.
+
+## D17. Windows Media Foundation backend
+
+Location: `crates/hwmedia-windows/`. It compiles to the empty backend off Windows. Bindings: the `windows` crate (MIT OR Apache-2.0).
+
+1. Probe (`probe.rs`, `mfprobe.rs`): video decode comes from the D3D11 video device (`CheckVideoDecoderFormat` and `GetVideoDecoderConfigCount` per DXVA profile, NV12 for 8 bit and P010 for 10 bit, over a size ladder up to 8192x8192) and then needs a D3D11 aware decoder MFT that accepts the device manager. Video encode comes from `MFTEnumEx` with the hardware flag, and the size is the largest `SetOutputType` that the MFT accepts. Rate control modes are the ones `ICodecAPI::SetValue` accepts. `max_frame_rate` and `max_instances` stay 0. The adapter is the first non software DXGI adapter, or `HWMEDIA_WINDOWS_ADAPTER`.
+2. Decode through DXVA is reported `Hardware` even when the decoder MFT is the Microsoft one (`Microsoft H264 Video Decoder MFT`, `HEVCVideoExtension`, `VP9VideoExtensionDecoder`): those are software shells that drive the GPU, and `MFTEnumEx` does not flag them hardware. The probe notes (`hwmedia_windows::probe_notes()`) record which MFT and whether it was enumerated as hardware. An MFT that hands back a system memory sample instead of a D3D11 surface is refused with `NoHardware`.
+3. Encode: only the vendor hardware MFTs (`NVIDIA H.264 Encoder MFT`, `NVIDIA HEVC Encoder MFT`, both async). H.264 and HEVC, NV12 input, low delay settings, no B frames, key requests through `CODECAPI_AVEncVideoForceKeyFrame`, CBR, VBR (peak constrained) and constant quality. Output is Annex B, or length prefixed on request. Parameter sets are read from key chunks and attached as side data. AV1 and VP9 encode have no hardware MFT on this machine.
+4. Instances: one worker thread per instance (`queue.rs`, bounded queues, a generation counter for reset, join on close), COM initialised on that thread. Async MFTs are driven by polling `IMFMediaEventGenerator` with no wait (`mftrun.rs`), sync MFTs by `ProcessInput` and `ProcessOutput`. `reset` sends `MFT_MESSAGE_COMMAND_FLUSH` and a new start of stream. `flush` sends drain and waits for the drain event.
+5. Decode order: the MFT already returns frames in presentation order, so there is no reorder layer here. A stream of repeated IDR frames with shuffled timestamps comes back in decode order, so the conformance subject sets `decoder_outputs_sorted: false`.
+6. Frames: `OutputPreference::Cpu` and `Any` copy NV12 or P010 through a staging texture. `Native` copies the surface into a texture with `D3D11_RESOURCE_MISC_SHARED` and returns its `GetSharedHandle` as `D3d11SharedHandle`; the texture lives as long as the `NativeFrame` owner. The legacy shared handle is not an NT handle, so the caller opens it with `OpenSharedResource`. Encoder input is CPU NV12 only.
+7. Audio: AAC through the Microsoft AAC MFTs, reported `NotHardware` (no hardware audio MFT exists), so opens need `allow_not_hardware`. Input and output are 16 bit PCM. The AudioSpecificConfig comes from the encoder output type (`MF_MT_USER_DATA` after its 12 byte HE-AAC header) and goes in chunk side data; the decoder takes it from its config. Timestamps are derived from the sample count since the first input, not from the MFT.
+8. Images: WIC (`wic.rs`), reported `NotHardware` for every codec because WIC codecs are system codecs. The capability list comes from enumerating the installed WIC decoders and encoders by MIME type, so HEIC and AVIF appear only when the codec packs are installed. On the test box: JPEG, PNG, HEIC, WebP and AVIF decode, JPEG and PNG encode (HEIC encode exists in WIC but is not offered). Decode gives RGBA8. Encode takes RGBA8 and writes JPEG or PNG.
+
+Measured on the Windows test box (RTX 2060, driver 591.86), from `cargo run -p hwmedia-windows --example caps`:
+
+| dir | codec | max size | notes |
+| --- | --- | --- | --- |
+| decode | h264 | 4096x4096 | DXVA, 8 bit |
+| decode | hevc | 8192x8192 | DXVA, 8 and 10 bit |
+| decode | vp9 | 8192x8192 | DXVA |
+| decode | av1 | none | the RTX 2060 has no AV1 decode |
+| encode | h264 | 4096x4096 | NVIDIA MFT |
+| encode | hevc | 8192x8192 | NVIDIA MFT |
+
+The shared conformance suite runs through `Subject.real` in `crates/hwmedia/tests/conformance_windows.rs`: all 21 cases pass for H.264 and HEVC on the RTX 2060, plus CPU gradient and native shared handle decode checks. `crates/hwmedia-windows/tests/media.rs` covers the AAC round trip, the not hardware reporting and the WIC PNG and JPEG round trips. Unverified: 10 bit decode and encode, the iGPU path (this box has none), AV1 and VP9 decode through real streams, HEIC and AVIF round trips.
+
+## D16. Apple AudioToolbox backend
+
+Location: `crates/hwmedia-apple/src/audio/`. Bindings: `objc2-audio-toolbox` and `objc2-core-audio-types` (Zlib OR Apache-2.0 OR MIT), through the `AudioConverter` C API.
+
+1. Capabilities come from the probe only. `kAudioFormatProperty_Decoders` and `Encoders` list the installed codec classes per format. Classes from the hardware manufacturer code are probed as `Hardware`, all others as `NotHardware`. Each class is trial opened per sample rate and channel count, and a codec with no working trial has no entry. On the M1 Pro (macOS 26) AAC, ALAC and Opus decode and AAC and ALAC encode exist, all as `NotHardware`, so opens need `allow_not_hardware` and answer `NoHardware` without it. Opus encode has no system codec and is `Unsupported`.
+2. Output is f32 or i16, interleaved or planar, from `AudioDecoderConfig.sample_format` (default f32 interleaved). Encoder input of any of the four formats is converted: AAC takes f32, ALAC takes 16 bit.
+3. One worker per instance with bounded input and output (16), the generation counter drops work after reset, and flush calls the converter with end of stream so the tail is drained.
+4. Timestamps: the AAC encoder shifts its first chunk back by the converter priming frames, so the first pts is negative, and gives the last chunk the duration of the real remainder. Chunk pts follow the packet frame count. A pts gap larger than two frames starts a new stream. The decoder trims output to the chunk duration when one is set and moves pts forward when the decoder skips leading samples (Opus pre skip: 840 of 960 frames, pts +2.5 ms).
+5. Side data: the encoder puts the AudioSpecificConfig (AAC) or the 24 byte ALAC config (`SideData::Raw`) on every chunk. A decoder takes the same from its config or from the first chunk, and synthesizes an AAC LC or ALAC config from rate and channels when none is given.
+6. Measured on the M1 Pro: 20 of 20 runs of the shared audio suite pass for AAC and ALAC, and the round trip tests (`tests/audio.rs`) check ALAC is lossless to 1 LSB, AAC alignment within a mean error of 0.02 and Opus pitch.
+
+The shared suite gained `run_audio` with `AudioSubject` and `AudioStreams` (generic, the fake backend passes it).
+
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
 
-## D14. Linux VA-API backend
+## D18. Linux VA-API backend
 
 `hwmedia-linux` loads libva and libva-drm with dlopen (`libloading`), so a machine without them reports an empty capability set and every open answers `NoHardware`. The code is in `src/vaapi/`. It scans `/dev/dri/renderD*`, opens the first node that initialises, and fills `CodecCaps` from `vaQueryConfigProfiles`, `vaQueryConfigEntrypoints`, `vaGetConfigAttributes` and `vaQuerySurfaceAttributes` only.
 

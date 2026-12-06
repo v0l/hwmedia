@@ -191,10 +191,6 @@ impl Backend for VaapiBackend {
     }
 }
 
-pub fn backend() -> Arc<dyn Backend> {
-    Arc::new(VaapiBackend::probe())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

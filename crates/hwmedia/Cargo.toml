@@ -29,10 +29,27 @@ hwmedia-linux.workspace = true
 hwmedia-web.workspace = true
 
 [[test]]
+name = "conformance_apple"
+required-features = ["conformance"]
+
+[[test]]
 name = "conformance"
 required-features = ["conformance"]
 
 [[test]]
-name = "linux_conformance"
+name = "conformance_nvidia"
 required-features = ["conformance"]
 
+[[test]]
+name = "conformance_vaapi"
+required-features = ["conformance"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hwmedia-linux.workspace = true
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+hwmedia-windows.workspace = true
+
+[[test]]
+name = "conformance_windows"
+required-features = ["conformance"]

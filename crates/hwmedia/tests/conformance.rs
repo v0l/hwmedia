@@ -1,10 +1,10 @@
 #![cfg(feature = "conformance")]
 
-use hwmedia::conformance::{run, Subject};
+use hwmedia::conformance::{run, run_audio, AudioSubject, Subject};
 use hwmedia::fake::{FakeBackend, Script};
 use hwmedia::{
-    Capabilities, Codec, CodecCaps, Direction, Implementation, Media, VideoDecoderConfig,
-    VideoEncoderConfig,
+    AudioDecoderConfig, AudioEncoderConfig, Capabilities, Codec, CodecCaps, Direction,
+    Implementation, Media, VideoDecoderConfig, VideoEncoderConfig,
 };
 
 fn caps() -> Capabilities {
@@ -22,7 +22,71 @@ fn caps() -> Capabilities {
         entry.max_instances = 2;
         caps.entries.push(entry);
     }
+    for direction in [Direction::Decode, Direction::Encode] {
+        let mut entry = CodecCaps::new(
+            Media::Audio,
+            direction,
+            Codec::Aac,
+            Implementation::NotHardware,
+        );
+        entry.sample_rates = vec![44_100, 48_000];
+        entry.max_channels = 2;
+        entry.max_instances = 2;
+        caps.entries.push(entry);
+    }
     caps
+}
+
+fn audio_subject(script: Script) -> AudioSubject {
+    AudioSubject {
+        name: "fake audio".into(),
+        factory: Box::new(move || FakeBackend::shared(script.clone())),
+        decoder: AudioDecoderConfig {
+            codec: Codec::Aac,
+            sample_rate: 48_000,
+            channels: 2,
+            allow_not_hardware: true,
+            ..Default::default()
+        },
+        encoder: AudioEncoderConfig {
+            codec: Codec::Aac,
+            sample_rate: 48_000,
+            channels: 2,
+            bitrate_bps: 128_000,
+            allow_not_hardware: true,
+        },
+        unsupported_codec: Codec::Flac,
+        real: None,
+    }
+}
+
+fn assert_audio_passes(script: Script) {
+    let report = run_audio(&audio_subject(script));
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed());
+}
+
+#[test]
+fn fake_audio_passes_with_no_latency() {
+    assert_audio_passes(Script::new(caps()));
+}
+
+#[test]
+fn fake_audio_passes_with_latency_and_small_queues() {
+    let mut script = Script::new(caps());
+    script.latency_polls = 3;
+    script.input_capacity = 2;
+    script.output_capacity = 2;
+    assert_audio_passes(script);
+}
+
+#[test]
+fn fake_audio_without_the_codec_is_refused_as_unsupported() {
+    let subject = audio_subject(Script::new(Capabilities::empty("fake")));
+    let report = run_audio(&subject);
+    assert!(!report.passed());
 }
 
 fn subject(script: Script) -> Subject {
@@ -45,6 +109,7 @@ fn subject(script: Script) -> Subject {
             ..Default::default()
         },
         unsupported_codec: Codec::Av1,
+        real: None,
     }
 }
 
