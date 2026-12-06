@@ -6,8 +6,8 @@ use super::{
     timestamps_round_trip, Check, Report, Rig, POLL_WAIT, PUMP_LIMIT,
 };
 use crate::{
-    AudioData, AudioDecoderConfig, AudioEncoderConfig, Backend, Chunk, Codec, Direction,
-    ErrorKind, Event, Instance, Media, SampleFormat, Samples, SubmitError, Timed,
+    AudioData, AudioDecoderConfig, AudioEncoderConfig, Backend, Chunk, Codec, Direction, ErrorKind,
+    Event, Instance, Media, SampleFormat, Samples, SubmitError, Timed,
 };
 
 pub struct AudioStreams {
@@ -56,16 +56,8 @@ fn chunk_digest(chunk: &Chunk) -> u64 {
 
 fn rigs(subject: &AudioSubject) -> (Rig<Chunk, AudioData>, Rig<AudioData, Chunk>) {
     let caps = (subject.factory)().capabilities();
-    let decoder_limit = caps.max_instances(
-        Media::Audio,
-        Direction::Decode,
-        &subject.decoder.codec,
-    );
-    let encoder_limit = caps.max_instances(
-        Media::Audio,
-        Direction::Encode,
-        &subject.encoder.codec,
-    );
+    let decoder_limit = caps.max_instances(Media::Audio, Direction::Decode, &subject.decoder.codec);
+    let encoder_limit = caps.max_instances(Media::Audio, Direction::Encode, &subject.encoder.codec);
     let decoder_backend = (subject.factory)();
     let decoder_config = subject.decoder.clone();
     let make_chunk: Box<dyn Fn(i64, bool) -> Chunk> = match &subject.real {
@@ -180,7 +172,9 @@ fn feed_blocks(
     Ok(())
 }
 
-fn open_instance<I, O>(rig: &Rig<I, O>) -> Result<Box<dyn Instance<Input = I, Output = O>>, String> {
+fn open_instance<I, O>(
+    rig: &Rig<I, O>,
+) -> Result<Box<dyn Instance<Input = I, Output = O>>, String> {
     (rig.open)().map_err(|e| format!("open failed: {e}"))
 }
 
@@ -284,7 +278,10 @@ fn encoder_timestamps(rig: &Rig<AudioData, Chunk>) -> Check {
     }
     check(
         chunks[0].pts_us <= base,
-        format!("first chunk starts at {} after the input at {base}", chunks[0].pts_us),
+        format!(
+            "first chunk starts at {} after the input at {base}",
+            chunks[0].pts_us
+        ),
     )?;
     if chunks.iter().all(|c| c.duration_us.is_some()) {
         let last = chunks[chunks.len() - 1];
@@ -298,9 +295,7 @@ fn encoder_timestamps(rig: &Rig<AudioData, Chunk>) -> Check {
     Ok(())
 }
 
-fn decoder_output_matches_input_count<O: Timed + 'static>(
-    rig: &Rig<Chunk, O>,
-) -> Check {
+fn decoder_output_matches_input_count<O: Timed + 'static>(rig: &Rig<Chunk, O>) -> Check {
     let mut inst = open_instance(rig)?;
     let mut events: Vec<Event<O>> = Vec::new();
     for n in 0..4i64 {

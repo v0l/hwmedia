@@ -5,9 +5,7 @@ use hwmedia_core::{
 use objc2_audio_toolbox::kAudioConverterDecompressionMagicCookie;
 
 use super::converter::{Converter, Feed};
-use super::cookie::{
-    alac_config_from_cookie, alac_cookie_from_config, esds_from_asc,
-};
+use super::cookie::{alac_config_from_cookie, alac_cookie_from_config, esds_from_asc};
 use super::formats::{self, Kind};
 use super::pcm;
 use super::pipe::{AudioInstance, Engine};
@@ -48,8 +46,9 @@ fn build(
     kind: Kind,
     cookie: Option<Vec<u8>>,
 ) -> Result<Converter> {
-    let source = formats::compressed(codec, rate, u32::from(channels))
-        .ok_or_else(|| Error::unsupported(Layer::Backend, format!("{codec} is not decodable here")))?;
+    let source = formats::compressed(codec, rate, u32::from(channels)).ok_or_else(|| {
+        Error::unsupported(Layer::Backend, format!("{codec} is not decodable here"))
+    })?;
     let destination = formats::pcm(rate, u32::from(channels), kind);
     let converter = Converter::new(&source, &destination, Some(class))?;
     let cookie = cookie.or_else(|| match codec {
@@ -78,7 +77,10 @@ impl DecoderEngine {
     fn open(config: &AudioDecoderConfig, hardware: bool) -> Result<Self> {
         let format = config.sample_format.unwrap_or(SampleFormat::F32Interleaved);
         let id = formats::format_id(&config.codec).ok_or_else(|| {
-            Error::unsupported(Layer::Backend, format!("{} is not decodable here", config.codec))
+            Error::unsupported(
+                Layer::Backend,
+                format!("{} is not decodable here", config.codec),
+            )
         })?;
         let class = formats::class_description(
             hwmedia_core::Direction::Decode,
@@ -108,7 +110,12 @@ impl DecoderEngine {
             converter,
             has_cookie,
             announced: false,
-            buffer: vec![0; OUTPUT_FRAMES * Kind::of(format).sample_bytes() as usize * usize::from(config.channels)],
+            buffer: vec![
+                0;
+                OUTPUT_FRAMES
+                    * Kind::of(format).sample_bytes() as usize
+                    * usize::from(config.channels)
+            ],
         })
     }
 
@@ -118,13 +125,9 @@ impl DecoderEngine {
         let mut feed = Feed::packet(data);
         let mut out = Vec::new();
         loop {
-            let produced = self.converter.fill(
-                &mut feed,
-                OUTPUT_FRAMES,
-                &mut self.buffer,
-                channels,
-                None,
-            )?;
+            let produced =
+                self.converter
+                    .fill(&mut feed, OUTPUT_FRAMES, &mut self.buffer, channels, None)?;
             if produced.packets == 0 {
                 break;
             }

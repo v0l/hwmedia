@@ -7,7 +7,7 @@ use objc2_audio_toolbox::{
 use objc2_core_audio_types::{AudioClassDescription, AudioValueRange};
 
 use super::converter::{Converter, Feed, PacketDescription};
-use super::cookie::{asc_from_esds, alac_config_from_cookie};
+use super::cookie::{alac_config_from_cookie, asc_from_esds};
 use super::formats::{self, Kind};
 use super::pcm;
 use super::pipe::{AudioInstance, Engine};
@@ -53,13 +53,17 @@ fn make_converter(
     kind: Kind,
     class: AudioClassDescription,
 ) -> Result<Converter> {
-    let destination = formats::compressed(&config.codec, config.sample_rate, u32::from(config.channels))
-        .ok_or_else(|| {
-            Error::unsupported(
-                Layer::Backend,
-                format!("{} is not encodable here", config.codec),
-            )
-        })?;
+    let destination = formats::compressed(
+        &config.codec,
+        config.sample_rate,
+        u32::from(config.channels),
+    )
+    .ok_or_else(|| {
+        Error::unsupported(
+            Layer::Backend,
+            format!("{} is not encodable here", config.codec),
+        )
+    })?;
     let source = formats::pcm(config.sample_rate, u32::from(config.channels), kind);
     let converter = Converter::new(&source, &destination, Some(class))?;
     if config.codec == Codec::Aac {
@@ -77,11 +81,9 @@ fn side_data_of(codec: &Codec, converter: &Converter, config: &AudioEncoderConfi
                 .or_else(|| formats::synthesized_asc(config.sample_rate, config.channels))
                 .unwrap_or_default(),
         ),
-        _ => SideData::Raw(
-            alac_config_from_cookie(&cookie).unwrap_or_else(|| {
-                formats::synthesized_alac_config(config.sample_rate, config.channels)
-            }),
-        ),
+        _ => SideData::Raw(alac_config_from_cookie(&cookie).unwrap_or_else(|| {
+            formats::synthesized_alac_config(config.sample_rate, config.channels)
+        })),
     }
 }
 
@@ -96,7 +98,10 @@ impl EncoderEngine {
         if !matches!(config.codec, Codec::Aac | Codec::Alac) {
             return Err(Error::unsupported(
                 Layer::Backend,
-                format!("AudioToolbox encode here covers AAC and ALAC, not {}", config.codec),
+                format!(
+                    "AudioToolbox encode here covers AAC and ALAC, not {}",
+                    config.codec
+                ),
             ));
         }
         let class = formats::class_description(
@@ -204,7 +209,9 @@ fn leading_of(converter: &Converter) -> i64 {
         .get_bytes(kAudioConverterPrimeInfo)
         .ok()
         .filter(|b| b.len() >= 8)
-        .map_or(0, |b| i64::from(u32::from_ne_bytes([b[0], b[1], b[2], b[3]])))
+        .map_or(0, |b| {
+            i64::from(u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+        })
 }
 
 impl Engine for EncoderEngine {
@@ -240,7 +247,11 @@ impl Engine for EncoderEngine {
     }
 
     fn finish(&mut self) -> Result<Vec<Event<Chunk>>> {
-        Ok(self.close_stream()?.into_iter().map(Event::Output).collect())
+        Ok(self
+            .close_stream()?
+            .into_iter()
+            .map(Event::Output)
+            .collect())
     }
 
     fn reset(&mut self) {

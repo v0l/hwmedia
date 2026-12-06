@@ -31,8 +31,18 @@ fn sine(frames: usize, from: usize, format: SampleFormat) -> AudioData {
             Samples::F32(planar)
         }
         SampleFormat::I16Planar => {
-            let mut planar: Vec<i16> = samples.iter().step_by(2).map(|s| (s * 32768.0) as i16).collect();
-            planar.extend(samples.iter().skip(1).step_by(2).map(|s| (s * 32768.0) as i16));
+            let mut planar: Vec<i16> = samples
+                .iter()
+                .step_by(2)
+                .map(|s| (s * 32768.0) as i16)
+                .collect();
+            planar.extend(
+                samples
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .map(|s| (s * 32768.0) as i16),
+            );
             Samples::I16(planar)
         }
     };
@@ -45,10 +55,7 @@ fn sine(frames: usize, from: usize, format: SampleFormat) -> AudioData {
     }
 }
 
-fn drive<I, O>(
-    inst: &mut dyn Instance<Input = I, Output = O>,
-    inputs: Vec<I>,
-) -> Vec<O> {
+fn drive<I, O>(inst: &mut dyn Instance<Input = I, Output = O>, inputs: Vec<I>) -> Vec<O> {
     let mut out = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
     let collect = |inst: &mut dyn Instance<Input = I, Output = O>, out: &mut Vec<O>| {
@@ -98,7 +105,9 @@ fn encode(codec: Codec, blocks: usize, format: SampleFormat) -> (Vec<Chunk>, Vec
             allow_not_hardware: true,
         })
         .expect("open encoder");
-    let inputs: Vec<AudioData> = (0..blocks).map(|b| sine(BLOCK, b * BLOCK, format)).collect();
+    let inputs: Vec<AudioData> = (0..blocks)
+        .map(|b| sine(BLOCK, b * BLOCK, format))
+        .collect();
     let reference = sine(blocks * BLOCK, 0, SampleFormat::F32Interleaved);
     let Samples::F32(reference) = reference.samples else {
         unreachable!()
@@ -153,8 +162,12 @@ fn caps_report_audio_codecs_as_not_hardware() {
             assert!(found[0].max_channels >= 2);
         }
     }
-    assert!(!caps.find(Media::Audio, Direction::Decode, &Codec::Opus).is_empty());
-    assert!(caps.find(Media::Audio, Direction::Encode, &Codec::Opus).is_empty());
+    assert!(!caps
+        .find(Media::Audio, Direction::Decode, &Codec::Opus)
+        .is_empty());
+    assert!(caps
+        .find(Media::Audio, Direction::Encode, &Codec::Opus)
+        .is_empty());
 }
 
 #[test]
@@ -222,7 +235,11 @@ fn aac_round_trip_keeps_the_signal_aligned() {
         }
     }
     assert!(counted > 10_000);
-    assert!(error / (counted as f32) < 0.02, "mean error {}", error / counted as f32);
+    assert!(
+        error / (counted as f32) < 0.02,
+        "mean error {}",
+        error / counted as f32
+    );
 }
 
 #[test]

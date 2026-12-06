@@ -5,7 +5,10 @@ pub(crate) fn is_planar(format: SampleFormat) -> bool {
 }
 
 pub(crate) fn is_float(format: SampleFormat) -> bool {
-    matches!(format, SampleFormat::F32Interleaved | SampleFormat::F32Planar)
+    matches!(
+        format,
+        SampleFormat::F32Interleaved | SampleFormat::F32Planar
+    )
 }
 
 pub(crate) fn planar_to_interleaved<T: Copy>(planar: &[T], channels: usize) -> Vec<T> {

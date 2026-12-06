@@ -5,8 +5,8 @@ use hwmedia_core::{Error, ErrorKind, Layer, Result};
 use objc2_audio_toolbox::{
     kAudioConverterCompressionMagicCookie, kAudioConverterDecompressionMagicCookie,
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty,
-    AudioConverterGetPropertyInfo, AudioConverterNew, AudioConverterNewSpecific,
-    AudioConverterRef, AudioConverterReset, AudioConverterSetProperty,
+    AudioConverterGetPropertyInfo, AudioConverterNew, AudioConverterNewSpecific, AudioConverterRef,
+    AudioConverterReset, AudioConverterSetProperty,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioClassDescription, AudioStreamBasicDescription,

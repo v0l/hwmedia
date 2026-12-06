@@ -112,7 +112,11 @@ fn entry(
         return None;
     }
     rates.sort_unstable();
-    let rate = if rates.contains(&48000) { 48000 } else { rates[0] };
+    let rate = if rates.contains(&48000) {
+        48000
+    } else {
+        rates[0]
+    };
     let max_channels = (1..=MAX_CHANNELS)
         .filter(|channels| {
             classes
