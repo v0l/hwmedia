@@ -101,6 +101,13 @@ impl<I, O> Link<I, O> {
         state.outputs.push_back(event);
     }
 
+    pub fn emit_now(&self, event: Event<O>) {
+        let mut state = self.shared.lock();
+        if !state.closed {
+            state.outputs.push_back(event);
+        }
+    }
+
     pub fn current(&self, generation: u64) -> bool {
         let state = self.shared.lock();
         !state.closed && state.generation == generation

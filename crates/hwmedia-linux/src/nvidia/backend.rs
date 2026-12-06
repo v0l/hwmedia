@@ -1,4 +1,7 @@
-use hwmedia_core::{Backend, Capabilities, Error};
+use hwmedia_core::{
+    Backend, Capabilities, Direction, Error, Media, VideoDecoder, VideoDecoderConfig,
+    VideoEncoder, VideoEncoderConfig,
+};
 
 use super::probe::Nvidia;
 
@@ -34,5 +37,29 @@ impl Backend for NvidiaBackend {
 
     fn capabilities(&self) -> Capabilities {
         self.nvidia.capabilities.clone()
+    }
+
+    fn open_video_decoder(
+        &self,
+        config: VideoDecoderConfig,
+    ) -> Result<Box<VideoDecoder>, Error> {
+        self.nvidia
+            .capabilities
+            .check(Media::Video, Direction::Decode, &config)?;
+        let api = self.nvidia.decode.ok_or_else(|| Error::no_hardware("NVDEC is not available"))?;
+        let decoder = super::decoder::open(api, self.nvidia.context.clone(), config)?;
+        Ok(decoder)
+    }
+
+    fn open_video_encoder(
+        &self,
+        config: VideoEncoderConfig,
+    ) -> Result<Box<VideoEncoder>, Error> {
+        self.nvidia
+            .capabilities
+            .check(Media::Video, Direction::Encode, &config)?;
+        let api = self.nvidia.encode.ok_or_else(|| Error::no_hardware("NVENC is not available"))?;
+        let encoder = super::encoder::open(api, self.nvidia.context.clone(), config)?;
+        Ok(encoder)
     }
 }

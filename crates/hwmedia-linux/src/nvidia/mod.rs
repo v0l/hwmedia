@@ -1,5 +1,7 @@
 mod backend;
+mod decoder;
 mod encode_api;
+mod encoder;
 mod probe;
 mod queue;
 

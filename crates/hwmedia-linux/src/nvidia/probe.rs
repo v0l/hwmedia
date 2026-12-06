@@ -157,13 +157,24 @@ fn hevc_profiles() -> [(GUID, u32); 3] {
     ]
 }
 
-fn profile_numbers(codec: &Codec, available: &[GUID]) -> Vec<u32> {
-    let table: Vec<(GUID, u32)> = match codec {
+fn profile_table(codec: &Codec) -> Vec<(GUID, u32)> {
+    match codec {
         Codec::H264 => h264_profiles().to_vec(),
         Codec::Hevc => hevc_profiles().to_vec(),
         Codec::Av1 => vec![(NV_ENC_AV1_PROFILE_MAIN_GUID, 0)],
         _ => Vec::new(),
-    };
+    }
+}
+
+pub(crate) fn profile_guid(codec: &Codec, profile: u32) -> Option<GUID> {
+    profile_table(codec)
+        .into_iter()
+        .find(|(_, n)| *n == profile)
+        .map(|(g, _)| g)
+}
+
+fn profile_numbers(codec: &Codec, available: &[GUID]) -> Vec<u32> {
+    let table = profile_table(codec);
     table
         .into_iter()
         .filter(|(guid, _)| available.iter().any(|a| guid_eq(a, guid)))
