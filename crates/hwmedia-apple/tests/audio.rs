@@ -239,6 +239,77 @@ fn encoder_publishes_the_audio_specific_config() {
     assert_eq!(asc, vec![0x12, 0x10]);
 }
 
+fn ogg_packets(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut packets = Vec::new();
+    let mut current = Vec::new();
+    let mut at = 0;
+    while at + 27 <= bytes.len() {
+        assert_eq!(&bytes[at..at + 4], b"OggS");
+        let segments = bytes[at + 26] as usize;
+        let table = &bytes[at + 27..at + 27 + segments];
+        let mut body = at + 27 + segments;
+        for len in table {
+            current.extend_from_slice(&bytes[body..body + *len as usize]);
+            body += *len as usize;
+            if *len < 255 {
+                packets.push(std::mem::take(&mut current));
+            }
+        }
+        at = body;
+    }
+    packets
+}
+
+#[test]
+fn opus_stream_decodes_to_the_right_length_and_pitch() {
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sine.opus"
+    ))
+    .unwrap();
+    let packets = ogg_packets(&file);
+    assert_eq!(&packets[0][..8], b"OpusHead");
+    let chunks: Vec<Chunk> = packets
+        .into_iter()
+        .skip(2)
+        .enumerate()
+        .map(|(i, data)| {
+            let mut c = Chunk::new(data, i as i64 * 20_000, true);
+            c.duration_us = Some(20_000);
+            c
+        })
+        .collect();
+    let count = chunks.len();
+    let mut decoder = backend()
+        .open_audio_decoder(AudioDecoderConfig {
+            codec: Codec::Opus,
+            sample_rate: 48_000,
+            channels: 2,
+            side_data: Vec::new(),
+            sample_format: None,
+            allow_not_hardware: true,
+        })
+        .expect("open opus decoder");
+    let decoded = drive(decoder.as_mut(), chunks);
+    decoder.close();
+    assert_eq!(decoded.len(), count);
+    assert_eq!(decoded[0].frames(), 840);
+    assert_eq!(decoded[0].pts_us, 2_500);
+    for (i, d) in decoded.iter().enumerate().skip(1) {
+        assert_eq!(d.pts_us, i as i64 * 20_000);
+        assert_eq!(d.frames(), 960, "packet {i}");
+    }
+    let flat = flatten(&decoded);
+    let mono: Vec<f32> = flat.chunks(2).map(|p| p[0]).skip(2000).collect();
+    let crossings = mono
+        .windows(2)
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count();
+    let seconds = mono.len() as f32 / 48_000.0;
+    let hz = crossings as f32 / seconds;
+    assert!((hz - 440.0).abs() < 15.0, "pitch {hz}");
+}
+
 #[test]
 fn planar_and_i16_input_encode_the_same_audio() {
     for format in [SampleFormat::F32Planar, SampleFormat::I16Planar] {

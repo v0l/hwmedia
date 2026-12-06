@@ -155,10 +155,14 @@ impl Engine for DecoderEngine {
         let mut bytes = self.decode(&chunk.data)?;
         let channels = usize::from(self.channels);
         let frame_bytes = Kind::of(self.format).sample_bytes() as usize * channels;
+        let mut pts_us = chunk.pts_us;
         if let Some(duration) = chunk.duration_us {
             let wanted = formats::frames_for_us(duration, self.rate).max(0) as usize;
             if wanted * frame_bytes < bytes.len() {
                 bytes.truncate(wanted * frame_bytes);
+            } else if !self.announced && wanted * frame_bytes > bytes.len() && !bytes.is_empty() {
+                let skipped = (wanted - bytes.len() / frame_bytes) as i64;
+                pts_us += formats::us_for_frames(skipped, self.rate);
             }
         }
         let mut events = Vec::new();
@@ -176,7 +180,7 @@ impl Engine for DecoderEngine {
             sample_rate: self.rate,
             channels: self.channels,
             format: self.format,
-            pts_us: chunk.pts_us,
+            pts_us,
             samples: pcm::samples_from_bytes(&bytes, self.format, channels),
         }));
         Ok(events)
