@@ -105,6 +105,7 @@ fn aac_round_trip_keeps_the_tone() {
             sample_rate: 48000,
             channels: 1,
             side_data: vec![SideData::AudioSpecificConfig(asc)],
+            sample_format: None,
             allow_not_hardware: true,
         })
         .unwrap();

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use hwmedia_core::{Backend, Codec, Direction, ErrorKind, Media, VideoEncoderConfig};
 use hwmedia_linux::NvidiaBackend;
 

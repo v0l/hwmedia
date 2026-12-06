@@ -213,12 +213,22 @@ pub(crate) struct AacDecodeStep {
     channels: u16,
     base_pts: Option<i64>,
     frames_out: i64,
+    float_output: bool,
 }
 
 unsafe impl Send for AacDecodeStep {}
 
 impl AacDecodeStep {
     pub(crate) fn open(config: &AudioDecoderConfig) -> Result<Self, Error> {
+        let float_output = match config.sample_format {
+            None | Some(SampleFormat::I16Interleaved) => false,
+            Some(SampleFormat::F32Interleaved) => true,
+            Some(other) => {
+                return Err(unsupported(format!(
+                    "AAC decode gives interleaved i16 or f32, not {other:?}"
+                )))
+            }
+        };
         let t = first_transform(MFT_CATEGORY_AUDIO_DECODER, Some(MFAudioFormat_AAC), None)?;
         let asc = config
             .side_data
@@ -254,6 +264,7 @@ impl AacDecodeStep {
             channels: config.channels,
             base_pts: None,
             frames_out: 0,
+            float_output,
         })
     }
 
@@ -277,9 +288,17 @@ impl AacDecodeStep {
             out.push(Event::Output(AudioData {
                 sample_rate: self.sample_rate,
                 channels: self.channels,
-                format: SampleFormat::I16Interleaved,
+                format: if self.float_output {
+                    SampleFormat::F32Interleaved
+                } else {
+                    SampleFormat::I16Interleaved
+                },
                 pts_us: pts,
-                samples: Samples::I16(pcm),
+                samples: if self.float_output {
+                    Samples::F32(pcm.iter().map(|s| f32::from(*s) / 32768.0).collect())
+                } else {
+                    Samples::I16(pcm)
+                },
             }));
         }
         Ok(())

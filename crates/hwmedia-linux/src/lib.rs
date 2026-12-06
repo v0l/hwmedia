@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 mod nvidia;
 
 use std::sync::Arc;
