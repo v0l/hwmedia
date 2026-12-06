@@ -65,7 +65,7 @@ fn apple_refuses_non_hardware_without_the_flag() {
     let backend = hwmedia_apple::backend();
     let caps = backend.capabilities();
     for entry in &caps.entries {
-        if entry.implementation == Implementation::NotHardware {
+        if entry.media == Media::Image && entry.implementation == Implementation::NotHardware {
             let config = hwmedia::ImageDecoderConfig {
                 codec: entry.codec.clone(),
                 ..Default::default()
