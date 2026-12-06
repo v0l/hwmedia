@@ -9,6 +9,9 @@ use crate::{
 
 type Check = Result<(), String>;
 
+mod images;
+pub use images::{gradient_rgba, run_images, ImageSubject};
+
 pub struct Subject {
     pub name: String,
     pub factory: Box<dyn Fn() -> Arc<dyn Backend>>,

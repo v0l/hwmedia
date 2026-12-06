@@ -150,3 +150,9 @@ The fake backend is scripted and deterministic. It has no thread and no clock. A
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
+
+## D14. Apple images
+
+`hwmedia-apple` opens image decoders and encoders on ImageIO. At backend creation it reads `CGImageSourceCopyTypeIdentifiers` and `CGImageDestinationCopyTypeIdentifiers` and lists JPEG, PNG, HEIC and AVIF only where the OS names the type, so AVIF appears only on OS versions that have it. ImageIO is a system codec and does not report which block did the work. HEIC is marked `Hardware` only when VideoToolbox reports a hardware HEVC path (`VTIsHardwareDecodeSupported` for decode, the encoder list flag for encode, macOS only). JPEG, PNG and AVIF are always `NotHardware`, so they open only with `allow_not_hardware`. Without it the answer is `NoHardware`.
+
+Decoded images are CPU frames: RGBA8 (straight alpha, full range, sRGB transfer, identity matrix) or NV12 (BT.709 matrix, limited range). Primaries are Display P3 when the source image is tagged that way, else BT.709. The NV12 conversion is done on the CPU after ImageIO decodes, because ImageIO has no YUV output. An encoder takes RGBA8 or NV12 CPU images of the size it was opened for and `quality` 1 to 100 maps to the lossy quality key. Native output is `Unsupported`. Each submitted chunk is one whole image and produces one output, so the instances are a plain queue with no worker thread.

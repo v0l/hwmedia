@@ -62,6 +62,33 @@ fn fake_passes_with_no_latency() {
 }
 
 #[test]
+fn fake_image_cases_pass() {
+    let mut caps = Capabilities::empty("fake");
+    for direction in [Direction::Decode, Direction::Encode] {
+        caps.entries.push(CodecCaps::new(
+            Media::Image,
+            direction,
+            Codec::Jpeg,
+            Implementation::Hardware,
+        ));
+    }
+    let script = Script::new(caps);
+    let subject = hwmedia::conformance::ImageSubject {
+        name: "fake".into(),
+        factory: Box::new(move || FakeBackend::shared(script.clone())),
+        codec: Codec::Jpeg,
+        allow_not_hardware: false,
+        verify_pixels: false,
+        unsupported_codec: Codec::Avif,
+    };
+    let report = hwmedia::conformance::run_images(&subject);
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed());
+}
+
+#[test]
 fn fake_passes_with_latency_and_small_queues() {
     let mut script = Script::new(caps());
     script.latency_polls = 3;
