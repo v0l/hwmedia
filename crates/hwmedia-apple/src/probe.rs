@@ -334,5 +334,6 @@ pub fn probe() -> Capabilities {
             caps.entries.push(entry);
         }
     }
+    crate::audio::probe::probe_into(&mut caps);
     caps
 }

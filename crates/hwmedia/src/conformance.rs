@@ -9,6 +9,10 @@ use crate::{
 
 type Check = Result<(), String>;
 
+mod audio;
+
+pub use audio::{run_audio, AudioStreams, AudioSubject};
+
 pub struct RealStreams {
     pub chunk: Arc<dyn Fn(i64) -> Chunk + Send + Sync>,
     pub frame: Arc<dyn Fn(i64) -> VideoFrame + Send + Sync>,
