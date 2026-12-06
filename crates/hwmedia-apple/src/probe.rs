@@ -12,9 +12,11 @@ use objc2_core_media::{
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_Quality, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTCompressionPropertyKey_Quality,
+    kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
-    VTIsHardwareDecodeSupported, VTSessionSetProperty,
+    VTIsHardwareDecodeSupported, VTSessionCopyProperty, VTSessionSetProperty,
 };
 
 use crate::cf::{dict, out_ptr};
@@ -131,7 +133,34 @@ pub fn trial_encoder_session(
     crate::cf::check("VTCompressionSessionCreate", status)?;
     let raw = ptr::NonNull::new(raw)
         .ok_or_else(|| hwmedia_core::Error::invalid_state("compression session was null"))?;
-    Ok(unsafe { CFRetained::from_raw(raw) })
+    let session: CFRetained<VTCompressionSession> = unsafe { CFRetained::from_raw(raw) };
+    if !reports_hardware(&session) {
+        return Err(hwmedia_core::Error::no_hardware(
+            "the encoder session does not report hardware acceleration",
+        ));
+    }
+    Ok(session)
+}
+
+fn reports_hardware(session: &VTCompressionSession) -> bool {
+    let target: &CFType = session.as_ref();
+    let mut value: *const CFType = ptr::null();
+    let status = unsafe {
+        VTSessionCopyProperty(
+            target,
+            kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+            None,
+            (&mut value as *mut *const CFType).cast(),
+        )
+    };
+    let Some(raw) = ptr::NonNull::new(value as *mut CFType) else {
+        return false;
+    };
+    let value: CFRetained<CFType> = unsafe { CFRetained::from_raw(raw) };
+    status == 0
+        && value
+            .downcast_ref::<objc2_core_foundation::CFBoolean>()
+            .is_some_and(|b| b.as_bool())
 }
 
 fn property_accepted(session: &VTCompressionSession, key: &CFString, value: &CFType) -> bool {

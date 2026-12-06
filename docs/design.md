@@ -182,6 +182,18 @@ The shared conformance suite runs on this backend through `Subject.real` (`RealS
 
 GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run 1`.
 
+## D15. Apple VideoToolbox backend
+
+Location: `crates/hwmedia-apple/`. Bindings: `objc2-video-toolbox`, `objc2-core-media`, `objc2-core-video`, `objc2-io-surface` (Zlib OR Apache-2.0 OR MIT). `video-toolbox` and `shiguredo_video_toolbox` were not used: the objc2 family is the same one the audio slice will use and exposes the property and callback calls we need.
+
+1. Hardware only: decoder sessions pass the Enable and Require hardware decoder specifications, encoder sessions pass Require, and an encoder session must also report `UsingHardwareAcceleratedVideoEncoder` true or it is dropped. The iOS simulator therefore reports no decode and no encode entries (measured on the iOS 18.1 simulator: `no codec is supported in hardware or otherwise`).
+2. Probe: sizes, profiles and levels come from trial sessions (decode trials use a stream from our own encoder, ProRes uses a bare format description). Rate control modes and temporal layers come from which properties a trial session accepts. `max_instances` is the number of hardware sessions opened before creation fails, capped at 32 (`INSTANCE_PROBE_CAP`); reaching the cap reports 0 (open). On the M1 Pro: encode 31 for H.264 and HEVC, decode reached the cap so it is left open. Opens beyond the limit answer `ResourceLimit` through a process wide slot counter.
+3. Order: VideoToolbox returns frames in decode order even when samples carry decode timestamps. The decoder holds frames in `reorder.rs` and releases the lowest pts once no earlier pts is in flight and the held count exceeds the depth. The depth is the larger of the SPS or HEVC SPS declared reorder depth (`sps.rs`: `max_num_reorder_frames` for HEVC, `max_num_reorder_frames` or the VUI bitstream restriction for H.264) and the depth learned from submitted timestamps (how many submitted frames had a higher pts than the one arriving). No fixed fallback number exists. Flush releases everything.
+4. Frames: native output is a `CVPixelBuffer` with IOSurface backing (`io_surface_handle` returns the surface), CPU output is NV12 or P010 copied on request. A native frame is accepted as encoder input without a copy. ProRes decodes to P010.
+5. Temporal layers: the probe reports 1 on this Mac, so `temporal_layers` of 2 is refused as `Unsupported` for H.264 and HEVC. Layered output was therefore not exercised; the tests accept either a refusal or output that carries temporal ids.
+6. AV1: this chip has no hardware AV1 decoder, so no AV1 entry exists and opens answer `Unsupported`. AV1 decode is unverified on hardware that has it.
+7. ProRes decode: four real frames from `prores_ks` (4:2:2 10 bit, 160x96) decode at the right size and pts, luma within 1 code of ffmpeg's decode (measured worst 1, mean 0.18). No ProRes encode.
+
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.

@@ -335,6 +335,14 @@ fn temporal_ids(codec: &Codec, chunks: &[Chunk]) -> Vec<u8> {
 
 fn layered_encode(codec: Codec, layers: u8) -> Option<Vec<Chunk>> {
     let b = backend();
+    println!(
+        "{codec} max_temporal_layers per probe: {:?}",
+        b.capabilities()
+            .find(Media::Video, Direction::Encode, &codec)
+            .iter()
+            .map(|e| e.max_temporal_layers)
+            .collect::<Vec<_>>()
+    );
     let mut config = encoder_config(codec, 8, Packaging::AnnexB);
     config.temporal_layers = layers;
     let mut enc = match b.open_video_encoder(config) {
@@ -372,6 +380,7 @@ fn hevc_temporal_layers_are_carried_or_refused() {
         return;
     };
     let ids = temporal_ids(&Codec::Hevc, &chunks);
+    println!("hevc temporal ids: {ids:?}");
     assert!(ids.contains(&1), "no frame carries temporal id 1: {ids:?}");
     assert!(ids.contains(&0));
 }
@@ -385,6 +394,7 @@ fn h264_temporal_layers_are_carried_or_refused() {
         return;
     };
     let refs = temporal_ids(&Codec::H264, &chunks);
+    println!("h264 nal_ref_idc: {refs:?}");
     assert!(
         refs.contains(&0),
         "no non reference frame, so no upper layer: {refs:?}"

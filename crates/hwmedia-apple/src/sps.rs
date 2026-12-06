@@ -162,7 +162,6 @@ pub fn h264_reorder_depth(sps: &[u8]) -> Option<u32> {
     }
     if bits.bit()? == 1 {
         bits.skip(65)?;
-        bits.skip(1)?;
     }
     let nal_hrd = bits.bit()? == 1;
     if nal_hrd {
@@ -180,6 +179,7 @@ pub fn h264_reorder_depth(sps: &[u8]) -> Option<u32> {
         return None;
     }
     bits.skip(1)?;
+    bits.ue()?;
     bits.ue()?;
     bits.ue()?;
     bits.ue()?;
@@ -259,6 +259,25 @@ mod tests {
         assert_eq!(bits.ue(), Some(1));
         assert_eq!(bits.ue(), Some(2));
         assert_eq!(bits.ue(), Some(3));
+    }
+
+    #[test]
+    fn real_x264_sps_with_two_b_frames_declares_depth_two() {
+        let sps = [
+            0x67, 0x64, 0x00, 0x0b, 0xac, 0xd9, 0x42, 0x8d, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x14, 0x29, 0x96,
+        ];
+        assert_eq!(h264_reorder_depth(&sps), Some(2));
+    }
+
+    #[test]
+    fn real_x265_sps_with_b_frames_declares_depth_two() {
+        let sps = [
+            0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x03, 0x00, 0x1e, 0xa0, 0x14, 0x20, 0x61, 0x65, 0x95, 0x96, 0x49, 0x32, 0xbc,
+            0x05, 0xa0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0xc1,
+        ];
+        assert_eq!(hevc_reorder_depth(&sps), Some(2));
     }
 
     #[test]
