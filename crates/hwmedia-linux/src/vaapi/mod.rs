@@ -4,6 +4,7 @@ mod decoder;
 mod encoder;
 mod ffi;
 mod h264;
+mod hevc;
 mod probe;
 mod structs;
 mod va;
