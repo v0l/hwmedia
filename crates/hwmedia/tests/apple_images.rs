@@ -90,7 +90,7 @@ fn rgba_image(
     let mut image = hwmedia::conformance::gradient_rgba(width, height);
     image.color.primaries = primaries;
     if let hwmedia::FrameData::Cpu { planes, .. } = &mut image.data {
-        for px in planes[0].data.chunks_exact_mut(4) {
+        for px in planes[0].data.as_chunks_mut::<4>().0 {
             px[3] = alpha;
         }
     }

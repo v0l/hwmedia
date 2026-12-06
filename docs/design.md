@@ -266,8 +266,12 @@ The shared suite gained `run_audio` with `AudioSubject` and `AudioStreams` (gene
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
 
-## D14. Apple images
+## D18. Apple images
 
 `hwmedia-apple` opens image decoders and encoders on ImageIO. At backend creation it reads `CGImageSourceCopyTypeIdentifiers` and `CGImageDestinationCopyTypeIdentifiers` and lists JPEG, PNG, HEIC and AVIF only where the OS names the type, so AVIF appears only on OS versions that have it. ImageIO is a system codec and does not report which block did the work. HEIC is marked `Hardware` only when VideoToolbox reports a hardware HEVC path (`VTIsHardwareDecodeSupported` for decode, the encoder list flag for encode, macOS only). JPEG, PNG and AVIF are always `NotHardware`, so they open only with `allow_not_hardware`. Without it the answer is `NoHardware`.
 
 Decoded images are CPU frames: RGBA8 (straight alpha, full range, sRGB transfer, identity matrix) or NV12 (BT.709 matrix, limited range). Primaries are Display P3 when the source image is tagged that way, else BT.709. The NV12 conversion is done on the CPU after ImageIO decodes, because ImageIO has no YUV output. An encoder takes RGBA8 or NV12 CPU images of the size it was opened for and `quality` 1 to 100 maps to the lossy quality key. Native output is `Unsupported`. Each submitted chunk is one whole image and produces one output, so the instances are a plain queue with no worker thread.
+
+Verified on the M1 Pro, macOS 26 (2026-11): fmt and clippy with warnings denied for the Apple, hwmedia and core crates; `apple_images` 7 of 7 passing in 20 of 20 runs (JPEG, PNG, HEIC, AVIF image conformance cases on the real backend, plus PNG alpha and Display P3 round trips within 2 levels); the fake backend image cases still pass; `hwmedia` builds for `aarch64-apple-ios` and `aarch64-apple-ios-sim` with the conformance feature. The probe on this machine: HEIC decode and encode `Hardware`; JPEG, PNG and AVIF decode and encode `NotHardware`; AVIF encode is present on this OS. Image entries carry no size or rate limits. `AppleBackend` in `backend.rs` serves images by delegating to `ImageBackend` in `imageio.rs`.
+
+Not verified: running on an iOS device or simulator (only the builds were done, no simulator was booted); HEIC and AVIF behaviour on older macOS versions; HEIC round trips with alpha, which the suite does not cover; whether ImageIO really uses the hardware HEVC block, since the OS does not say.
