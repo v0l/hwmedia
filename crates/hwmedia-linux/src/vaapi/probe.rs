@@ -1,7 +1,7 @@
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use super::caps::{codec_of, direction_of, ProbedConfig};
 use super::ffi::{
@@ -19,6 +19,8 @@ pub struct Device {
 
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
+
+static SHARED: Mutex<Vec<(String, Weak<Device>)>> = Mutex::new(Vec::new());
 
 impl Drop for Device {
     fn drop(&mut self) {
@@ -41,6 +43,21 @@ pub fn render_nodes() -> Vec<String> {
 }
 
 impl Device {
+    pub fn shared(va: &Arc<Va>, node: &str) -> Result<Arc<Device>, String> {
+        let mut shared = SHARED.lock().map_err(|e| e.to_string())?;
+        shared.retain(|(_, d)| d.strong_count() > 0);
+        if let Some(device) = shared
+            .iter()
+            .find(|(n, _)| n == node)
+            .and_then(|(_, d)| d.upgrade())
+        {
+            return Ok(device);
+        }
+        let device = Arc::new(Device::open(va, node)?);
+        shared.push((node.to_string(), Arc::downgrade(&device)));
+        Ok(device)
+    }
+
     pub fn open(va: &Arc<Va>, node: &str) -> Result<Device, String> {
         let file = fs::OpenOptions::new()
             .read(true)

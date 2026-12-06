@@ -125,7 +125,7 @@ impl VaapiBackend {
         }
         let mut failures = Vec::new();
         for node in nodes {
-            match probe::Device::open(&va, &node) {
+            match probe::Device::shared(&va, &node) {
                 Ok(device) => {
                     let entries = implemented(build_entries(&device.probe()));
                     if entries.is_empty() {
@@ -138,7 +138,7 @@ impl VaapiBackend {
                             entries,
                         },
                         status: format!("{node}: {}", device.vendor),
-                        device: Some(Arc::new(device)),
+                        device: Some(device),
                         live: Arc::new(AtomicU32::new(0)),
                     };
                 }
@@ -283,6 +283,17 @@ mod tests {
         vc1.va_profile = PROFILE_H264_MAIN;
         vc1.entrypoint = 2;
         assert!(build_entries(&[vc1]).is_empty());
+    }
+
+    #[test]
+    fn probes_in_one_process_share_one_display() {
+        let first = VaapiBackend::probe();
+        let second = VaapiBackend::probe();
+        match (&first.device, &second.device) {
+            (Some(a), Some(b)) => assert!(Arc::ptr_eq(a, b)),
+            (None, None) => {}
+            _ => panic!("two probes disagree about the device"),
+        }
     }
 
     #[test]
