@@ -104,15 +104,15 @@ pub(crate) fn fill_from_cpu(
     planes: &[Plane],
 ) -> Result<()> {
     let target: &CVPixelBuffer = &buffer.0;
-    let count = unsafe { CVPixelBufferGetPlaneCount(target) };
+    let count = CVPixelBufferGetPlaneCount(target);
     let flat = planes.len() == 1 && count == 2;
     let _lock = Locked::new(target, false)?;
-    let height = unsafe { CVPixelBufferGetHeight(target) };
+    let height = CVPixelBufferGetHeight(target);
     let bytes_per_sample = if format == PixelFormat::P010 { 2 } else { 1 };
     for index in 0..count {
-        let rows = unsafe { CVPixelBufferGetHeightOfPlane(target, index) };
-        let dst_stride = unsafe { CVPixelBufferGetBytesPerRowOfPlane(target, index) };
-        let dst = unsafe { CVPixelBufferGetBaseAddressOfPlane(target, index) } as *mut u8;
+        let rows = CVPixelBufferGetHeightOfPlane(target, index);
+        let dst_stride = CVPixelBufferGetBytesPerRowOfPlane(target, index);
+        let dst = CVPixelBufferGetBaseAddressOfPlane(target, index) as *mut u8;
         let (src, src_stride): (&[u8], usize) = if flat {
             let stride = planes[0].stride;
             let offset = if index == 0 { 0 } else { stride * height };
@@ -127,7 +127,7 @@ pub(crate) fn fill_from_cpu(
                 .ok_or_else(|| Error::invalid_config("frame is missing a plane"))?;
             (&plane.data[..], plane.stride)
         };
-        let row_bytes = unsafe { CVPixelBufferGetWidth(target) } * bytes_per_sample;
+        let row_bytes = CVPixelBufferGetWidth(target) * bytes_per_sample;
         let row_bytes = row_bytes.min(dst_stride).min(src_stride);
         for row in 0..rows {
             let from = row * src_stride;
@@ -147,16 +147,16 @@ pub(crate) fn fill_from_cpu(
 }
 
 pub(crate) fn read_to_cpu(buffer: &CVPixelBuffer) -> Result<(PixelFormat, Vec<Plane>)> {
-    let code = unsafe { CVPixelBufferGetPixelFormatType(buffer) };
+    let code = CVPixelBufferGetPixelFormatType(buffer);
     let format = format_of(code)
         .ok_or_else(|| Error::unsupported(hwmedia_core::Layer::Os, "decoder pixel format"))?;
     let _lock = Locked::new(buffer, true)?;
-    let count = unsafe { CVPixelBufferGetPlaneCount(buffer) };
+    let count = CVPixelBufferGetPlaneCount(buffer);
     let mut planes = Vec::new();
     for index in 0..count {
-        let rows = unsafe { CVPixelBufferGetHeightOfPlane(buffer, index) };
-        let stride = unsafe { CVPixelBufferGetBytesPerRowOfPlane(buffer, index) };
-        let src = unsafe { CVPixelBufferGetBaseAddressOfPlane(buffer, index) } as *const u8;
+        let rows = CVPixelBufferGetHeightOfPlane(buffer, index);
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, index);
+        let src = CVPixelBufferGetBaseAddressOfPlane(buffer, index) as *const u8;
         let mut data = vec![0u8; rows * stride];
         unsafe { ptr::copy_nonoverlapping(src, data.as_mut_ptr(), rows * stride) };
         planes.push(Plane { data, stride });
@@ -269,8 +269,8 @@ pub(crate) fn video_frame(
     duration_us: Option<i64>,
     cpu: Option<PixelFormat>,
 ) -> Result<VideoFrame> {
-    let width = unsafe { CVPixelBufferGetWidth(&buffer.0) } as u32;
-    let height = unsafe { CVPixelBufferGetHeight(&buffer.0) } as u32;
+    let width = CVPixelBufferGetWidth(&buffer.0) as u32;
+    let height = CVPixelBufferGetHeight(&buffer.0) as u32;
     let color = color_of(&buffer.0);
     let data = match cpu {
         Some(want) => {

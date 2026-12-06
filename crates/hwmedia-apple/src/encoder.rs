@@ -34,17 +34,9 @@ use crate::worker::Worker;
 
 const QUEUE_DEPTH: usize = 16;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EncoderOptions {
     pub frame_reordering: bool,
-}
-
-impl Default for EncoderOptions {
-    fn default() -> Self {
-        Self {
-            frame_reordering: false,
-        }
-    }
 }
 
 struct Shared {
@@ -507,14 +499,8 @@ impl Drop for VtVideoEncoder {
 }
 
 pub fn open_encoder_with_options(
-    backend: &dyn hwmedia_core::Backend,
     config: VideoEncoderConfig,
     options: EncoderOptions,
 ) -> Result<Box<VideoEncoder>> {
-    backend.capabilities().check(
-        hwmedia_core::Media::Video,
-        hwmedia_core::Direction::Encode,
-        &config,
-    )?;
-    Ok(Box::new(VtVideoEncoder::open(config, options)?))
+    crate::backend::AppleBackend::new().open_encoder(config, options)
 }

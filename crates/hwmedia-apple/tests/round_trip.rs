@@ -29,7 +29,12 @@ fn frame(index: i64, format: PixelFormat) -> VideoFrame {
             }
         }
     }
-    let chroma = vec![if bytes == 2 { 0x80 } else { 128u8 }; stride * H as usize / 2];
+    let chroma = vec![128u8; stride * H as usize / 2];
+    let chroma = if bytes == 2 {
+        chroma.chunks(2).flat_map(|_| [0x00, 0x80]).collect()
+    } else {
+        chroma
+    };
     let mut data = luma;
     data.extend(chroma);
     VideoFrame {
@@ -90,9 +95,7 @@ fn encode(
     } else {
         PixelFormat::Nv12
     };
-    let b = backend();
     let mut enc = open_encoder_with_options(
-        b.as_ref(),
         encoder_config(codec, bit_depth, packaging),
         EncoderOptions {
             frame_reordering: reorder,
@@ -305,6 +308,177 @@ fn hevc_ten_bit_round_trips_as_p010() {
         }
         FrameData::Native(_) => panic!("wanted CPU frame"),
     }
+}
+
+fn temporal_ids(codec: &Codec, chunks: &[Chunk]) -> Vec<u8> {
+    let mut ids = Vec::new();
+    for chunk in chunks {
+        for nal in hwmedia_apple::split_annex_b(&chunk.data) {
+            match codec {
+                Codec::Hevc => {
+                    let kind = (nal[0] >> 1) & 0x3f;
+                    if kind < 32 {
+                        ids.push((nal[1] & 7) - 1);
+                    }
+                }
+                _ => {
+                    let kind = nal[0] & 0x1f;
+                    if kind == 1 || kind == 5 {
+                        ids.push((nal[0] >> 5) & 3);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn layered_encode(codec: Codec, layers: u8) -> Option<Vec<Chunk>> {
+    let b = backend();
+    let mut config = encoder_config(codec, 8, Packaging::AnnexB);
+    config.temporal_layers = layers;
+    let mut enc = match b.open_video_encoder(config) {
+        Ok(e) => e,
+        Err(e) => {
+            assert_eq!(e.kind, hwmedia_core::ErrorKind::Unsupported);
+            return None;
+        }
+    };
+    let mut sink = Vec::new();
+    for i in 0..32 {
+        let mut input = VideoEncoderInput {
+            frame: frame(i, PixelFormat::Nv12),
+            key_frame: i == 0,
+        };
+        while let Err(e) = enc.submit(input) {
+            input = e.into_input();
+            if let Some(Event::Output(c)) = enc.poll() {
+                sink.push(c);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let id = enc.flush().unwrap();
+    sink.extend(drain(enc.as_mut(), id));
+    Some(sink)
+}
+
+#[test]
+fn hevc_temporal_layers_are_carried_or_refused() {
+    if !available(&Codec::Hevc) {
+        return;
+    }
+    let Some(chunks) = layered_encode(Codec::Hevc, 2) else {
+        return;
+    };
+    let ids = temporal_ids(&Codec::Hevc, &chunks);
+    assert!(ids.contains(&1), "no frame carries temporal id 1: {ids:?}");
+    assert!(ids.contains(&0));
+}
+
+#[test]
+fn h264_temporal_layers_are_carried_or_refused() {
+    if !available(&Codec::H264) {
+        return;
+    }
+    let Some(chunks) = layered_encode(Codec::H264, 2) else {
+        return;
+    };
+    let refs = temporal_ids(&Codec::H264, &chunks);
+    assert!(
+        refs.contains(&0),
+        "no non reference frame, so no upper layer: {refs:?}"
+    );
+}
+
+#[test]
+fn single_layer_output_has_one_temporal_id() {
+    if !available(&Codec::Hevc) {
+        return;
+    }
+    let chunks = layered_encode(Codec::Hevc, 1).unwrap();
+    let ids = temporal_ids(&Codec::Hevc, &chunks);
+    assert!(ids.iter().all(|i| *i == 0), "{ids:?}");
+}
+
+#[test]
+fn prores_real_frames_decode_and_match_ffmpeg() {
+    if !available_decode(&Codec::ProRes) {
+        return;
+    }
+    let (w, h) = (160usize, 96usize);
+    let reference = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ref.yuv"
+    ))
+    .unwrap();
+    let per_frame = w * h * 2 * 2;
+    let chunks: Vec<Chunk> = (1..=4)
+        .map(|n| {
+            let data = std::fs::read(format!(
+                "{}/tests/fixtures/f{n}.prores",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            Chunk::new(data, (n - 1) * STEP_US, true)
+        })
+        .collect();
+    let b = backend();
+    let mut dec = b
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::ProRes,
+            width: w as u32,
+            height: h as u32,
+            bit_depth: 10,
+            output: OutputPreference::Cpu(PixelFormat::P010),
+            ..Default::default()
+        })
+        .expect("open prores decoder");
+    for c in chunks {
+        assert!(dec.submit(c).is_ok());
+    }
+    let id = dec.flush().unwrap();
+    let frames = drain(dec.as_mut(), id);
+    assert_eq!(frames.len(), 4);
+    let mut worst = 0u32;
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for (n, f) in frames.iter().enumerate() {
+        assert_eq!((f.width as usize, f.height as usize), (w, h));
+        assert_eq!(f.pts_us, n as i64 * STEP_US);
+        let FrameData::Cpu { format, planes } = &f.data else {
+            panic!("wanted CPU frame");
+        };
+        assert_eq!(*format, PixelFormat::P010);
+        for y in 0..h {
+            for x in 0..w {
+                let got = u16::from_le_bytes([
+                    planes[0].data[y * planes[0].stride + x * 2],
+                    planes[0].data[y * planes[0].stride + x * 2 + 1],
+                ]) >> 6;
+                let at = n * per_frame + (y * w + x) * 2;
+                let want = u16::from_le_bytes([reference[at], reference[at + 1]]);
+                let diff = u32::from(got.abs_diff(want));
+                worst = worst.max(diff);
+                total += u64::from(diff);
+                count += 1;
+            }
+        }
+    }
+    println!(
+        "prores luma vs ffmpeg: worst {worst} mean {:.4}",
+        total as f64 / count as f64
+    );
+    assert!(worst <= PRORES_LUMA_TOLERANCE, "worst luma diff {worst}");
+}
+
+const PRORES_LUMA_TOLERANCE: u32 = 1;
+
+fn available_decode(codec: &Codec) -> bool {
+    !backend()
+        .capabilities()
+        .find(Media::Video, Direction::Decode, codec)
+        .is_empty()
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -34,6 +34,7 @@ use crate::cf::{
 use crate::frames::{self, PixelBuffer};
 use crate::nal::{self, Family};
 use crate::probe::video_codec_type;
+use crate::reorder::Reorder;
 use crate::worker::Worker;
 
 pub(crate) const QUEUE_DEPTH: usize = 16;
@@ -47,34 +48,26 @@ struct Shared {
     closed: AtomicBool,
     cpu: Option<PixelFormat>,
     last_format: Mutex<Option<(u32, u32, ColorSpace)>>,
-    reorder: Mutex<BTreeMap<(i64, u64), VideoFrame>>,
-    depth: AtomicUsize,
-    seq: AtomicU64,
+    reorder: Mutex<Reorder<VideoFrame>>,
 }
-
-const MAX_DPB_FRAMES: usize = 16;
 
 impl Shared {
     fn hold(&self, frame: VideoFrame) {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
-        let depth = self.depth.load(Ordering::SeqCst).min(MAX_DPB_FRAMES);
-        let mut held = self.reorder.lock().unwrap();
-        held.insert((frame.pts_us, seq), frame);
-        while held.len() > depth {
-            let (_, first) = held.pop_first().expect("not empty");
-            self.push(Event::Output(first));
+        let released = self.reorder.lock().unwrap().arrived(frame.pts_us, frame);
+        for frame in released {
+            self.push(Event::Output(frame));
         }
     }
 
     fn release_all(&self) {
-        let mut held = self.reorder.lock().unwrap();
-        while let Some((_, frame)) = held.pop_first() {
+        let released = self.reorder.lock().unwrap().drain();
+        for frame in released {
             self.push(Event::Output(frame));
         }
     }
 
     fn holding(&self) -> bool {
-        !self.reorder.lock().unwrap().is_empty()
+        self.reorder.lock().unwrap().is_holding()
     }
 
     fn push(&self, event: Event<VideoFrame>) {
@@ -107,12 +100,16 @@ impl Shared {
         duration: CMTime,
     ) {
         if frame_generation == self.current() {
+            let pts_us = us_of(pts).unwrap_or(0);
+            let image = NonNull::new(image as *mut CVPixelBuffer);
+            let usable = status == 0 && !flags.contains(VTDecodeInfoFlags::FrameDropped);
             if status != 0 {
                 self.fail(crate::cf::os_error("decode", status));
-            } else if !flags.contains(VTDecodeInfoFlags::FrameDropped) {
-                if let Some(raw) = NonNull::new(image as *mut CVPixelBuffer) {
+            }
+            match image.filter(|_| usable) {
+                None => self.reorder.lock().unwrap().skipped(pts_us),
+                Some(raw) => {
                     let buffer = PixelBuffer(unsafe { CFRetained::retain(raw) });
-                    let pts_us = us_of(pts).unwrap_or(0);
                     match frames::video_frame(buffer, pts_us, us_of(duration), self.cpu) {
                         Ok(frame) => {
                             let shape = (frame.width, frame.height, frame.color);
@@ -128,7 +125,10 @@ impl Shared {
                             drop(last);
                             self.hold(frame);
                         }
-                        Err(e) => self.fail(e),
+                        Err(e) => {
+                            self.reorder.lock().unwrap().skipped(pts_us);
+                            self.fail(e);
+                        }
                     }
                 }
             }
@@ -175,14 +175,14 @@ struct Core {
     extra: Option<Vec<u8>>,
 }
 
-fn reorder_depth(codec: &Codec, sets: &[Vec<u8>]) -> usize {
+fn reorder_depth(codec: &Codec, sets: &[Vec<u8>]) -> Option<usize> {
     let sps = |kind: u8, family: Family| sets.iter().find(|s| family.nal_type(s) == kind);
     let depth = match codec {
         Codec::H264 => sps(7, Family::H264).and_then(|s| crate::sps::h264_reorder_depth(s)),
         Codec::Hevc => sps(33, Family::Hevc).and_then(|s| crate::sps::hevc_reorder_depth(s)),
         _ => Some(0),
     };
-    depth.map_or(MAX_DPB_FRAMES, |d| d as usize)
+    depth.map(|d| d as usize)
 }
 
 fn split_parameter_set(raw: &[u8]) -> Vec<Vec<u8>> {
@@ -351,7 +351,14 @@ unsafe extern "C-unwind" fn ignore(
 ) {
 }
 
-fn trial_stream(codec: &Codec, width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
+fn trial_stream(
+    codec: &Codec,
+    width: u32,
+    height: u32,
+    profile: Option<u32>,
+    level: Option<u32>,
+    bit_depth: u8,
+) -> Option<Vec<Vec<u8>>> {
     let config = hwmedia_core::VideoEncoderConfig {
         codec: codec.clone(),
         width,
@@ -359,11 +366,15 @@ fn trial_stream(codec: &Codec, width: u32, height: u32) -> Option<Vec<Vec<u8>>> 
         frame_rate_num: 30,
         frame_rate_den: 1,
         bitrate_bps: 4_000_000,
+        profile,
+        level,
+        bit_depth,
         ..Default::default()
     };
     let mut encoder = crate::encoder::VtVideoEncoder::open(config, Default::default()).ok()?;
-    let buffer = frames::new_pixel_buffer(width, height, frames::NV12).ok()?;
-    let frame = frames::video_frame(buffer, 0, None, Some(PixelFormat::Nv12)).ok()?;
+    let buffer =
+        frames::new_pixel_buffer(width, height, frames::pixel_format_for_depth(bit_depth)).ok()?;
+    let frame = frames::video_frame(buffer, 0, None, None).ok()?;
     let submitted = encoder
         .submit(hwmedia_core::VideoEncoderInput {
             frame,
@@ -394,21 +405,37 @@ fn trial_stream(codec: &Codec, width: u32, height: u32) -> Option<Vec<Vec<u8>>> 
     sets
 }
 
-pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
+pub(crate) fn trial_description(
+    codec: &Codec,
+    width: u32,
+    height: u32,
+    profile: Option<u32>,
+    level: Option<u32>,
+    bit_depth: u8,
+) -> Option<CFRetained<CMFormatDescription>> {
     match family_of(codec) {
-        None => describe_plain_video(codec, width, height, None)
-            .and_then(|d| create_session(&d, ptr::null_mut(), false, None, false))
-            .is_ok(),
-        Some(family) => trial_stream(codec, width, height)
-            .and_then(|sets| describe_nal_video(family, &sets).ok())
-            .is_some_and(|d| create_session(&d, ptr::null_mut(), false, None, false).is_ok()),
+        None => describe_plain_video(codec, width, height, None).ok(),
+        Some(family) => trial_stream(codec, width, height, profile, level, bit_depth)
+            .and_then(|sets| describe_nal_video(family, &sets).ok()),
     }
+}
+
+pub(crate) fn open_trial_session(
+    description: &CMFormatDescription,
+) -> Option<CFRetained<VTDecompressionSession>> {
+    create_session(description, ptr::null_mut(), false, None, false).ok()
+}
+
+pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
+    trial_description(codec, width, height, None, None, 8)
+        .and_then(|d| open_trial_session(&d))
+        .is_some()
 }
 
 impl Core {
     fn pixel_format(&self) -> Option<u32> {
         match self.codec {
-            Codec::ProRes => None,
+            Codec::ProRes => Some(frames::P010),
             _ => Some(frames::pixel_format_for_depth(self.bit_depth)),
         }
     }
@@ -421,10 +448,11 @@ impl Core {
             }
         };
         let context = Arc::as_ptr(&self.shared) as *mut c_void;
-        self.shared.depth.store(
-            reorder_depth(&self.codec, &parameter_sets),
-            Ordering::SeqCst,
-        );
+        self.shared
+            .reorder
+            .lock()
+            .unwrap()
+            .declare_depth(reorder_depth(&self.codec, &parameter_sets));
         let session = create_session(
             &description,
             context,
@@ -485,6 +513,7 @@ impl Core {
             .and_then(|()| self.submit_sample(&prepared, frame_generation))
         {
             if frame_generation == shared.current() {
+                shared.reorder.lock().unwrap().skipped(prepared.pts_us);
                 shared.fail(e);
             }
             shared.finish_one(frame_generation);
@@ -612,9 +641,7 @@ impl VtVideoDecoder {
             closed: AtomicBool::new(false),
             cpu,
             last_format: Mutex::new(None),
-            reorder: Mutex::new(BTreeMap::new()),
-            depth: AtomicUsize::new(0),
-            seq: AtomicU64::new(0),
+            reorder: Mutex::new(Reorder::new()),
         });
         let mut extra = None;
         let mut parameter_sets = Vec::new();
@@ -661,7 +688,7 @@ impl VtVideoDecoder {
                 sample: chunk.data.clone(),
                 parameter_sets: Vec::new(),
                 pts_us: chunk.pts_us,
-                dts_us: dts_us,
+                dts_us,
                 duration_us: chunk.duration_us,
             });
         };
@@ -733,6 +760,7 @@ impl Instance for VtVideoDecoder {
             return Err(SubmitError::Full(input));
         }
         self.need_key = false;
+        shared.reorder.lock().unwrap().submitted(input.pts_us);
         shared.in_flight.fetch_add(1, Ordering::SeqCst);
         let generation = shared.current();
         let core = self.core.clone();

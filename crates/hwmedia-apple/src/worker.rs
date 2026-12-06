@@ -31,14 +31,6 @@ impl Worker {
         }
     }
 
-    pub(crate) fn sync(&self) {
-        let (done_tx, done_rx) = channel();
-        self.run(move || {
-            let _ = done_tx.send(());
-        });
-        let _ = done_rx.recv();
-    }
-
     pub(crate) fn stop(&mut self) {
         self.tx = None;
         if let Some(handle) = self.handle.take() {

@@ -1,4 +1,3 @@
-use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use hwmedia_core::{Error, ErrorKind, Layer};
@@ -57,10 +56,6 @@ pub(crate) fn out_ptr<T>(slot: &mut *mut T) -> NonNull<*mut T> {
 
 pub(crate) fn out_const_ptr<T>(slot: &mut *const T) -> NonNull<*const T> {
     NonNull::from(slot)
-}
-
-pub(crate) fn void(ptr: *mut c_void) -> *mut c_void {
-    ptr
 }
 
 pub(crate) fn os_error(what: &str, status: Status) -> Error {

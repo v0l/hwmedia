@@ -19,6 +19,10 @@ mod nal;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod probe;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+mod reorder;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod slots;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod sps;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod worker;
@@ -27,6 +31,8 @@ mod worker;
 pub use encoder::{open_encoder_with_options, EncoderOptions};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use frames::io_surface_handle;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use nal::split_annex_b;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn backend() -> Arc<dyn Backend> {

@@ -7,17 +7,17 @@ use hwmedia_core::{
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_core_media::{
     kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_H264,
-    kCMVideoCodecType_HEVC, CMVideoCodecType, CMVideoFormatDescription,
+    kCMVideoCodecType_HEVC, CMVideoCodecType,
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_Quality, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
-    VTDecompressionSession, VTIsHardwareDecodeSupported, VTSessionSetProperty,
+    VTIsHardwareDecodeSupported, VTSessionSetProperty,
 };
 
-use crate::cf::{dict, out_const_ptr, out_ptr};
+use crate::cf::{dict, out_ptr};
 use crate::formats;
 
 pub const SIZE_LADDER: [(u32, u32); 12] = [
@@ -233,33 +233,44 @@ fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
     caps.profiles = encoder_profiles(&codec, codec_type);
     caps.chroma_formats = vec![ChromaFormat::Yuv420];
     caps.bit_depths = formats::encoder_bit_depths(&codec, codec_type);
+    caps.max_instances = instance_limit(encoder_instance_limit(codec_type));
     Some(caps)
 }
 
-pub fn trial_decoder(
-    _codec_type: CMVideoCodecType,
-    description: &CMVideoFormatDescription,
-) -> Option<CFRetained<VTDecompressionSession>> {
-    crate::decoder::create_session(description, ptr::null_mut(), false, None, false).ok()
+pub const INSTANCE_PROBE_CAP: u32 = 32;
+
+fn encoder_instance_limit(codec_type: CMVideoCodecType) -> u32 {
+    let mut held = Vec::new();
+    while (held.len() as u32) < INSTANCE_PROBE_CAP {
+        match trial_encoder(codec_type, 640, 360, false) {
+            Some(session) => held.push(session),
+            None => break,
+        }
+    }
+    held.len() as u32
 }
 
-pub fn trial_decoder_at(codec_type: CMVideoCodecType, width: u32, height: u32) -> bool {
-    let mut raw: *const CMVideoFormatDescription = ptr::null();
-    let status = unsafe {
-        objc2_core_media::CMVideoFormatDescriptionCreate(
-            None,
-            codec_type,
-            width as i32,
-            height as i32,
-            None,
-            out_const_ptr(&mut raw),
-        )
+fn decoder_instance_limit(codec: &Codec) -> u32 {
+    let Some(description) = crate::decoder::trial_description(codec, 640, 360, None, None, 8)
+    else {
+        return 0;
     };
-    let Some(raw) = ptr::NonNull::new(raw as *mut CMVideoFormatDescription) else {
-        return false;
-    };
-    let description = unsafe { CFRetained::from_raw(raw) };
-    status == 0 && trial_decoder(codec_type, &description).is_some()
+    let mut held = Vec::new();
+    while (held.len() as u32) < INSTANCE_PROBE_CAP {
+        match crate::decoder::open_trial_session(&description) {
+            Some(session) => held.push(session),
+            None => break,
+        }
+    }
+    held.len() as u32
+}
+
+fn instance_limit(opened: u32) -> u32 {
+    if opened >= INSTANCE_PROBE_CAP {
+        0
+    } else {
+        opened
+    }
 }
 
 fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
@@ -280,6 +291,7 @@ fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
     caps.profiles = ladder.profiles;
     caps.chroma_formats = ladder.chroma_formats;
     caps.low_latency = true;
+    caps.max_instances = instance_limit(decoder_instance_limit(&codec));
     Some(caps)
 }
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use hwmedia::conformance::{run, RealStreams, Subject};
 use hwmedia::{
-    Backend, Chunk, Codec, Event, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
+    Chunk, Codec, Event, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
     VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
@@ -49,9 +49,8 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
     }
 }
 
-fn key_chunk(backend: &Arc<dyn Backend>, codec: Codec) -> Chunk {
+fn key_chunk(codec: Codec) -> Chunk {
     let mut encoder = hwmedia_apple::open_encoder_with_options(
-        backend.as_ref(),
         encoder_config(codec),
         hwmedia_apple::EncoderOptions {
             frame_reordering: true,
@@ -89,7 +88,7 @@ fn subject(codec: Codec) -> Option<Subject> {
         println!("skipped: no hardware {codec} encoder");
         return None;
     }
-    let key = key_chunk(&probe, codec.clone());
+    let key = key_chunk(codec.clone());
     Some(Subject {
         name: format!("apple {codec}"),
         factory: Box::new(hwmedia_apple::backend),
@@ -113,7 +112,10 @@ fn subject(codec: Codec) -> Option<Subject> {
     })
 }
 
+static HARDWARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn check(codec: Codec) {
+    let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(subject) = subject(codec) else {
         return;
     };

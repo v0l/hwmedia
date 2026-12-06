@@ -96,6 +96,7 @@ pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
         _ => vec![8],
     };
     out.chroma_formats = vec![hwmedia_core::ChromaFormat::Yuv420];
+    out.profiles = decoder_profiles(codec);
     out
 }
 
@@ -132,6 +133,38 @@ pub fn profile_level_name(
             .map(|(_, n)| *n),
         None => ladder.levels.last().map(|(_, n)| *n),
     }
+}
+
+pub fn decoder_profiles(codec: &Codec) -> Vec<hwmedia_core::ProfileCaps> {
+    let mut found = Vec::new();
+    for ladder in profile_ladders(codec) {
+        let depth = if codec == &Codec::Hevc && ladder.profile == 2 {
+            10
+        } else {
+            8
+        };
+        for (level, _) in ladder.levels.iter().rev() {
+            let level_arg = (*level != u32::MAX).then_some(*level);
+            let opened = crate::decoder::trial_description(
+                codec,
+                640,
+                360,
+                Some(ladder.profile),
+                level_arg,
+                depth,
+            )
+            .and_then(|d| crate::decoder::open_trial_session(&d))
+            .is_some();
+            if opened {
+                found.push(hwmedia_core::ProfileCaps {
+                    profile: ladder.profile,
+                    max_level: *level,
+                });
+                break;
+            }
+        }
+    }
+    found
 }
 
 pub fn encoder_bit_depths(codec: &Codec, _codec_type: CMVideoCodecType) -> Vec<u8> {
