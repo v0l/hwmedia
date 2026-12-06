@@ -159,7 +159,28 @@ Location: `crates/hwmedia-linux/src/nvidia/`. `LinuxBackend` holds a list of par
 6. Decoder: parser callbacks feed `cuvidDecodePicture`, frames are copied to CPU NV12 or P010. `flush` sends end of stream to the parser and then `Flushed`.
 7. Not done: CUDA device frames and DMABuf export. `OutputPreference::Native` answers `Unsupported`.
 
-GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run`.
+7. Not done, filed as the follow up #1982: CUDA device frames, DMABuf export and native encoder input. `OutputPreference::Native` answers `Unsupported`, and the encoder refuses native frames.
+8. Library names come from a `Libraries` value (`probe.rs`), so a test can point the probe at a name that does not exist. A missing libcuda gives `NoHardware`. A missing libnvcuvid or libnvidia-encode drops that direction from the caps and its open answers `Unsupported`.
+9. Encode input formats from the driver are checked: NV12 gates 8 bit and P010 gates 10 bit.
+
+Measured on the RTX PRO 6000 Blackwell (driver 595.112.07), from `cargo run -p hwmedia --example caps` on GPU1:
+
+| dir | codec | max size | notes |
+| --- | --- | --- | --- |
+| decode | h264 | 8192x8192 | |
+| decode | hevc | 8192x8192 | |
+| decode | vp8 | 4096x4096 | |
+| decode | vp9 | 8192x8192 | |
+| decode | av1 | 8192x8192 | |
+| encode | h264 | 4096x4096 | |
+| encode | hevc | 8192x8192 | |
+| encode | av1 | 8192x8192 | |
+
+`max_frame_rate` and `max_instances` are 0 for every row: the driver reports neither, and a zero leaves the limit open (D7).
+
+The shared conformance suite runs on this backend through `Subject.real` (`RealStreams`: a valid key chunk and a real frame supplier). The fake keeps its zero byte mode. On GPU1 all 21 cases pass for H.264, HEVC and AV1 (`crates/hwmedia/tests/conformance_nvidia.rs`).
+
+GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run 1`.
 
 ## D13. Not decided here
 

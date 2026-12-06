@@ -9,12 +9,19 @@ use crate::{
 
 type Check = Result<(), String>;
 
+pub struct RealStreams {
+    pub chunk: Arc<dyn Fn(i64) -> Chunk + Send + Sync>,
+    pub frame: Arc<dyn Fn(i64) -> VideoFrame + Send + Sync>,
+    pub decoder_outputs_sorted: bool,
+}
+
 pub struct Subject {
     pub name: String,
     pub factory: Box<dyn Fn() -> Arc<dyn Backend>>,
     pub video_decoder: VideoDecoderConfig,
     pub video_encoder: VideoEncoderConfig,
     pub unsupported_codec: Codec,
+    pub real: Option<RealStreams>,
 }
 
 pub struct Report {
@@ -450,21 +457,47 @@ fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Ch
     );
     let decoder_backend = (subject.factory)();
     let decoder_config = subject.video_decoder.clone();
+    let (decoder_make, decoder_sorted): (Box<dyn Fn(i64, bool) -> Chunk>, bool) =
+        match &subject.real {
+            Some(real) => {
+                let chunk = real.chunk.clone();
+                (
+                    Box::new(move |pts, key| {
+                        let mut c = chunk(pts);
+                        c.pts_us = pts;
+                        c.key = key;
+                        c
+                    }),
+                    real.decoder_outputs_sorted,
+                )
+            }
+            None => (Box::new(|pts, key| Chunk::new(vec![0; 8], pts, key)), true),
+        };
     let decoder = Rig {
         open: Box::new(move || decoder_backend.open_video_decoder(decoder_config.clone())),
-        make: Box::new(|pts, key| Chunk::new(vec![0; 8], pts, key)),
+        make: decoder_make,
         start_key: true,
-        outputs_sorted: true,
+        outputs_sorted: decoder_sorted,
         max_instances: decoder_limit,
     };
     let encoder_backend = (subject.factory)();
     let encoder_config = subject.video_encoder.clone();
-    let encoder = Rig {
-        open: Box::new(move || encoder_backend.open_video_encoder(encoder_config.clone())),
-        make: Box::new(|pts, key| VideoEncoderInput {
+    let encoder_make: Box<dyn Fn(i64, bool) -> VideoEncoderInput> = match &subject.real {
+        Some(real) => {
+            let frame = real.frame.clone();
+            Box::new(move |pts, key| VideoEncoderInput {
+                frame: frame(pts),
+                key_frame: key,
+            })
+        }
+        None => Box::new(|pts, key| VideoEncoderInput {
             frame: cpu_frame(pts),
             key_frame: key,
         }),
+    };
+    let encoder = Rig {
+        open: Box::new(move || encoder_backend.open_video_encoder(encoder_config.clone())),
+        make: encoder_make,
         start_key: false,
         outputs_sorted: false,
         max_instances: encoder_limit,

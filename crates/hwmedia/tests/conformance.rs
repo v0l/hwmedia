@@ -45,6 +45,7 @@ fn subject(script: Script) -> Subject {
             ..Default::default()
         },
         unsupported_codec: Codec::Av1,
+        real: None,
     }
 }
 
