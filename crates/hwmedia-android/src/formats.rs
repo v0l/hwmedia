@@ -137,8 +137,10 @@ pub fn deinterleave<T: Copy>(data: &[T], channels: usize) -> Vec<T> {
 
 pub fn pcm_from_i16(data: &[u8], channels: usize, format: SampleFormat) -> Samples {
     let pcm: Vec<i16> = data
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     match format {
         SampleFormat::I16Interleaved => Samples::I16(pcm),

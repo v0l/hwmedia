@@ -93,7 +93,6 @@ impl Family {
             Family::Hevc => (32..=34).contains(&t),
         }
     }
-
 }
 
 #[cfg(test)]

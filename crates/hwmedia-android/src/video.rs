@@ -99,7 +99,9 @@ impl Adapter for VideoDecoderAdapter {
     ) -> hwmedia_core::Result<Option<VideoFrame>> {
         let (native, planes, width, height) = read_planes(data, format, self.width, self.height)?;
         let (format_out, planes) = match self.output {
-            OutputPreference::Cpu(want) if want != native => (want, convert(native, want, &planes, width, height)?),
+            OutputPreference::Cpu(want) if want != native => {
+                (want, convert(native, want, &planes, width, height)?)
+            }
             _ => (native, planes),
         };
         Ok(Some(VideoFrame {

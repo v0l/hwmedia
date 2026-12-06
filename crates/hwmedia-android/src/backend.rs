@@ -13,7 +13,7 @@ use crate::ffi::{Codec, Format};
 use crate::formats::mime;
 use crate::instance::{always_key, chunk_is_key, open, McInstance};
 use crate::probe::{candidates, probe};
-use crate::slots::{Slotted, Slots};
+use crate::slots::{Slots, Slotted};
 use crate::video::{VideoDecoderAdapter, VideoEncoderAdapter};
 
 static PROBED: OnceLock<Capabilities> = OnceLock::new();
@@ -46,7 +46,6 @@ impl AndroidBackend {
 
     fn start<A: Adapter>(
         &self,
-        media: Media,
         direction: Direction,
         config: &impl ConfigInfo,
         format: &Format,
@@ -55,6 +54,7 @@ impl AndroidBackend {
         is_key: fn(&A::In) -> bool,
     ) -> Result<Slotted<McInstance<A>>> {
         let codec = config.codec();
+        let media = codec.media().unwrap_or(Media::Video);
         let mime = mime(codec).ok_or_else(|| {
             Error::unsupported(Layer::Backend, format!("{codec} has no MediaCodec type"))
         })?;
@@ -109,7 +109,6 @@ impl Backend for AndroidBackend {
         let format = crate::video::decoder_format(&config)?;
         let adapter = VideoDecoderAdapter::new(&config);
         Ok(Box::new(self.start(
-            Media::Video,
             Direction::Decode,
             &config,
             &format,
@@ -124,7 +123,6 @@ impl Backend for AndroidBackend {
         let format = crate::video::encoder_format(&config)?;
         let adapter = VideoEncoderAdapter::new(&config);
         Ok(Box::new(self.start(
-            Media::Video,
             Direction::Encode,
             &config,
             &format,
@@ -139,7 +137,6 @@ impl Backend for AndroidBackend {
         let format = crate::audio::decoder_format(&config)?;
         let adapter = AudioDecoderAdapter::new(&config);
         Ok(Box::new(self.start(
-            Media::Audio,
             Direction::Decode,
             &config,
             &format,
@@ -154,7 +151,6 @@ impl Backend for AndroidBackend {
         let format = crate::audio::encoder_format(&config)?;
         let adapter = AudioEncoderAdapter::new(&config);
         Ok(Box::new(self.start(
-            Media::Audio,
             Direction::Encode,
             &config,
             &format,

@@ -7,8 +7,8 @@ use hwmedia::conformance::{
     run, run_audio, run_images, AudioStreams, AudioSubject, ImageSubject, RealStreams, Subject,
 };
 use hwmedia::{
-    AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, Codec, Direction, Event,
-    FrameData, Implementation, Media, PixelFormat, Plane, RateControl, SampleFormat, Samples,
+    AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, Codec, Direction, Event, FrameData,
+    Implementation, Media, PixelFormat, Plane, RateControl, SampleFormat, Samples,
     VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
@@ -182,7 +182,10 @@ fn android_software_codecs_are_never_reported_as_hardware() {
     }
     let google = caps.entries.iter().filter(|e| e.media == Media::Audio);
     for entry in google {
-        println!("{:?} {} {:?}", entry.direction, entry.codec, entry.implementation);
+        println!(
+            "{:?} {} {:?}",
+            entry.direction, entry.codec, entry.implementation
+        );
     }
 }
 

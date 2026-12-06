@@ -50,7 +50,7 @@ impl<A: Adapter> Instance for McInstance<A> {
 
     fn submit(&mut self, input: A::In) -> std::result::Result<(), SubmitError<A::In>> {
         let is_key = self.is_key;
-        self.worker.submit(input, |i| is_key(i))
+        self.worker.submit(input, is_key)
     }
 
     fn poll(&mut self) -> Option<Event<A::Out>> {

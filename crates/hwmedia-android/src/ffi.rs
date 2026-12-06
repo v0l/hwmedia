@@ -6,12 +6,12 @@ use hwmedia_core::{Error, Result};
 use ndk_sys::{
     AMediaCodec, AMediaCodecBufferInfo, AMediaCodec_configure, AMediaCodec_createCodecByName,
     AMediaCodec_createDecoderByType, AMediaCodec_createEncoderByType, AMediaCodec_delete,
-    AMediaCodec_dequeueInputBuffer, AMediaCodec_dequeueOutputBuffer, AMediaCodec_flush,
-    AMediaCodec_getInputBuffer, AMediaCodec_getInputFormat, AMediaCodec_getOutputBuffer,
-    AMediaCodec_getOutputFormat, AMediaCodec_queueInputBuffer, AMediaCodec_releaseOutputBuffer,
-    AMediaCodec_setParameters, AMediaCodec_start, AMediaCodec_stop, AMediaFormat,
-    AMediaFormat_copy, AMediaFormat_delete, AMediaFormat_getInt32, AMediaFormat_new,
-    AMediaFormat_setBuffer, AMediaFormat_setInt32, AMediaFormat_setString, ANativeWindow,
+    AMediaCodec_dequeueInputBuffer, AMediaCodec_dequeueOutputBuffer, AMediaCodec_getInputBuffer,
+    AMediaCodec_getInputFormat, AMediaCodec_getOutputBuffer, AMediaCodec_getOutputFormat,
+    AMediaCodec_queueInputBuffer, AMediaCodec_releaseOutputBuffer, AMediaCodec_setParameters,
+    AMediaCodec_start, AMediaCodec_stop, AMediaFormat, AMediaFormat_copy, AMediaFormat_delete,
+    AMediaFormat_getInt32, AMediaFormat_new, AMediaFormat_setBuffer, AMediaFormat_setInt32,
+    AMediaFormat_setString, ANativeWindow,
 };
 
 pub const FLAG_KEY: u32 = 1;
@@ -88,7 +88,6 @@ impl Format {
         let found = unsafe { AMediaFormat_getInt32(self.0.as_ptr(), key(name).as_ptr(), &mut out) };
         found.then_some(out)
     }
-
 }
 
 impl Drop for Format {
@@ -155,7 +154,9 @@ impl Codec {
         if code != 0 || raw.is_null() {
             return None;
         }
-        let name = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        let name = unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned();
         if let Some(release) = api().codec_release_name {
             unsafe { release(self.ptr.as_ptr(), raw) };
         }
@@ -189,18 +190,14 @@ impl Codec {
     }
 
     pub fn restart_with(&mut self, format: &Format, encode: bool) -> Result<()> {
-        let name = self.name().ok_or_else(|| Error::platform(0, "codec has no name"))?;
+        let name = self
+            .name()
+            .ok_or_else(|| Error::platform(0, "codec has no name"))?;
         let mut fresh = Self::named(&name)?;
         fresh.configure(format, ptr::null_mut(), encode)?;
         fresh.start()?;
         *self = fresh;
         Ok(())
-    }
-
-    pub fn flush(&mut self) -> Result<()> {
-        status("AMediaCodec_flush", unsafe {
-            AMediaCodec_flush(self.ptr.as_ptr()).0
-        })
     }
 
     pub fn dequeue_input(&mut self, timeout_us: i64) -> Result<Option<usize>> {
@@ -239,7 +236,9 @@ impl Codec {
         match index {
             INFO_TRY_AGAIN | INFO_BUFFERS_CHANGED => Ok(Dequeued::Nothing),
             INFO_FORMAT_CHANGED => Ok(Dequeued::FormatChanged),
-            i if i < 0 => status("AMediaCodec_dequeueOutputBuffer", i as i32).map(|_| Dequeued::Nothing),
+            i if i < 0 => {
+                status("AMediaCodec_dequeueOutputBuffer", i as i32).map(|_| Dequeued::Nothing)
+            }
             i => Ok(Dequeued::Buffer {
                 index: i as usize,
                 info: OutputInfo {

@@ -6,8 +6,8 @@ use hwmedia_core::{
     RateControl,
 };
 
-use crate::formats::{implementation_of, mime, COLOR_SEMI_PLANAR};
 use crate::ffi::{api, Codec, Format};
+use crate::formats::{implementation_of, mime, COLOR_SEMI_PLANAR};
 
 pub const SIZE_LADDER: [(u32, u32); 9] = [
     (7680, 4320),
@@ -60,7 +60,9 @@ fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> 
         if raw.is_null() {
             continue;
         }
-        let name = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        let name = unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned();
         let implementation = match unsafe { type_of(info) } {
             2 => Implementation::Hardware,
             _ => Implementation::NotHardware,
@@ -207,9 +209,12 @@ fn audio_entry(
         let Ok(mut trial) = Codec::named(&candidate.name) else {
             continue;
         };
-        if encode && trial.configure(&f, ptr::null_mut(), true).is_ok() {
-            rates.push(rate);
-        } else if !encode && decoder_trial(&mut trial, codec, rate) {
+        let accepted = if encode {
+            trial.configure(&f, ptr::null_mut(), true).is_ok()
+        } else {
+            decoder_trial(&mut trial, codec, rate)
+        };
+        if accepted {
             rates.push(rate);
         }
     }
