@@ -2,12 +2,11 @@
 
 use hwmedia::conformance::{run_images, ImageSubject};
 use hwmedia::{Codec, Direction, Implementation, Media};
-use hwmedia_apple::AppleBackend;
 
 fn subject(codec: Codec, verify_pixels: bool) -> ImageSubject {
     ImageSubject {
         name: format!("apple {codec}"),
-        factory: Box::new(|| std::sync::Arc::new(AppleBackend::new())),
+        factory: Box::new(|| hwmedia_apple::backend()),
         codec,
         allow_not_hardware: true,
         verify_pixels,
@@ -16,8 +15,8 @@ fn subject(codec: Codec, verify_pixels: bool) -> ImageSubject {
 }
 
 fn run_codec(codec: Codec) {
-    let backend = AppleBackend::new();
-    let caps = hwmedia::Backend::capabilities(&backend);
+    let backend = hwmedia_apple::backend();
+    let caps = backend.capabilities();
     let can_encode = !caps
         .find(Media::Image, Direction::Encode, &codec)
         .is_empty();
@@ -63,8 +62,8 @@ fn apple_avif_conformance() {
 
 #[test]
 fn apple_refuses_non_hardware_without_the_flag() {
-    let backend = AppleBackend::new();
-    let caps = hwmedia::Backend::capabilities(&backend);
+    let backend = hwmedia_apple::backend();
+    let caps = backend.capabilities();
     for entry in &caps.entries {
         if entry.implementation == Implementation::NotHardware {
             let config = hwmedia::ImageDecoderConfig {
@@ -72,7 +71,8 @@ fn apple_refuses_non_hardware_without_the_flag() {
                 ..Default::default()
             };
             if entry.direction == Direction::Decode {
-                let err = hwmedia::Backend::open_image_decoder(&backend, config)
+                let err = backend
+                    .open_image_decoder(config)
                     .err()
                     .expect("must refuse");
                 assert_eq!(err.kind, hwmedia::ErrorKind::NoHardware, "{}", entry.codec);

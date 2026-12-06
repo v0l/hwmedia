@@ -6,5 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "hwmedia backend for Linux"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 hwmedia-core.workspace = true
+kodecs-nvenc = "0.3"
+libloading = "0.9"
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }

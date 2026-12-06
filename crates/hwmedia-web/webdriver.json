@@ -1,0 +1,14 @@
+{
+  "goog:chromeOptions": {
+    "binary": "/usr/bin/google-chrome",
+    "args": [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--user-data-dir=/mnt/data/tmp/hwm/profile",
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--autoplay-policy=no-user-gesture-required"
+    ]
+  }
+}

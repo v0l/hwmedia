@@ -1,7 +1,7 @@
 use crate::caps::CodecCaps;
 use crate::codec::{ChromaFormat, Codec, ColorSpace, Packaging, RateControl, SideData};
 use crate::error::{Error, Result};
-use crate::frame::PixelFormat;
+use crate::frame::{PixelFormat, SampleFormat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum OutputPreference {
@@ -55,6 +55,7 @@ pub struct AudioDecoderConfig {
     pub sample_rate: u32,
     pub channels: u16,
     pub side_data: Vec<SideData>,
+    pub sample_format: Option<SampleFormat>,
     pub allow_not_hardware: bool,
 }
 

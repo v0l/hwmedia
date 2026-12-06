@@ -1,7 +1,6 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use std::ffi::c_void;
-use std::sync::Arc;
 
 use hwmedia_core::{
     Backend, Capabilities, Chunk, Error, FrameData, ImageData, ImageDecoder, ImageDecoderConfig,
@@ -13,8 +12,8 @@ use crate::convert::{
     nv12_color, nv12_to_rgba, premultiply, rgba_color, rgba_to_nv12, unpremultiply,
 };
 use crate::ffi::*;
+use crate::image_probe::{capabilities_from, uti_for, Probe};
 use crate::pipeline::Pipeline;
-use crate::probe::{capabilities_from, uti_for, Probe};
 
 const QUEUE: usize = 4;
 
@@ -65,12 +64,12 @@ fn hevc_hardware_encoder() -> bool {
     false
 }
 
-pub struct AppleBackend {
+pub struct ImageBackend {
     probe: Probe,
     caps: Capabilities,
 }
 
-impl AppleBackend {
+impl ImageBackend {
     pub fn new() -> Self {
         Self::from_probe(run_probe())
     }
@@ -85,13 +84,13 @@ impl AppleBackend {
     }
 }
 
-impl Default for AppleBackend {
+impl Default for ImageBackend {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Backend for AppleBackend {
+impl Backend for ImageBackend {
     fn name(&self) -> &str {
         "apple"
     }
@@ -131,10 +130,6 @@ impl Backend for AppleBackend {
             encode(&image, uti, &config)
         })))
     }
-}
-
-pub fn backend() -> Arc<dyn Backend> {
-    Arc::new(AppleBackend::new())
 }
 
 fn platform(what: &str) -> Error {
