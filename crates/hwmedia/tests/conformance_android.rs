@@ -299,6 +299,11 @@ fn check_audio(codec: Codec) {
 }
 
 #[test]
+fn android_opus_conformance() {
+    check_audio(Codec::Opus);
+}
+
+#[test]
 fn android_aac_conformance() {
     check_audio(Codec::Aac);
 }

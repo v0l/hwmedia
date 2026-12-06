@@ -10,6 +10,8 @@ use crate::formats::{
     OPUS_PREROLL_NS, PCM_16,
 };
 
+const OPUS_FRAME_US: i64 = 20_000;
+
 fn head_of(side_data: &[SideData], codec: &MediaCodec) -> Option<Vec<u8>> {
     side_data.iter().find_map(|s| match (codec, s) {
         (MediaCodec::Aac, SideData::AudioSpecificConfig(b)) => Some(b.clone()),
@@ -126,6 +128,8 @@ pub(crate) struct AudioEncoderAdapter {
     sample_rate: u32,
     channels: u16,
     head: Option<Vec<u8>>,
+    first_pts: Option<i64>,
+    emitted: i64,
 }
 
 impl AudioEncoderAdapter {
@@ -140,6 +144,8 @@ impl AudioEncoderAdapter {
             sample_rate: config.sample_rate,
             channels: config.channels,
             head,
+            first_pts: None,
+            emitted: 0,
         }
     }
 }
@@ -148,11 +154,19 @@ impl Adapter for AudioEncoderAdapter {
     type In = AudioData;
     type Out = Chunk;
 
+    fn started(&mut self, _codec: &mut crate::ffi::Codec) {
+        self.first_pts = None;
+        self.emitted = 0;
+    }
+
     fn pieces(&mut self, input: AudioData) -> hwmedia_core::Result<Vec<Piece>> {
         if input.sample_rate != self.sample_rate || input.channels != self.channels {
             return Err(Error::invalid_config(
                 "audio block differs from the encoder rate or channel count",
             ));
+        }
+        if self.first_pts.is_none() {
+            self.first_pts = Some(input.pts_us);
         }
         let channels = usize::from(self.channels);
         let planar = matches!(
@@ -194,7 +208,13 @@ impl Adapter for AudioEncoderAdapter {
             }
             return Ok(None);
         }
-        let mut chunk = Chunk::new(data.to_vec(), info.pts_us, true);
+        let mut pts = info.pts_us;
+        if self.codec == MediaCodec::Opus {
+            let base = self.first_pts.unwrap_or(pts);
+            pts = base + self.emitted * OPUS_FRAME_US;
+            self.emitted += 1;
+        }
+        let mut chunk = Chunk::new(data.to_vec(), pts, true);
         if let Some(head) = &self.head {
             chunk.side_data.push(match self.codec {
                 MediaCodec::Aac => SideData::AudioSpecificConfig(head.clone()),
