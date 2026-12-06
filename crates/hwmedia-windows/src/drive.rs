@@ -3,9 +3,23 @@ use hwmedia_core::{Error, Event, Layer};
 use crate::queue::{Command, Link, Taken};
 
 pub(crate) trait Step<I, O>: Send {
-    fn process(&mut self, input: I) -> Result<Vec<O>, Error>;
-    fn drain(&mut self) -> Result<Vec<O>, Error>;
-    fn reset(&mut self);
+    fn process(&mut self, input: I, out: &mut Vec<Event<O>>) -> Result<(), Error>;
+    fn drain(&mut self, out: &mut Vec<Event<O>>) -> Result<(), Error>;
+    fn reset(&mut self) -> Result<(), Error>;
+}
+
+fn publish<I: Send + 'static, O: Send + 'static>(
+    link: &Link<I, O>,
+    generation: u64,
+    result: Result<(), Error>,
+    events: Vec<Event<O>>,
+) {
+    for event in events {
+        link.emit(generation, event);
+    }
+    if let Err(e) = result {
+        link.emit(generation, Event::Error(e));
+    }
 }
 
 pub(crate) fn drive<I: Send + 'static, O: Send + 'static>(
@@ -28,32 +42,23 @@ pub(crate) fn drive<I: Send + 'static, O: Send + 'static>(
             }
             continue;
         };
+        let mut events = Vec::new();
         match command {
             Command::Input(input) => {
                 active = true;
-                match step.process(input) {
-                    Ok(outputs) => {
-                        for o in outputs {
-                            link.emit(generation, Event::Output(o));
-                        }
-                    }
-                    Err(e) => link.emit(generation, Event::Error(e)),
-                }
+                let result = step.process(input, &mut events);
+                publish(&link, generation, result, events);
             }
             Command::Flush(id) => {
-                match step.drain() {
-                    Ok(outputs) => {
-                        for o in outputs {
-                            link.emit(generation, Event::Output(o));
-                        }
-                    }
-                    Err(e) => link.emit(generation, Event::Error(e)),
-                }
-                link.emit(generation, Event::Flushed(id));
+                let result = step.drain(&mut events);
+                events.push(Event::Flushed(id));
+                publish(&link, generation, result, events);
             }
             Command::Reset => {
-                step.reset();
                 active = false;
+                if let Err(e) = step.reset() {
+                    link.emit_now(Event::Error(e));
+                }
             }
         }
     }

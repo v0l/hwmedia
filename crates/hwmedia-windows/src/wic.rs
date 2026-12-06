@@ -1,5 +1,5 @@
 use hwmedia_core::{
-    Chunk, Codec, CodecCaps, Direction, Error, FrameData, Implementation, ImageData,
+    Event, Chunk, Codec, CodecCaps, Direction, Error, FrameData, Implementation, ImageData,
     ImageDecoderConfig, ImageEncoderConfig, Media, OutputPreference, PixelFormat, Plane,
 };
 use windows::core::{Interface, GUID, PWSTR};
@@ -139,7 +139,7 @@ impl ImageDecodeStep {
 }
 
 impl Step<Chunk, ImageData> for ImageDecodeStep {
-    fn process(&mut self, input: Chunk) -> Result<Vec<ImageData>, Error> {
+    fn process(&mut self, input: Chunk, out: &mut Vec<Event<ImageData>>) -> Result<(), Error> {
         unsafe {
             let stream = self.factory.CreateStream().map_err(|e| os("CreateStream", e))?;
             stream
@@ -173,7 +173,7 @@ impl Step<Chunk, ImageData> for ImageDecodeStep {
             converter
                 .CopyPixels(std::ptr::null(), stride as u32, &mut data)
                 .map_err(|e| os("CopyPixels", e))?;
-            Ok(vec![ImageData {
+            out.push(Event::Output(ImageData {
                 width: w,
                 height: h,
                 color: Default::default(),
@@ -181,15 +181,18 @@ impl Step<Chunk, ImageData> for ImageDecodeStep {
                     format: PixelFormat::Rgba8,
                     planes: vec![Plane { data, stride }],
                 },
-            }])
+            }));
+            Ok(())
         }
     }
 
-    fn drain(&mut self) -> Result<Vec<ImageData>, Error> {
-        Ok(Vec::new())
+    fn drain(&mut self, _out: &mut Vec<Event<ImageData>>) -> Result<(), Error> {
+        Ok(())
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 pub(crate) struct ImageEncodeStep {
@@ -220,7 +223,7 @@ impl ImageEncodeStep {
 }
 
 impl Step<ImageData, Chunk> for ImageEncodeStep {
-    fn process(&mut self, input: ImageData) -> Result<Vec<Chunk>, Error> {
+    fn process(&mut self, input: ImageData, out: &mut Vec<Event<Chunk>>) -> Result<(), Error> {
         let FrameData::Cpu { format, planes } = &input.data else {
             return Err(unsupported("native image input"));
         };
@@ -317,15 +320,18 @@ impl Step<ImageData, Chunk> for ImageEncodeStep {
                 return Err(os("Read", windows::core::Error::from(STG_E_INVALIDFUNCTION)));
             }
             data.truncate(read as usize);
-            Ok(vec![Chunk::new(data, 0, true)])
+            out.push(Event::Output(Chunk::new(data, 0, true)));
+            Ok(())
         }
     }
 
-    fn drain(&mut self) -> Result<Vec<Chunk>, Error> {
-        Ok(Vec::new())
+    fn drain(&mut self, _out: &mut Vec<Event<Chunk>>) -> Result<(), Error> {
+        Ok(())
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 fn set_quality(bag: &IPropertyBag2, quality: f32) {

@@ -19,11 +19,21 @@ mod mft;
 #[cfg(windows)]
 mod mfprobe;
 #[cfg(windows)]
+mod mftrun;
+#[cfg(any(windows, test))]
+mod nal;
+#[cfg(windows)]
 mod probe;
 #[cfg(windows)]
 mod queue;
 #[cfg(windows)]
+mod samples;
+#[cfg(windows)]
 mod slots;
+#[cfg(windows)]
+mod video_decoder;
+#[cfg(windows)]
+mod video_encoder;
 #[cfg(windows)]
 mod wic;
 

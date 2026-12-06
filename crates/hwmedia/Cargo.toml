@@ -42,3 +42,10 @@ required-features = ["conformance"]
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 hwmedia-linux.workspace = true
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+hwmedia-windows.workspace = true
+
+[[test]]
+name = "conformance_windows"
+required-features = ["conformance"]
