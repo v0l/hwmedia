@@ -1,0 +1,231 @@
+use std::ffi::c_int;
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
+use std::sync::Arc;
+
+use crate::caps::{codec_of, direction_of, ProbedConfig};
+use crate::ffi::{
+    ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
+    ATTRIB_MAX_PICTURE_WIDTH, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, SURFACE_ATTRIB_MAX_HEIGHT,
+    SURFACE_ATTRIB_MAX_WIDTH, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
+};
+
+pub struct Device {
+    pub va: Arc<Va>,
+    pub display: VaDisplay,
+    pub vendor: String,
+    _file: File,
+}
+
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe { (self.va.terminate)(self.display) };
+    }
+}
+
+pub fn render_nodes() -> Vec<String> {
+    let Ok(dir) = fs::read_dir("/dev/dri") else {
+        return Vec::new();
+    };
+    let mut nodes: Vec<String> = dir
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("renderD"))
+        .map(|name| format!("/dev/dri/{name}"))
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+impl Device {
+    pub fn open(va: &Arc<Va>, node: &str) -> Result<Device, String> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .map_err(|e| format!("{node}: {e}"))?;
+        let display = unsafe { (va.get_display_drm)(file.as_raw_fd()) };
+        if display.is_null() {
+            return Err(format!("{node}: vaGetDisplayDRM returned null"));
+        }
+        let (mut major, mut minor) = (0, 0);
+        let status = unsafe { (va.initialize)(display, &mut major, &mut minor) };
+        if status != VA_STATUS_SUCCESS {
+            return Err(format!("{node}: vaInitialize: {}", va.describe(status)));
+        }
+        let vendor = va.vendor(display);
+        Ok(Device {
+            va: va.clone(),
+            display,
+            vendor,
+            _file: file,
+        })
+    }
+
+    pub fn profiles(&self) -> Vec<i32> {
+        let capacity = unsafe { (self.va.max_num_profiles)(self.display) }.max(0) as usize;
+        let mut list = vec![0 as c_int; capacity];
+        let mut count = 0;
+        let status =
+            unsafe { (self.va.query_profiles)(self.display, list.as_mut_ptr(), &mut count) };
+        if status != VA_STATUS_SUCCESS {
+            return Vec::new();
+        }
+        list.truncate(count.max(0) as usize);
+        list
+    }
+
+    pub fn entrypoints(&self, profile: i32) -> Vec<i32> {
+        let capacity = unsafe { (self.va.max_num_entrypoints)(self.display) }.max(0) as usize;
+        let mut list = vec![0 as c_int; capacity];
+        let mut count = 0;
+        let status = unsafe {
+            (self.va.query_entrypoints)(self.display, profile, list.as_mut_ptr(), &mut count)
+        };
+        if status != VA_STATUS_SUCCESS {
+            return Vec::new();
+        }
+        list.truncate(count.max(0) as usize);
+        list
+    }
+
+    fn attributes(&self, profile: i32, entrypoint: i32) -> Option<[ConfigAttrib; 4]> {
+        let mut attribs = [
+            ConfigAttrib {
+                kind: ATTRIB_RT_FORMAT,
+                value: 0,
+            },
+            ConfigAttrib {
+                kind: ATTRIB_RATE_CONTROL,
+                value: 0,
+            },
+            ConfigAttrib {
+                kind: ATTRIB_MAX_PICTURE_WIDTH,
+                value: 0,
+            },
+            ConfigAttrib {
+                kind: ATTRIB_MAX_PICTURE_HEIGHT,
+                value: 0,
+            },
+        ];
+        let status = unsafe {
+            (self.va.get_attribs)(
+                self.display,
+                profile,
+                entrypoint,
+                attribs.as_mut_ptr(),
+                attribs.len() as c_int,
+            )
+        };
+        (status == VA_STATUS_SUCCESS).then_some(attribs)
+    }
+
+    fn surface_limits(
+        &self,
+        profile: i32,
+        entrypoint: i32,
+        rt_format: u32,
+    ) -> Option<(u32, u32)> {
+        let mut attrib = ConfigAttrib {
+            kind: ATTRIB_RT_FORMAT,
+            value: rt_format,
+        };
+        let mut config: VaConfigId = 0;
+        let status = unsafe {
+            (self.va.create_config)(self.display, profile, entrypoint, &mut attrib, 1, &mut config)
+        };
+        if status != VA_STATUS_SUCCESS {
+            return None;
+        }
+        let mut count: u32 = 0;
+        let first = unsafe {
+            (self.va.query_surface_attribs)(
+                self.display,
+                config,
+                std::ptr::null_mut(),
+                &mut count,
+            )
+        };
+        let mut result = None;
+        if first == VA_STATUS_SUCCESS && count > 0 {
+            let blank = SurfaceAttrib {
+                kind: 0,
+                flags: 0,
+                value: crate::ffi::GenericValue { kind: 0, value: 0 },
+            };
+            let mut list = vec![blank; count as usize];
+            let second = unsafe {
+                (self.va.query_surface_attribs)(self.display, config, list.as_mut_ptr(), &mut count)
+            };
+            if second == VA_STATUS_SUCCESS {
+                let (mut width, mut height) = (0u32, 0u32);
+                for item in list.iter().take(count as usize) {
+                    let value = item.value.value as u32;
+                    if item.kind == SURFACE_ATTRIB_MAX_WIDTH {
+                        width = value;
+                    } else if item.kind == SURFACE_ATTRIB_MAX_HEIGHT {
+                        height = value;
+                    }
+                }
+                if width != 0 && height != 0 {
+                    result = Some((width, height));
+                }
+            }
+        }
+        unsafe { (self.va.destroy_config)(self.display, config) };
+        result
+    }
+
+    pub fn probe(&self) -> Vec<ProbedConfig> {
+        let mut out = Vec::new();
+        for profile in self.profiles() {
+            if codec_of(profile).is_none() {
+                continue;
+            }
+            for entrypoint in self.entrypoints(profile) {
+                if direction_of(entrypoint).is_none() {
+                    continue;
+                }
+                let Some(attribs) = self.attributes(profile, entrypoint) else {
+                    continue;
+                };
+                let rt = attribs[0].value;
+                if attribs[0].value == VA_ATTRIB_NOT_SUPPORTED || rt == 0 {
+                    continue;
+                }
+                let rate = if attribs[1].value == VA_ATTRIB_NOT_SUPPORTED {
+                    0
+                } else {
+                    attribs[1].value
+                };
+                let mut width = if attribs[2].value == VA_ATTRIB_NOT_SUPPORTED {
+                    0
+                } else {
+                    attribs[2].value
+                };
+                let mut height = if attribs[3].value == VA_ATTRIB_NOT_SUPPORTED {
+                    0
+                } else {
+                    attribs[3].value
+                };
+                if let Some((w, h)) = self.surface_limits(profile, entrypoint, rt & rt.wrapping_neg())
+                {
+                    width = if width == 0 { w } else { width.min(w) };
+                    height = if height == 0 { h } else { height.min(h) };
+                }
+                out.push(ProbedConfig {
+                    va_profile: profile,
+                    entrypoint,
+                    rt_formats: rt,
+                    rate_control: rate,
+                    max_width: width,
+                    max_height: height,
+                });
+            }
+        }
+        out
+    }
+}

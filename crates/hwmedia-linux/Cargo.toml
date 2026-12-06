@@ -8,3 +8,4 @@ description = "hwmedia backend for Linux"
 
 [dependencies]
 hwmedia-core.workspace = true
+libloading = "0.8"

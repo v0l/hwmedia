@@ -31,3 +31,8 @@ hwmedia-web.workspace = true
 [[test]]
 name = "conformance"
 required-features = ["conformance"]
+
+[[test]]
+name = "linux_conformance"
+required-features = ["conformance"]
+
