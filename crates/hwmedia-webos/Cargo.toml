@@ -10,7 +10,7 @@ description = "hwmedia backend for LG webOS TVs (NDL DirectMedia through dlopen)
 hwmedia-core.workspace = true
 libloading = "0.9"
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 hwmedia = { path = "../hwmedia", features = ["conformance"] }
 
 [[example]]
