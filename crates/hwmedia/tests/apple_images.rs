@@ -80,3 +80,87 @@ fn apple_refuses_non_hardware_without_the_flag() {
         }
     }
 }
+
+fn rgba_image(
+    width: u32,
+    height: u32,
+    primaries: hwmedia::Primaries,
+    alpha: u8,
+) -> hwmedia::ImageData {
+    let mut image = hwmedia::conformance::gradient_rgba(width, height);
+    image.color.primaries = primaries;
+    if let hwmedia::FrameData::Cpu { planes, .. } = &mut image.data {
+        for px in planes[0].data.chunks_exact_mut(4) {
+            px[3] = alpha;
+        }
+    }
+    image
+}
+
+fn pump<I, O>(inst: &mut dyn hwmedia::Instance<Input = I, Output = O>) -> O {
+    for _ in 0..5000 {
+        match inst.poll() {
+            Some(hwmedia::Event::Output(o)) => return o,
+            Some(hwmedia::Event::Error(e)) => panic!("error event: {e}"),
+            _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    panic!("no output");
+}
+
+fn png_round_trip(image: hwmedia::ImageData) -> hwmedia::ImageData {
+    let backend = hwmedia_apple::backend();
+    let mut encoder = backend
+        .open_image_encoder(hwmedia::ImageEncoderConfig {
+            codec: Codec::Png,
+            width: image.width,
+            height: image.height,
+            quality: 0,
+            allow_not_hardware: true,
+        })
+        .unwrap();
+    assert!(encoder.submit(image).is_ok());
+    let chunk = pump(encoder.as_mut());
+    let mut decoder = backend
+        .open_image_decoder(hwmedia::ImageDecoderConfig {
+            codec: Codec::Png,
+            output: hwmedia::OutputPreference::Cpu(hwmedia::PixelFormat::Rgba8),
+            allow_not_hardware: true,
+        })
+        .unwrap();
+    assert!(decoder.submit(chunk).is_ok());
+    pump(decoder.as_mut())
+}
+
+fn pixels(image: &hwmedia::ImageData) -> Vec<u8> {
+    match &image.data {
+        hwmedia::FrameData::Cpu { planes, .. } => planes[0].data.clone(),
+        _ => panic!("native frame"),
+    }
+}
+
+fn worst_difference(a: &[u8], b: &[u8]) -> i32 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn apple_png_keeps_alpha() {
+    let source = rgba_image(32, 32, hwmedia::Primaries::Bt709, 100);
+    let want = pixels(&source);
+    let worst = worst_difference(&want, &pixels(&png_round_trip(source)));
+    assert!(worst <= 2, "alpha png differs by {worst}");
+}
+
+#[test]
+fn apple_png_keeps_display_p3() {
+    let source = rgba_image(32, 32, hwmedia::Primaries::DisplayP3, 255);
+    let want = pixels(&source);
+    let decoded = png_round_trip(source);
+    assert_eq!(decoded.color.primaries, hwmedia::Primaries::DisplayP3);
+    let worst = worst_difference(&want, &pixels(&decoded));
+    assert!(worst <= 2, "p3 png differs by {worst}");
+}
