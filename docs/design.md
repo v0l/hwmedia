@@ -223,6 +223,19 @@ Location: `crates/hwmedia-apple/`. Bindings: `objc2-video-toolbox`, `objc2-core-
 6. AV1: this chip has no hardware AV1 decoder, so no AV1 entry exists and opens answer `Unsupported`. AV1 decode is unverified on hardware that has it.
 7. ProRes decode: four real frames from `prores_ks` (4:2:2 10 bit, 160x96) decode at the right size and pts, luma within 1 code of ffmpeg's decode (measured worst 1, mean 0.18). No ProRes encode.
 
+## D16. Apple AudioToolbox backend
+
+Location: `crates/hwmedia-apple/src/audio/`. Bindings: `objc2-audio-toolbox` and `objc2-core-audio-types` (Zlib OR Apache-2.0 OR MIT), through the `AudioConverter` C API.
+
+1. Capabilities come from the probe only. `kAudioFormatProperty_Decoders` and `Encoders` list the installed codec classes per format. Classes from the hardware manufacturer code are probed as `Hardware`, all others as `NotHardware`. Each class is trial opened per sample rate and channel count, and a codec with no working trial has no entry. On the M1 Pro (macOS 26) AAC, ALAC and Opus decode and AAC and ALAC encode exist, all as `NotHardware`, so opens need `allow_not_hardware` and answer `NoHardware` without it. Opus encode has no system codec and is `Unsupported`.
+2. Output is f32 or i16, interleaved or planar, from `AudioDecoderConfig.sample_format` (default f32 interleaved). Encoder input of any of the four formats is converted: AAC takes f32, ALAC takes 16 bit.
+3. One worker per instance with bounded input and output (16), the generation counter drops work after reset, and flush calls the converter with end of stream so the tail is drained.
+4. Timestamps: the AAC encoder shifts its first chunk back by the converter priming frames, so the first pts is negative, and gives the last chunk the duration of the real remainder. Chunk pts follow the packet frame count. A pts gap larger than two frames starts a new stream. The decoder trims output to the chunk duration when one is set and moves pts forward when the decoder skips leading samples (Opus pre skip: 840 of 960 frames, pts +2.5 ms).
+5. Side data: the encoder puts the AudioSpecificConfig (AAC) or the 24 byte ALAC config (`SideData::Raw`) on every chunk. A decoder takes the same from its config or from the first chunk, and synthesizes an AAC LC or ALAC config from rate and channels when none is given.
+6. Measured on the M1 Pro: 20 of 20 runs of the shared audio suite pass for AAC and ALAC, and the round trip tests (`tests/audio.rs`) check ALAC is lossless to 1 LSB, AAC alignment within a mean error of 0.02 and Opus pitch.
+
+The shared suite gained `run_audio` with `AudioSubject` and `AudioStreams` (generic, the fake backend passes it).
+
 ## D13. Not decided here
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
