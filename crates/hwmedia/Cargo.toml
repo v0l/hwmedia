@@ -44,6 +44,10 @@ required-features = ["conformance"]
 name = "conformance_nvidia"
 required-features = ["conformance"]
 
+[[test]]
+name = "conformance_vaapi"
+required-features = ["conformance"]
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 hwmedia-linux.workspace = true
 

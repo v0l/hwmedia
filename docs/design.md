@@ -266,7 +266,33 @@ The shared suite gained `run_audio` with `AudioSubject` and `AudioStreams` (gene
 
 Demuxing, containers, playback clocks, audio output and rendering are non goals. Hardware limits, level tables and latency numbers are not written in the core: they come from probes in the slices and from measurements there.
 
-## D18. Apple images
+## D18. Linux VA-API backend
+
+`hwmedia-linux` loads libva and libva-drm with dlopen (`libloading`), so a machine without them reports an empty capability set and every open answers `NoHardware`. The code is in `src/vaapi/`. It scans `/dev/dri/renderD*`, opens the first node that initialises, and fills `CodecCaps` from `vaQueryConfigProfiles`, `vaQueryConfigEntrypoints`, `vaGetConfigAttributes` and `vaQuerySurfaceAttributes` only.
+
+What the probe reported on the Intel UHD Graphics 770 (iHD 25.2.3, libva 2.22), before the filter to what the backend implements:
+
+| Codec | Decode | Encode |
+| --- | --- | --- |
+| H.264 | 4096x4096 | 4096x4096 |
+| HEVC | 16384x16384 | 16384x12288 |
+| VP9 | 16384x16384 | 8192x8192 |
+
+This GPU exposes no AV1, so AV1 stays unsupported. The backend lists only what it implements and has verified on this GPU: H.264 decode and encode, HEVC Main decode and encode, and VP9 profile 0 decode. VP9 encode is reported by the driver but has no instance code, so it is left out of `capabilities()` and `open_*` answers `Unsupported`. HEVC Main 10, the HEVC range extension profiles and VP9 profiles 1 to 3 are filtered out of the entries for the same reason.
+
+The shared conformance (`crates/hwmedia/tests/conformance_vaapi.rs`) runs for H.264 and HEVC with `Subject.real` on the UHD 770, 22 of 22 checks each. VP9 has no encoder to feed the shared conformance, so `crates/hwmedia-linux/tests/vaapi_vp9.rs` covers it. `LinuxBackend` holds the NVIDIA and VA-API backends as parts, tries them in that order, and drops duplicate capability entries when merging. Every VA-API hardware test needs `HWMEDIA_VAAPI_TESTS=1` and fails with the missing capability row when that is set and the probe lacks it.
+
+All VA-API backends in a process share one `VADisplay` per render node (`Device::shared`). Two displays initialised on the same node and used from two threads made the iHD driver segfault in about 1 of 16 parallel conformance runs; with one shared display it ran 250 times without a crash.
+
+The H.264 decoder parses SPS, PPS and slice headers itself and keeps the DPB, reference lists, memory management operations and picture order count in the backend. It releases frames in presentation order using the VUI reorder depth, or the level DPB size when the stream gives none. Interlaced and field coded streams, slice groups and bit depths above 8 are refused. Output is a DMABuf `NativeFrame` (DRM fourcc and modifier from `vaExportSurfaceHandle`) or CPU NV12 when the config asks for it. The encoder writes the SPS, PPS and slice headers as packed headers, uses one reference frame, honours key frame requests and takes rate control as the driver reports it (CBR, VBR, CQP). It takes CPU NV12 frames.
+
+The HEVC decoder (`vaapi/hevc.rs` for the syntax, `vaapi/hevc_decoder.rs` for the instance) parses SPS, PPS, slice segment headers, short term reference picture sets including inter RPS prediction, long term entries, prediction weights and scaling lists (sent to the driver in raster order). It derives picture order count, applies the RPS to the DPB, skips RASL pictures after a CRA that starts decoding, and fills the `RefPicList` indices into `ReferenceFrames` itself. Output follows `sps_max_num_reorder_pics` and `sps_max_latency_increase`. `slice_data_byte_offset` is the header length after emulation prevention removal, plus the two byte NAL header, as the iHD driver expects. The check is `tests/fixtures/hevc_b.h265`, an x265 stream with B frames, against `hevc_b.nv12`, its reference decode: all 24 frames are bit exact. Exact comparison is the right test because HEVC decoding is fully specified, so any conforming decoder gives identical output.
+
+The HEVC encoder (`vaapi/hevc_encoder.rs`) writes VPS, SPS, PPS and slice headers as packed headers with a 64x64 CTB, 8x8 minimum CB, one reference picture and P pictures coded as B slices with the same picture in both lists, as low power encoders need. The iHD low power encoder sends CU level QP deltas down to 8x8 under CBR and VBR, so the PPS must set `diff_cu_qp_delta_depth` to 3 (log2 CTB minus log2 minimum CB). With depth 0 the stream still decodes but reads the deltas at the wrong depth, and luma PSNR fell from above 50 dB to about 20 dB while the bitrate setting had no effect. The round trip test encodes 20 frames at 330x250 in CBR, VBR and CQP, decodes them with the VA-API HEVC decoder and requires luma PSNR above 40 dB on every frame.
+
+The VP9 decoder (`vaapi/vp9.rs`, `vaapi/vp9_decoder.rs`) parses the uncompressed header, splits superframes, keeps the eight reference slots, loop filter deltas and segmentation state, and computes per segment quantizer scales and loop filter levels from the libvpx tables. Hidden frames update slots without output, and show existing frame outputs a slot. The check is `tests/fixtures/vp9_alt.ivf`, a two pass libvpx-vp9 stream at 330x250 with alt reference frames in superframes, against `vp9_alt.nv12` from the ffmpeg decoder: all 20 frames are bit exact, which again is the expected result for a fully specified decoder.
+
+## D19. Apple images
 
 `hwmedia-apple` opens image decoders and encoders on ImageIO. At backend creation it reads `CGImageSourceCopyTypeIdentifiers` and `CGImageDestinationCopyTypeIdentifiers` and lists JPEG, PNG, HEIC and AVIF only where the OS names the type, so AVIF appears only on OS versions that have it. ImageIO is a system codec and does not report which block did the work. HEIC is marked `Hardware` only when VideoToolbox reports a hardware HEVC path (`VTIsHardwareDecodeSupported` for decode, the encoder list flag for encode, macOS only). JPEG, PNG and AVIF are always `NotHardware`, so they open only with `allow_not_hardware`. Without it the answer is `NoHardware`.
 

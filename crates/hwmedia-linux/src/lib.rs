@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 
 mod nvidia;
+mod vaapi;
 
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use hwmedia_core::{
 };
 
 pub use nvidia::NvidiaBackend;
+pub use vaapi::{build_entries, ProbedConfig, VaapiBackend};
 
 pub struct LinuxBackend {
     parts: Vec<Arc<dyn Backend>>,
@@ -23,6 +25,12 @@ impl LinuxBackend {
         match NvidiaBackend::probe() {
             Ok(backend) => parts.push(Arc::new(backend)),
             Err(e) => absent.push(e),
+        }
+        let vaapi = VaapiBackend::probe();
+        if vaapi.capabilities().entries.is_empty() {
+            absent.push(Error::no_hardware(vaapi.status().to_string()));
+        } else {
+            parts.push(Arc::new(vaapi));
         }
         Self { parts, absent }
     }
@@ -55,7 +63,17 @@ impl Backend for LinuxBackend {
     fn capabilities(&self) -> Capabilities {
         let mut caps = Capabilities::empty("linux");
         for part in &self.parts {
-            caps.entries.extend(part.capabilities().entries);
+            for entry in part.capabilities().entries {
+                let duplicate = caps.entries.iter().any(|e| {
+                    e.media == entry.media
+                        && e.direction == entry.direction
+                        && e.codec == entry.codec
+                        && e.implementation == entry.implementation
+                });
+                if !duplicate {
+                    caps.entries.push(entry);
+                }
+            }
         }
         caps
     }
