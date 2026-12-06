@@ -17,9 +17,9 @@ mod drive;
 #[cfg(windows)]
 mod handle;
 #[cfg(windows)]
-mod mft;
-#[cfg(windows)]
 mod mfprobe;
+#[cfg(windows)]
+mod mft;
 #[cfg(windows)]
 mod mftrun;
 #[cfg(any(windows, test))]

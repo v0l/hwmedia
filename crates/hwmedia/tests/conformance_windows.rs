@@ -110,6 +110,70 @@ fn subject(codec: Codec) -> Option<Subject> {
     })
 }
 
+fn decode_one(codec: Codec, output: hwmedia::OutputPreference) -> VideoFrame {
+    let key = key_chunk(codec.clone());
+    let mut dec = hwmedia_windows::backend()
+        .open_video_decoder(VideoDecoderConfig {
+            codec,
+            width: W,
+            height: H,
+            output,
+            ..Default::default()
+        })
+        .expect("open decoder");
+    assert!(dec.submit(key).is_ok());
+    let id = dec.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut frame = None;
+    while Instant::now() < deadline {
+        match dec.poll() {
+            Some(Event::Output(f)) => frame = Some(f),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    dec.close();
+    frame.expect("a frame")
+}
+
+#[test]
+fn windows_decoder_cpu_output_matches_the_gradient() {
+    let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = decode_one(
+        Codec::H264,
+        hwmedia::OutputPreference::Cpu(PixelFormat::Nv12),
+    );
+    assert_eq!((frame.width, frame.height), (W, H));
+    let FrameData::Cpu { format, planes } = &frame.data else {
+        panic!("cpu expected")
+    };
+    assert_eq!(*format, PixelFormat::Nv12);
+    let luma = &planes[0].data;
+    let at = |x: u32, y: u32| i32::from(luma[(y * W + x) as usize]);
+    let expect = |x: u32, y: u32| (20 + x * 120 / W + y * 60 / H) as i32;
+    for (x, y) in [(10, 10), (320, 180), (600, 340)] {
+        assert!(
+            (at(x, y) - expect(x, y)).abs() < 12,
+            "{x},{y}: {} vs {}",
+            at(x, y),
+            expect(x, y)
+        );
+    }
+}
+
+#[test]
+fn windows_decoder_native_output_is_a_shared_d3d11_handle() {
+    let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = decode_one(Codec::H264, hwmedia::OutputPreference::Native);
+    let FrameData::Native(native) = &frame.data else {
+        panic!("native expected")
+    };
+    assert_eq!(native.kind, hwmedia::NativeKind::D3d11SharedHandle);
+    assert_ne!(native.handle, 0);
+    assert!(native.owner.is_some());
+}
+
 static HARDWARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn check(codec: Codec) {

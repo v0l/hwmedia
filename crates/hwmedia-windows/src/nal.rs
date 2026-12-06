@@ -78,14 +78,18 @@ mod tests {
 
     #[test]
     fn h264_parameter_sets_are_found() {
-        let stream = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9, 9];
+        let stream = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9, 9,
+        ];
         let sets = parameter_sets(Family::H264, &stream);
         assert_eq!(sets, vec![vec![0x67, 1, 2], vec![0x68, 3]]);
     }
 
     #[test]
     fn hevc_parameter_sets_are_found() {
-        let stream = [0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1, 0, 0, 1, 0x26, 1];
+        let stream = [
+            0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1, 0, 0, 1, 0x26, 1,
+        ];
         assert_eq!(parameter_sets(Family::Hevc, &stream).len(), 3);
     }
 

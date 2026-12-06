@@ -22,24 +22,12 @@ pub(crate) fn init() -> Result<(), Error> {
         .clone()
 }
 
-pub(crate) fn trace(message: &str) {
-    if std::env::var_os("HWMEDIA_MFT_TRACE").is_some() {
-        eprintln!("[mft] {message}");
-    }
-}
-
 pub(crate) fn os(context: &str, e: windows::core::Error) -> Error {
     Error::platform(i64::from(e.code().0), format!("{context}: {e}"))
 }
 
 pub(crate) fn variant_u32(value: u32) -> VARIANT {
     variant(windows::Win32::System::Variant::VT_UI4, |v| v.ulVal = value)
-}
-
-pub(crate) fn variant_bool(value: bool) -> VARIANT {
-    variant(windows::Win32::System::Variant::VT_BOOL, |v| {
-        v.boolVal = windows::Win32::Foundation::VARIANT_BOOL(if value { -1 } else { 0 })
-    })
 }
 
 pub(crate) fn variant_f32(value: f32) -> VARIANT {

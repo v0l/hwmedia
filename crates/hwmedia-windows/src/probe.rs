@@ -4,20 +4,19 @@ use hwmedia_core::{
 use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVLowLatencyMode, ICodecAPI,
-    MFAudioFormat_AAC, MFAudioFormat_Float, MFMediaType_Audio, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MFT_CATEGORY_AUDIO_DECODER,
-    MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVLowLatencyMode, ICodecAPI, MFAudioFormat_AAC,
+    MFAudioFormat_Float, MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
 };
 
 use crate::codec_api::rate_control_value;
 use crate::d3d::{adapters, open_gpu};
-use crate::mft::{activate, audio_type, enumerate, friendly_name};
 use crate::mfprobe::{
-    decode_profiles, dxva_formats, dxva_largest, encoder_largest, find_decoder,
-    hardware_encoders, software_decoder_exists, video_subtype,
+    decode_profiles, dxva_formats, dxva_largest, encoder_largest, find_decoder, hardware_encoders,
+    software_decoder_exists, video_subtype,
 };
+use crate::mft::{activate, audio_type, enumerate, friendly_name};
 use crate::wic;
 
 const VIDEO_CODECS: [Codec; 4] = [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9];
@@ -79,7 +78,11 @@ fn decode_entry(
         let Some((nv12, p010)) = dxva_formats(&gpu.device, &profile) else {
             continue;
         };
-        let format = if depth == 8 { DXGI_FORMAT_NV12 } else { DXGI_FORMAT_P010 };
+        let format = if depth == 8 {
+            DXGI_FORMAT_NV12
+        } else {
+            DXGI_FORMAT_P010
+        };
         if !(if depth == 8 { nv12 } else { p010 }) {
             continue;
         }
@@ -89,7 +92,10 @@ fn decode_entry(
         }
     }
     if depths.is_empty() {
-        notes.push(format!("{codec} decode: the {} has no DXVA profile", gpu.name));
+        notes.push(format!(
+            "{codec} decode: the {} has no DXVA profile",
+            gpu.name
+        ));
         return;
     }
     match find_decoder(codec, gpu) {
@@ -125,19 +131,29 @@ fn encode_entry(codec: &Codec, entries: &mut Vec<CodecCaps>, notes: &mut Vec<Str
         let transform = match activate(&candidate.activate) {
             Ok(t) => t,
             Err(e) => {
-                notes.push(format!("{codec} encode: {} did not activate: {e}", candidate.name));
+                notes.push(format!(
+                    "{codec} encode: {} did not activate: {e}",
+                    candidate.name
+                ));
                 continue;
             }
         };
         let Some(size) = encoder_largest(codec, &transform) else {
-            notes.push(format!("{codec} encode: {} accepts no size", candidate.name));
+            notes.push(format!(
+                "{codec} encode: {} accepts no size",
+                candidate.name
+            ));
             continue;
         };
         let api: Option<ICodecAPI> = transform.cast().ok();
         let mut rate_control = Vec::new();
         let mut low_latency = false;
         if let Some(api) = &api {
-            for mode in [RateControl::Cbr, RateControl::Vbr, RateControl::ConstantQuality] {
+            for mode in [
+                RateControl::Cbr,
+                RateControl::Vbr,
+                RateControl::ConstantQuality,
+            ] {
                 let value = crate::com::variant_u32(rate_control_value(mode));
                 if unsafe { api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &value) }.is_ok() {
                     rate_control.push(mode);

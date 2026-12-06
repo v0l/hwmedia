@@ -1,15 +1,14 @@
 use hwmedia_core::{
-    Event, Chunk, Codec, CodecCaps, Direction, Error, FrameData, Implementation, ImageData,
-    ImageDecoderConfig, ImageEncoderConfig, Media, OutputPreference, PixelFormat, Plane,
+    Chunk, Codec, CodecCaps, Direction, Error, Event, FrameData, ImageData, ImageDecoderConfig,
+    ImageEncoderConfig, Implementation, Media, OutputPreference, PixelFormat, Plane,
 };
 use windows::core::{Interface, GUID, PWSTR};
 use windows::Win32::Foundation::STG_E_INVALIDFUNCTION;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
-    GUID_WICPixelFormat32bppRGBA, IWICBitmapDecoderInfo, IWICBitmapEncoderInfo,
-    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
-    WICBitmapPaletteTypeCustom, WICComponentEnumerateDefault, WICDecodeMetadataCacheOnDemand,
-    WICDecoder, WICEncoder,
+    GUID_WICPixelFormat32bppRGBA, IWICBitmapDecoderInfo, IWICBitmapEncoderInfo, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom,
+    WICComponentEnumerateDefault, WICDecodeMetadataCacheOnDemand, WICDecoder, WICEncoder,
 };
 use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2};
 use windows::Win32::System::Com::{
@@ -41,7 +40,13 @@ fn mime_of_codec(codec: &Codec) -> Option<&'static str> {
     }
 }
 
-const IMAGE_CODECS: [Codec; 5] = [Codec::Jpeg, Codec::Png, Codec::Heic, Codec::Avif, Codec::Webp];
+const IMAGE_CODECS: [Codec; 5] = [
+    Codec::Jpeg,
+    Codec::Png,
+    Codec::Heic,
+    Codec::Avif,
+    Codec::Webp,
+];
 
 fn mime_types(read: impl Fn(&mut [u16], &mut u32) -> windows::core::Result<()>) -> String {
     let mut buffer = [0u16; 512];
@@ -78,13 +83,15 @@ fn collect(list: &IEnumUnknown, decoders: bool) -> Vec<String> {
             break;
         };
         let mimes = if decoders {
-            unknown.cast::<IWICBitmapDecoderInfo>().ok().map(|i| {
-                mime_types(|b, n| unsafe { i.GetMimeTypes(b, n) })
-            })
+            unknown
+                .cast::<IWICBitmapDecoderInfo>()
+                .ok()
+                .map(|i| mime_types(|b, n| unsafe { i.GetMimeTypes(b, n) }))
         } else {
-            unknown.cast::<IWICBitmapEncoderInfo>().ok().map(|i| {
-                mime_types(|b, n| unsafe { i.GetMimeTypes(b, n) })
-            })
+            unknown
+                .cast::<IWICBitmapEncoderInfo>()
+                .ok()
+                .map(|i| mime_types(|b, n| unsafe { i.GetMimeTypes(b, n) }))
         };
         if let Some(m) = mimes {
             out.push(m);
@@ -101,7 +108,10 @@ pub(crate) fn entries() -> Vec<CodecCaps> {
         let Some(mime) = mime_of_codec(&codec) else {
             continue;
         };
-        for (direction, list) in [(Direction::Decode, &decoders), (Direction::Encode, &encoders)] {
+        for (direction, list) in [
+            (Direction::Decode, &decoders),
+            (Direction::Encode, &encoders),
+        ] {
             if list.iter().any(|m| m.contains(mime)) {
                 let mut caps = CodecCaps::new(
                     Media::Image,
@@ -131,17 +141,24 @@ impl ImageDecodeStep {
             }
             OutputPreference::Cpu(PixelFormat::Rgba8) | OutputPreference::Any => {}
             OutputPreference::Cpu(other) => {
-                return Err(unsupported(format!("WIC images decode to Rgba8, not {other:?}")))
+                return Err(unsupported(format!(
+                    "WIC images decode to Rgba8, not {other:?}"
+                )))
             }
         }
-        Ok(Self { factory: factory()? })
+        Ok(Self {
+            factory: factory()?,
+        })
     }
 }
 
 impl Step<Chunk, ImageData> for ImageDecodeStep {
     fn process(&mut self, input: Chunk, out: &mut Vec<Event<ImageData>>) -> Result<(), Error> {
         unsafe {
-            let stream = self.factory.CreateStream().map_err(|e| os("CreateStream", e))?;
+            let stream = self
+                .factory
+                .CreateStream()
+                .map_err(|e| os("CreateStream", e))?;
             stream
                 .InitializeFromMemory(&input.data)
                 .map_err(|e| os("InitializeFromMemory", e))?;
@@ -231,7 +248,9 @@ impl Step<ImageData, Chunk> for ImageEncodeStep {
             return Err(unsupported("WIC encode takes one plane of Rgba8"));
         }
         if input.width != self.width || input.height != self.height {
-            return Err(Error::invalid_config("image size differs from the encoder size"));
+            return Err(Error::invalid_config(
+                "image size differs from the encoder size",
+            ));
         }
         let plane = &planes[0];
         if plane.stride < self.width as usize * 4
@@ -317,7 +336,10 @@ impl Step<ImageData, Chunk> for ImageEncodeStep {
             let mut read = 0u32;
             let hr = stream.Read(data.as_mut_ptr().cast(), data.len() as u32, Some(&mut read));
             if hr.is_err() {
-                return Err(os("Read", windows::core::Error::from(STG_E_INVALIDFUNCTION)));
+                return Err(os(
+                    "Read",
+                    windows::core::Error::from(STG_E_INVALIDFUNCTION),
+                ));
             }
             data.truncate(read as usize);
             out.push(Event::Output(Chunk::new(data, 0, true)));

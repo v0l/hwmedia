@@ -4,10 +4,10 @@ use hwmedia_core::{
 };
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSample, IMFTransform, MFAudioFormat_AAC, MFAudioFormat_PCM,
-    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_SUBTYPE, MF_MT_USER_DATA, MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER,
-    MFT_ENUM_FLAG, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFMediaType_Audio,
+    IMFMediaType, IMFSample, IMFTransform, MFAudioFormat_AAC, MFAudioFormat_PCM, MFMediaType_Audio,
+    MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MF_MT_USER_DATA,
 };
 
 use crate::com::os;
@@ -34,7 +34,11 @@ fn default_asc(rate: u32, channels: u16) -> Option<Vec<u8>> {
     Some(value.to_be_bytes().to_vec())
 }
 
-fn first_transform(category: GUID, input: Option<GUID>, output: Option<GUID>) -> Result<IMFTransform, Error> {
+fn first_transform(
+    category: GUID,
+    input: Option<GUID>,
+    output: Option<GUID>,
+) -> Result<IMFTransform, Error> {
     let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
     let list = enumerate(
         category,
@@ -60,7 +64,10 @@ fn to_i16(data: &AudioData) -> Vec<i16> {
             .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
             .collect(),
     };
-    let planar = matches!(data.format, SampleFormat::F32Planar | SampleFormat::I16Planar);
+    let planar = matches!(
+        data.format,
+        SampleFormat::F32Planar | SampleFormat::I16Planar
+    );
     if !planar {
         return interleaved;
     }
@@ -115,7 +122,8 @@ impl AacEncodeStep {
         unsafe { t.SetOutputType(0, &output, 0) }.map_err(|e| os("SetOutputType", e))?;
         let input = audio_type(&MFAudioFormat_PCM, config.sample_rate, config.channels, 0)?;
         unsafe { t.SetInputType(0, &input, 0) }.map_err(|e| os("SetInputType", e))?;
-        let current = unsafe { t.GetOutputCurrentType(0) }.map_err(|e| os("GetOutputCurrentType", e))?;
+        let current =
+            unsafe { t.GetOutputCurrentType(0) }.map_err(|e| os("GetOutputCurrentType", e))?;
         let asc = user_data_asc(&current)
             .or_else(|| default_asc(config.sample_rate, config.channels))
             .unwrap_or_default();
@@ -162,7 +170,9 @@ fn user_data_asc(ty: &IMFMediaType) -> Option<Vec<u8>> {
 impl Step<AudioData, Chunk> for AacEncodeStep {
     fn process(&mut self, input: AudioData, out: &mut Vec<Event<Chunk>>) -> Result<(), Error> {
         if input.sample_rate != self.sample_rate || input.channels != self.channels {
-            return Err(Error::invalid_config("audio format differs from the encoder"));
+            return Err(Error::invalid_config(
+                "audio format differs from the encoder",
+            ));
         }
         if self.base_pts.is_none() {
             self.base_pts = Some(input.pts_us);
@@ -218,7 +228,9 @@ impl AacDecodeStep {
                 _ => None,
             })
             .or_else(|| default_asc(config.sample_rate, config.channels))
-            .ok_or_else(|| Error::invalid_config("no AudioSpecificConfig and no known sample rate"))?;
+            .ok_or_else(|| {
+                Error::invalid_config("no AudioSpecificConfig and no known sample rate")
+            })?;
         let input = audio_type(&MFAudioFormat_AAC, config.sample_rate, config.channels, 0)?;
         let mut user = vec![0u8; HEAAC_INFO_LEN];
         user.extend_from_slice(&asc);
@@ -245,12 +257,18 @@ impl AacDecodeStep {
         })
     }
 
-    fn emit(&mut self, samples: Vec<IMFSample>, out: &mut Vec<Event<AudioData>>) -> Result<(), Error> {
+    fn emit(
+        &mut self,
+        samples: Vec<IMFSample>,
+        out: &mut Vec<Event<AudioData>>,
+    ) -> Result<(), Error> {
         for sample in samples {
             let bytes = sample_bytes(&sample)?;
             let pcm: Vec<i16> = bytes
-                .chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b))
                 .collect();
             let frames = (pcm.len() / usize::from(self.channels.max(1))) as i64;
             let pts = self.base_pts.unwrap_or(0)

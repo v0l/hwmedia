@@ -18,8 +18,8 @@ use windows::Win32::Media::MediaFoundation::{
 use crate::com::{get_size, os};
 use crate::d3d::{open_gpu, Gpu};
 use crate::drive::{unsupported, Step};
-use crate::mft::video_type;
 use crate::mfprobe::{accepts_d3d_manager, find_decoder, video_subtype};
+use crate::mft::video_type;
 use crate::mftrun::Transform;
 use crate::samples::{is_clean_point, make_sample, sample_duration_us, sample_time_us};
 
@@ -59,7 +59,9 @@ impl VideoDecodeStep {
         let transform = found.transform;
         crate::mfprobe::unlock_async(&transform);
         let asynchronous = unsafe { transform.GetAttributes() }
-            .and_then(|a| unsafe { a.GetUINT32(&windows::Win32::Media::MediaFoundation::MF_TRANSFORM_ASYNC) })
+            .and_then(|a| unsafe {
+                a.GetUINT32(&windows::Win32::Media::MediaFoundation::MF_TRANSFORM_ASYNC)
+            })
             .unwrap_or(0)
             != 0;
         if !accepts_d3d_manager(&transform, &gpu) {
@@ -75,7 +77,9 @@ impl VideoDecodeStep {
             );
         }
         if let Ok(attrs) = unsafe { transform.GetAttributes() } {
-            let _ = unsafe { attrs.SetUINT32(&windows::Win32::Media::MediaFoundation::MF_LOW_LATENCY, 1) };
+            let _ = unsafe {
+                attrs.SetUINT32(&windows::Win32::Media::MediaFoundation::MF_LOW_LATENCY, 1)
+            };
         }
         let mut me = Self {
             transform: Transform::new(transform, asynchronous)?,
@@ -113,7 +117,9 @@ impl VideoDecodeStep {
             index += 1;
             if unsafe { ty.GetGUID(&MF_MT_SUBTYPE) }.ok() == Some(wanted) {
                 unsafe { t.SetOutputType(0, &ty, 0) }.map_err(|e| os("SetOutputType", e))?;
-                if let Some(attrs) = ty.cast::<windows::Win32::Media::MediaFoundation::IMFAttributes>().ok() {
+                if let Ok(attrs) =
+                    ty.cast::<windows::Win32::Media::MediaFoundation::IMFAttributes>()
+                {
                     if let Some(size) = crate::com::display_size(&attrs)
                         .or_else(|| get_size(&attrs, &MF_MT_FRAME_SIZE))
                     {
@@ -132,10 +138,15 @@ impl VideoDecodeStep {
         }
     }
 
-    fn convert(&mut self, sample: &IMFSample, out: &mut Vec<Event<VideoFrame>>) -> Result<(), Error> {
+    fn convert(
+        &mut self,
+        sample: &IMFSample,
+        out: &mut Vec<Event<VideoFrame>>,
+    ) -> Result<(), Error> {
         let pts_us = sample_time_us(sample);
         let duration_us = sample_duration_us(sample);
-        let buffer = unsafe { sample.GetBufferByIndex(0) }.map_err(|e| os("GetBufferByIndex", e))?;
+        let buffer =
+            unsafe { sample.GetBufferByIndex(0) }.map_err(|e| os("GetBufferByIndex", e))?;
         let dxgi: IMFDXGIBuffer = buffer.cast().map_err(|_| {
             Error::no_hardware("the decoder returned a system memory frame, not a D3D11 surface")
         })?;
@@ -144,7 +155,8 @@ impl VideoDecodeStep {
         unsafe { dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw) }
             .map_err(|e| os("GetResource", e))?;
         let texture: ID3D11Texture2D = unsafe { Interface::from_raw(raw) };
-        let slice = unsafe { dxgi.GetSubresourceIndex() }.map_err(|e| os("GetSubresourceIndex", e))?;
+        let slice =
+            unsafe { dxgi.GetSubresourceIndex() }.map_err(|e| os("GetSubresourceIndex", e))?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
         let (width, height) = self.size;
@@ -249,7 +261,11 @@ impl VideoDecodeStep {
             let base = mapped.pData.cast::<u8>();
             let pitch = mapped.RowPitch as usize;
             for y in 0..h {
-                std::ptr::copy_nonoverlapping(base.add(y * pitch), data.as_mut_ptr().add(y * row), row);
+                std::ptr::copy_nonoverlapping(
+                    base.add(y * pitch),
+                    data.as_mut_ptr().add(y * row),
+                    row,
+                );
             }
             let chroma_base = base.add(pitch * desc.Height as usize);
             for y in 0..chroma_rows {
@@ -262,7 +278,11 @@ impl VideoDecodeStep {
             self.gpu.context.Unmap(staging, 0);
         }
         Ok(FrameData::Cpu {
-            format: if self.ten_bit { PixelFormat::P010 } else { PixelFormat::Nv12 },
+            format: if self.ten_bit {
+                PixelFormat::P010
+            } else {
+                PixelFormat::Nv12
+            },
             planes: vec![Plane { data, stride: row }],
         })
     }
@@ -336,21 +356,20 @@ impl Step<Chunk, VideoFrame> for VideoDecodeStep {
         )?;
         if input.key {
             unsafe {
-                let _ = sample.SetUINT32(&windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint, 1);
+                let _ = sample.SetUINT32(
+                    &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
+                    1,
+                );
             }
         }
         let mut samples = Vec::new();
-        crate::com::trace("decoder push");
         let pushed = self.transform.push(&sample, &mut samples);
-        crate::com::trace(&format!("decoder pushed {} ready, ok {}", samples.len(), pushed.is_ok()));
         self.convert_all(samples, out)?;
-        crate::com::trace("decoder converted");
         pushed?;
         self.pull(out)
     }
 
     fn drain(&mut self, out: &mut Vec<Event<VideoFrame>>) -> Result<(), Error> {
-        crate::com::trace("decoder drain");
         loop {
             let mut samples = Vec::new();
             let changed = self.transform.drain(&mut samples)?;

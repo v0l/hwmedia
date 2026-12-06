@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 use hwmedia_core::Error;
 use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaEventGenerator, IMFSample, IMFTransform, MFCreateMemoryBuffer, MFCreateSample,
-    METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    IMFMediaEventGenerator, IMFSample, IMFTransform, METransformDrainComplete,
+    METransformHaveOutput, METransformNeedInput, MFCreateMemoryBuffer, MFCreateSample,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MF_E_NOTACCEPTING, MF_E_NO_EVENTS_AVAILABLE,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MF_EVENT_FLAG_NO_WAIT, MF_E_NOTACCEPTING, MF_E_NO_EVENTS_AVAILABLE,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
 };
 
 use crate::com::os;
@@ -37,7 +38,10 @@ unsafe impl Send for Transform {}
 impl Transform {
     pub(crate) fn new(t: IMFTransform, asynchronous: bool) -> Result<Self, Error> {
         let events = if asynchronous {
-            Some(t.cast::<IMFMediaEventGenerator>().map_err(|e| os("event generator", e))?)
+            Some(
+                t.cast::<IMFMediaEventGenerator>()
+                    .map_err(|e| os("event generator", e))?,
+            )
         } else {
             None
         };
@@ -64,8 +68,8 @@ impl Transform {
     }
 
     pub(crate) fn refresh_stream_info(&mut self) -> Result<(), Error> {
-        let info = unsafe { self.t.GetOutputStreamInfo(0) }
-            .map_err(|e| os("GetOutputStreamInfo", e))?;
+        let info =
+            unsafe { self.t.GetOutputStreamInfo(0) }.map_err(|e| os("GetOutputStreamInfo", e))?;
         self.provides_samples = info.dwFlags
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
                 as u32
@@ -100,7 +104,11 @@ impl Transform {
         }
     }
 
-    pub(crate) fn push(&mut self, sample: &IMFSample, out: &mut Vec<IMFSample>) -> Result<(), Error> {
+    pub(crate) fn push(
+        &mut self,
+        sample: &IMFSample,
+        out: &mut Vec<IMFSample>,
+    ) -> Result<(), Error> {
         let started = Instant::now();
         if self.events.is_some() {
             while self.need_input == 0 {
@@ -120,9 +128,6 @@ impl Transform {
                     Err(e) if e.code() == MF_E_NOTACCEPTING => {
                         let before = out.len();
                         self.collect(out)?;
-                        if std::env::var_os("HWMEDIA_MFT_TRACE").is_some() {
-                            eprintln!("not accepting, collected {}", out.len() - before);
-                        }
                         if out.len() == before && started.elapsed() > WAIT_LIMIT {
                             return Err(os("ProcessInput", e));
                         }
@@ -170,14 +175,8 @@ impl Transform {
         let sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
         unsafe { ManuallyDrop::drop(&mut buffers[0].pEvents) };
         match result {
-            Ok(()) => {
-                crate::com::trace(&format!("output sample {}", sample.is_some()));
-                Ok(sample.map(Pull::Sample).unwrap_or(Pull::Empty))
-            }
-            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
-                crate::com::trace("need more input");
-                Ok(Pull::Empty)
-            }
+            Ok(()) => Ok(sample.map(Pull::Sample).unwrap_or(Pull::Empty)),
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Pull::Empty),
             Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => Ok(Pull::StreamChange),
             Err(e) => Err(os("ProcessOutput", e)),
         }
@@ -186,7 +185,6 @@ impl Transform {
     pub(crate) fn drain(&mut self, out: &mut Vec<IMFSample>) -> Result<bool, Error> {
         unsafe { self.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| os("drain", e))?;
-        crate::com::trace("drain sent");
         if self.events.is_none() {
             let changed = self.collect(out)?;
             unsafe {

@@ -3,8 +3,8 @@ use windows::core::{Interface, GUID};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFAttributes, IMFMediaType, IMFTransform, MFCreateMediaType, MFMediaType_Video,
     MFTEnumEx, MFVideoInterlace_Progressive, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -80,11 +80,26 @@ pub(crate) fn video_type(
         ok(t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video))?;
         ok(t.SetGUID(&MF_MT_SUBTYPE, &subtype))?;
         ok(t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32))?;
-        set_size(&t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?, &MF_MT_FRAME_SIZE, width, height)?;
+        set_size(
+            &t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?,
+            &MF_MT_FRAME_SIZE,
+            width,
+            height,
+        )?;
         if fps.0 != 0 {
-            set_size(&t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?, &MF_MT_FRAME_RATE, fps.0, fps.1.max(1))?;
+            set_size(
+                &t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?,
+                &MF_MT_FRAME_RATE,
+                fps.0,
+                fps.1.max(1),
+            )?;
         }
-        set_size(&t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+        set_size(
+            &t.cast::<IMFAttributes>().map_err(|e| os("cast", e))?,
+            &MF_MT_PIXEL_ASPECT_RATIO,
+            1,
+            1,
+        )?;
         if bitrate != 0 {
             ok(t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate))?;
         }
@@ -112,8 +127,6 @@ pub(crate) fn audio_type(
         ok(t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, u32::from(channels)))?;
         let bits = if *subtype == MFAudioFormat_Float {
             32
-        } else if *subtype == MFAudioFormat_PCM {
-            16
         } else {
             16
         };

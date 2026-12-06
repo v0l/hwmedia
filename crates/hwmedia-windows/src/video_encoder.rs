@@ -13,8 +13,8 @@ use windows::Win32::Media::MediaFoundation::{
 use crate::codec_api::{rate_control_value, set_u32, try_u32};
 use crate::com::os;
 use crate::drive::{unsupported, Step};
-use crate::mft::{activate, video_type};
 use crate::mfprobe::{hardware_encoders, unlock_async, video_subtype};
+use crate::mft::{activate, video_type};
 use crate::mftrun::Transform;
 use crate::samples::{is_clean_point, sample_bytes, sample_duration_us, sample_time_us};
 
@@ -64,11 +64,21 @@ impl VideoEncodeStep {
     ) -> Result<Self, Error> {
         let asynchronous = unlock_async(&transform);
         let fps = (config.frame_rate_num, config.frame_rate_den);
-        let output = video_type(subtype, config.width, config.height, fps, config.bitrate_bps)?;
+        let output = video_type(
+            subtype,
+            config.width,
+            config.height,
+            fps,
+            config.bitrate_bps,
+        )?;
         unsafe { transform.SetOutputType(0, &output, 0) }.map_err(|e| os("SetOutputType", e))?;
         let api: Option<ICodecAPI> = transform.cast().ok();
         if let Some(api) = &api {
-            set_u32(api, &CODECAPI_AVEncCommonRateControlMode, rate_control_value(config.rate_control))?;
+            set_u32(
+                api,
+                &CODECAPI_AVEncCommonRateControlMode,
+                rate_control_value(config.rate_control),
+            )?;
             match config.rate_control {
                 RateControl::ConstantQuality => {
                     let _ = try_u32(api, &CODECAPI_AVEncCommonQuality, TARGET_QUALITY);
@@ -108,10 +118,14 @@ impl VideoEncodeStep {
 
     fn nv12_sample(&self, input: &VideoEncoderInput) -> Result<IMFSample, Error> {
         let FrameData::Cpu { format, planes } = &input.frame.data else {
-            return Err(unsupported("native frames are not accepted by this encoder"));
+            return Err(unsupported(
+                "native frames are not accepted by this encoder",
+            ));
         };
         if *format != PixelFormat::Nv12 {
-            return Err(unsupported(format!("encoder wants Nv12 frames, got {format:?}")));
+            return Err(unsupported(format!(
+                "encoder wants Nv12 frames, got {format:?}"
+            )));
         }
         let (w, h) = (self.width as usize, self.height as usize);
         let chroma_rows = h.div_ceil(2);
@@ -122,7 +136,12 @@ impl VideoEncodeStep {
                 if single.stride < w || single.data.len() < total {
                     return Err(Error::invalid_config("frame planes are too small"));
                 }
-                (&single.data[..luma_len], single.stride, &single.data[luma_len..total], single.stride)
+                (
+                    &single.data[..luma_len],
+                    single.stride,
+                    &single.data[luma_len..total],
+                    single.stride,
+                )
             }
             [l, c] => {
                 if l.stride < w
@@ -138,11 +157,18 @@ impl VideoEncodeStep {
         };
         let total = w * h + w * chroma_rows;
         unsafe {
-            let buffer = MFCreateMemoryBuffer(total as u32).map_err(|e| os("MFCreateMemoryBuffer", e))?;
+            let buffer =
+                MFCreateMemoryBuffer(total as u32).map_err(|e| os("MFCreateMemoryBuffer", e))?;
             let mut target = std::ptr::null_mut();
-            buffer.Lock(&mut target, None, None).map_err(|e| os("buffer Lock", e))?;
+            buffer
+                .Lock(&mut target, None, None)
+                .map_err(|e| os("buffer Lock", e))?;
             for y in 0..h {
-                std::ptr::copy_nonoverlapping(luma.as_ptr().add(y * luma_stride), target.add(y * w), w);
+                std::ptr::copy_nonoverlapping(
+                    luma.as_ptr().add(y * luma_stride),
+                    target.add(y * w),
+                    w,
+                );
             }
             for y in 0..chroma_rows {
                 std::ptr::copy_nonoverlapping(
@@ -152,7 +178,9 @@ impl VideoEncodeStep {
                 );
             }
             buffer.Unlock().map_err(|e| os("buffer Unlock", e))?;
-            buffer.SetCurrentLength(total as u32).map_err(|e| os("SetCurrentLength", e))?;
+            buffer
+                .SetCurrentLength(total as u32)
+                .map_err(|e| os("SetCurrentLength", e))?;
             let sample = MFCreateSample().map_err(|e| os("MFCreateSample", e))?;
             sample.AddBuffer(&buffer).map_err(|e| os("AddBuffer", e))?;
             sample
@@ -163,12 +191,14 @@ impl VideoEncodeStep {
                 .duration_us
                 .map(|d| d.saturating_mul(10))
                 .unwrap_or(self.frame_duration_100ns);
-            sample.SetSampleDuration(duration).map_err(|e| os("SetSampleDuration", e))?;
+            sample
+                .SetSampleDuration(duration)
+                .map_err(|e| os("SetSampleDuration", e))?;
             Ok(sample)
         }
     }
 
-    fn to_chunk(&mut self, sample: &IMFSample) -> Result<Chunk, Error> {
+    fn chunk_of(&mut self, sample: &IMFSample) -> Result<Chunk, Error> {
         let bytes = sample_bytes(sample)?;
         let data = match self.packaging {
             Packaging::AnnexB => bytes,
@@ -191,7 +221,7 @@ impl VideoEncodeStep {
 
     fn emit(&mut self, samples: Vec<IMFSample>, out: &mut Vec<Event<Chunk>>) -> Result<(), Error> {
         for sample in samples {
-            let chunk = self.to_chunk(&sample)?;
+            let chunk = self.chunk_of(&sample)?;
             out.push(Event::Output(chunk));
         }
         Ok(())
@@ -199,7 +229,11 @@ impl VideoEncodeStep {
 }
 
 impl Step<VideoEncoderInput, Chunk> for VideoEncodeStep {
-    fn process(&mut self, input: VideoEncoderInput, out: &mut Vec<Event<Chunk>>) -> Result<(), Error> {
+    fn process(
+        &mut self,
+        input: VideoEncoderInput,
+        out: &mut Vec<Event<Chunk>>,
+    ) -> Result<(), Error> {
         let sample = self.nv12_sample(&input)?;
         if input.key_frame {
             if let Some(api) = &self.api {

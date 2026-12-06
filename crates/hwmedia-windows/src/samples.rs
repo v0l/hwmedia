@@ -5,9 +5,14 @@ use windows::Win32::Media::MediaFoundation::{
 
 use crate::com::os;
 
-pub(crate) fn make_sample(data: &[u8], time_100ns: i64, duration_100ns: i64) -> Result<IMFSample, Error> {
+pub(crate) fn make_sample(
+    data: &[u8],
+    time_100ns: i64,
+    duration_100ns: i64,
+) -> Result<IMFSample, Error> {
     unsafe {
-        let buffer = MFCreateMemoryBuffer(data.len() as u32).map_err(|e| os("MFCreateMemoryBuffer", e))?;
+        let buffer =
+            MFCreateMemoryBuffer(data.len() as u32).map_err(|e| os("MFCreateMemoryBuffer", e))?;
         let mut target = std::ptr::null_mut();
         buffer
             .Lock(&mut target, None, None)
@@ -52,7 +57,9 @@ pub(crate) fn is_clean_point(sample: &IMFSample) -> bool {
 }
 
 pub(crate) fn sample_time_us(sample: &IMFSample) -> i64 {
-    unsafe { sample.GetSampleTime() }.unwrap_or(0).div_euclid(10)
+    unsafe { sample.GetSampleTime() }
+        .unwrap_or(0)
+        .div_euclid(10)
 }
 
 pub(crate) fn sample_duration_us(sample: &IMFSample) -> Option<i64> {

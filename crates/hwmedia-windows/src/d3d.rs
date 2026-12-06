@@ -35,7 +35,8 @@ pub(crate) fn adapters() -> Vec<(IDXGIAdapter1, String)> {
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
             continue;
         };
-        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || desc.VendorId == MICROSOFT_VENDOR
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+            || desc.VendorId == MICROSOFT_VENDOR
         {
             continue;
         }

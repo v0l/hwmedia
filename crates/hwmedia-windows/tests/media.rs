@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use hwmedia::{
     AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, Codec, Direction, Error, ErrorKind,
-    Event, FrameData, Implementation, ImageData, ImageDecoderConfig, ImageEncoderConfig, Media,
+    Event, FrameData, ImageData, ImageDecoderConfig, ImageEncoderConfig, Implementation, Media,
     PixelFormat, Plane, SampleFormat, Samples, SideData,
 };
 use hwmedia_windows::backend;

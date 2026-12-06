@@ -16,17 +16,21 @@ where
     O: Send + 'static,
 {
     let (ready_tx, ready_rx) = mpsc::channel();
-    let worker = Worker::spawn(input_capacity, output_capacity, keyed, move |link| {
-        match crate::com::init().and_then(|_| build()) {
-            Ok(engine) => {
-                let _ = ready_tx.send(Ok(()));
-                run(engine, link);
-            }
-            Err(e) => {
-                let _ = ready_tx.send(Err(e));
-            }
-        }
-    })?;
+    let worker =
+        Worker::spawn(
+            input_capacity,
+            output_capacity,
+            keyed,
+            move |link| match crate::com::init().and_then(|_| build()) {
+                Ok(engine) => {
+                    let _ = ready_tx.send(Ok(()));
+                    run(engine, link);
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            },
+        )?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(worker),
         Ok(Err(e)) => Err(e),
@@ -34,9 +38,11 @@ where
     }
 }
 
+type FrameCheck<I> = Box<dyn Fn(&I) -> Result<(), Error> + Send>;
+
 pub(crate) struct Handle<I, O> {
     worker: Worker<I, O>,
-    check: Box<dyn Fn(&I) -> Result<(), Error> + Send>,
+    check: FrameCheck<I>,
     is_key: fn(&I) -> bool,
 }
 

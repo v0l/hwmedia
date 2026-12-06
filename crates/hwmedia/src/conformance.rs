@@ -528,12 +528,6 @@ fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Ch
     (decoder, encoder)
 }
 
-fn trace(name: &str) {
-    if std::env::var_os("HWMEDIA_CONFORMANCE_TRACE").is_some() {
-        println!("running {name}");
-    }
-}
-
 pub fn run(subject: &Subject) -> Report {
     let (decoder, encoder) = rigs(subject);
     let mut results: Vec<(String, Check)> = Vec::new();
@@ -547,9 +541,7 @@ pub fn run(subject: &Subject) -> Report {
     ));
     macro_rules! both {
         ($name:literal, $f:ident) => {
-            trace(concat!("video_decoder_", $name));
             results.push((concat!("video_decoder_", $name).into(), $f(&decoder)));
-            trace(concat!("video_encoder_", $name));
             results.push((concat!("video_encoder_", $name).into(), $f(&encoder)));
         };
     }
