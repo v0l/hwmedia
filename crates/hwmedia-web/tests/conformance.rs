@@ -459,6 +459,15 @@ async fn conformance() {
     log.push_str(&web.report().text());
     log.push_str(&caps.table());
     let backend: Arc<dyn Backend> = Arc::new(web.clone());
+    let honest_refusal = {
+        let mut strict = decoder_config(&Codec::Vp8);
+        strict.allow_not_hardware = false;
+        match backend.open_video_decoder(strict) {
+            Err(e) => e.kind == ErrorKind::NoHardware,
+            Ok(_) => !caps.find(Media::Video, Direction::Decode, &Codec::Vp8).iter().any(|e| e.implementation == hwmedia_core::Implementation::NotHardware),
+        }
+    };
+    assert!(honest_refusal, "a not hardware codec opened without allow_not_hardware");
     let mut results = refusal_cases(&backend);
     let mut ran = Vec::new();
     for codec in [Codec::Vp8, Codec::H264] {

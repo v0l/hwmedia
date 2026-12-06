@@ -68,6 +68,7 @@ impl<O> EventQueue<O> {
         self.slots.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }

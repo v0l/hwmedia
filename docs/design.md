@@ -125,6 +125,16 @@ Reason for one trait with defaults: a backend crate can fill in one kind per sli
 
 Browser WebCodecs is callback based and its promises are async. The web backend owns a queue that its callbacks push into. `poll` drains that queue and never awaits. `flush` calls the browser `flush()` and pushes `Flushed(id)` into the queue when the promise resolves. The capability query on the web cannot be synchronous because `isConfigSupported` is a promise, so `hwmedia-web` offers an async `probe()` that fills a cached `Capabilities` which `capabilities()` returns. Until the probe has run, `capabilities()` is empty and says so. This is the only async function in the crate, and it is only in the web crate.
 
+Implementation notes from the web slice (`crates/hwmedia-web`):
+
+1. Instances hold the browser codec and closures on the main thread. They are not `Send` in practice, so the crate wraps them in an unsafe `Local` marker: use a backend instance on the thread that created it.
+2. Browser queue sizes bound input: `submit` returns `Full` once the browser `decodeQueueSize` or `encodeQueueSize` reaches 8, or 16 events wait in the output queue.
+3. `flush` resolves into `Flushed(id)` then `NeedMoreInput`. WebCodecs wants a key chunk after `flush` and `reset`, so decoders refuse a delta chunk there with `InvalidState`.
+4. `reset` closes and rebuilds the browser codec and bumps an epoch, so late callbacks from the old codec are dropped.
+5. Hardware is asked with `hardwareAcceleration: prefer-hardware`. A codec that only passes with `no-preference` is listed as `NotHardware`, and `open_*` answers `NoHardware` unless `allow_not_hardware` is set. Audio has no hardware flag in WebCodecs, so every audio and image entry is `NotHardware`.
+6. Decoded video is a `Native` frame of kind `BrowserVideoFrame` that owns the browser `VideoFrame` and closes it on drop. `OutputPreference::Cpu` copies through `copyTo`. The browser only converts to RGBA, so a CPU request for another format must match the frame format or it answers `Unsupported`.
+7. Tests run in headless Chrome with `scripts/web-test.sh` (wasm-bindgen-test, chromedriver, a named systemd unit).
+
 ## D10. Zero copy handoff to wgpu
 
 Planned as the function `import_to_wgpu(device: &wgpu::Device, frame: &NativeFrame) -> Result<wgpu::Texture>`, behind a `wgpu` feature, built in its own slice after the backends exist. Per platform route:

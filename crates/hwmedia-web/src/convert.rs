@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hwmedia_core::{
-    AudioData, ColorSpace, Error, FrameData, Layer, Matrix, NativeFrame, NativeKind, PixelFormat,
+    AudioData, ColorSpace, Error, Layer, Matrix, NativeFrame, NativeKind, PixelFormat,
     Plane, Primaries, Range, Result, SampleFormat, Samples, Transfer,
 };
 use js_sys::{Array, Uint8Array};
@@ -108,18 +108,25 @@ pub async fn copy_frame_to_cpu(
     wanted: Option<PixelFormat>,
 ) -> Result<(PixelFormat, Vec<Plane>)> {
     let options = VideoFrameCopyToOptions::new();
+    let own = frame.format().and_then(pixel_format_from_web);
     let format = match wanted {
-        Some(format) => {
-            options.set_format(pixel_format_to_web(format)?);
-            format
-        }
-        None => frame
-            .format()
-            .and_then(pixel_format_from_web)
-            .unwrap_or_else(|| {
+        Some(PixelFormat::Rgba8) => {
+            if own != Some(PixelFormat::Rgba8) {
                 options.set_format(VideoPixelFormat::Rgba);
-                PixelFormat::Rgba8
-            }),
+            }
+            PixelFormat::Rgba8
+        }
+        Some(format) if own == Some(format) => format,
+        Some(format) => {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!("the browser only converts frames to RGBA, not {format:?}"),
+            ))
+        }
+        None => own.unwrap_or_else(|| {
+            options.set_format(VideoPixelFormat::Rgba);
+            PixelFormat::Rgba8
+        }),
     };
     let size = frame.allocation_size_with_options(&options).map_err(|e| js_error(&e))?;
     let buffer = Uint8Array::new_with_length(size);
