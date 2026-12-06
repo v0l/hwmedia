@@ -10,8 +10,10 @@ use crate::{
 type Check = Result<(), String>;
 
 mod audio;
+mod images;
 
 pub use audio::{run_audio, AudioStreams, AudioSubject};
+pub use images::{gradient_rgba, run_images, ImageSubject};
 
 pub struct RealStreams {
     pub chunk: Arc<dyn Fn(i64) -> Chunk + Send + Sync>,

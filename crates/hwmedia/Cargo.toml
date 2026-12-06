@@ -37,6 +37,10 @@ name = "conformance"
 required-features = ["conformance"]
 
 [[test]]
+name = "apple_images"
+required-features = ["conformance"]
+
+[[test]]
 name = "conformance_nvidia"
 required-features = ["conformance"]
 

@@ -2,6 +2,10 @@ use std::sync::Arc;
 
 use hwmedia_core::Backend;
 
+pub mod convert;
+pub mod image_probe;
+pub mod pipeline;
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod audio;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -13,9 +17,14 @@ mod decoder;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod encoder;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod ffi;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod formats;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod frames;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod imageio;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod nal;
 #[cfg(any(target_os = "macos", target_os = "ios"))]

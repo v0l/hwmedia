@@ -2,27 +2,35 @@ use std::sync::{Arc, OnceLock};
 
 use hwmedia_core::{
     AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend, Capabilities,
-    ConfigInfo, Direction, Implementation, Media, Result, VideoDecoder, VideoDecoderConfig,
-    VideoEncoder, VideoEncoderConfig,
+    ConfigInfo, Direction, ImageDecoder, ImageDecoderConfig, ImageEncoder, ImageEncoderConfig,
+    Implementation, Media, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder,
+    VideoEncoderConfig,
 };
 
 use crate::decoder::VtVideoDecoder;
 use crate::encoder::{EncoderOptions, VtVideoEncoder};
+use crate::imageio::ImageBackend;
 use crate::slots::{Slots, Slotted};
 
 static PROBED: OnceLock<Capabilities> = OnceLock::new();
+static IMAGES: OnceLock<Arc<ImageBackend>> = OnceLock::new();
 static SLOTS: OnceLock<Arc<Slots>> = OnceLock::new();
 
 pub(crate) struct AppleBackend {
     caps: Capabilities,
     slots: Arc<Slots>,
+    images: Arc<ImageBackend>,
 }
 
 impl AppleBackend {
     pub(crate) fn new() -> Self {
+        let images = IMAGES.get_or_init(|| Arc::new(ImageBackend::new())).clone();
+        let mut caps = PROBED.get_or_init(crate::probe::probe).clone();
+        caps.entries.extend(images.capabilities().entries);
         Self {
-            caps: PROBED.get_or_init(crate::probe::probe).clone(),
+            caps,
             slots: SLOTS.get_or_init(|| Arc::new(Slots::default())).clone(),
+            images,
         }
     }
 
@@ -96,5 +104,13 @@ impl Backend for AppleBackend {
         Ok(Box::new(crate::audio::encoder::open_encoder(
             config, hardware,
         )?))
+    }
+
+    fn open_image_decoder(&self, config: ImageDecoderConfig) -> Result<Box<ImageDecoder>> {
+        self.images.open_image_decoder(config)
+    }
+
+    fn open_image_encoder(&self, config: ImageEncoderConfig) -> Result<Box<ImageEncoder>> {
+        self.images.open_image_encoder(config)
     }
 }
