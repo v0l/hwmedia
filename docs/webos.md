@@ -32,6 +32,8 @@ The result is a 462 KB PIE that needs only libgcc_s, libc and ld-linux. `scripts
 
 ## LG TV 4 findings, UNVERIFIED
 
+VERIFIED on webOS 11.2: the probe and the capability table. UNVERIFIED: the window, H.264 and Opus. Nothing was seen or heard on the TV.
+
 Test on 6 Dec, OLED65C44LA, webOS 11.2.0, 7 runs of the binary through the telnet root shell, files pulled with wget into `/tmp/hwmedia`. Nothing was seen or heard on the TV: no picture and no sound has been confirmed. Window creation, H.264 and Opus playback are UNVERIFIED.
 
 What worked on the TV:
@@ -55,7 +57,36 @@ The run 2 variant without `APPID` stopped earlier with `NDL_DirectMediaInit fail
 
 Cause, from reading the TV (read only): real native apps are started by `sam` (the application manager) with a JSON launch payload (`event launch`, `appId`, `@system_native_app`) and run with `XDG_RUNTIME_DIR=/tmp/xdg`, `SDL_VIDEODRIVER=wayland`, `QT_WAYLAND_SHELL_INTEGRATION=webos` and the app registered under its appId. A process started from the telnet shell has none of that, so `wl_webos_shell_get_shell_surface` has no app to bind. The backend now detects this: before it calls SDL it forks a probe child, and a crash in the child becomes an `Unsupported` error that names the socket and the missing registration, never a crashed process.
 
-Options from here: install the binary as a developer app (needs Developer Mode reopened on the TV by its owner, then `ares-install` and `ares-launch` with `scripts/webos-ipk.sh`), or use a different video path. Both are for the TV owner to decide.
+Options from here: install the binary as a developer app (needs Developer Mode reopened on the TV by its owner) or use a different video path. Both are for the TV owner to decide.
+
+Log excerpts of the failing runs (full text in the evidence folder of the test machine):
+
+```
+run 1  video open failed: Unsupported: NDL DirectMedia v2 needs the exported window id in the layer target
+       [SDL2:ERROR:0] fail creating exported window : no video device
+run 2  WEBOS_[DEBUG:ERROR] exportedwindow create fail : no SDL windows
+       video open failed: Os refused: Platform(-1): NDL_DirectMediaInit failed:
+run 3  Segmentation fault (core dumped)   after "exported window id None"
+run 4  last SDL line: [Wayland_CreateWindow] call wl_webos_shell_get_shell_surf  then Segmentation fault
+run 5  Segmentation fault (core dumped)
+run 6  EXIT=139, same last SDL line as run 4
+run 7  step audio: Segmentation fault (core dumped) after "exported window id None"
+```
+
+### Next step once a developer app route exists
+
+The user reopens Developer Mode on the TV. Then on the build machine:
+
+```sh
+scripts/webos-ipk.sh
+ares-setup-device --add tv4 --info "{'host':'10.100.6.13','port':'9922','username':'prisoner','privatekey':'lgtv4_webos_rsa'}"
+ares-install -d tv4 target/webos/org.hwmedia.tvcheck_0.1.0_all.ipk
+ssh -p 9922 prisoner@10.100.6.13 'mkdir -p /media/developer/hwmedia'
+scp -P 9922 /tmp/hwmedia-samples/sample.h264 /tmp/hwmedia-samples/sample.opus prisoner@10.100.6.13:/media/developer/hwmedia/
+ares-launch -d tv4 org.hwmedia.tvcheck
+```
+
+Run as the installed app, so the application manager gives the process its app id and shell registration. Run the steps in order (`window`, `video`, `audio`, `both`), read `/media/developer/hwmedia/tv_check.log` after each, and look at the screen and listen for the 440 Hz tone. The `run.sh` the script writes does not set `HWMEDIA_TV_STEP` yet, so edit it or export the variable in it for the step you want.
 
 Verified and not verified on this TV:
 
