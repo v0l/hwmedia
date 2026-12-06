@@ -47,6 +47,13 @@ required-features = ["conformance"]
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 hwmedia-linux.workspace = true
 
+[target.'cfg(target_os = "android")'.dev-dependencies]
+hwmedia-android.workspace = true
+
+[[test]]
+name = "conformance_android"
+required-features = ["conformance"]
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 hwmedia-windows.workspace = true
 

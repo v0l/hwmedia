@@ -1,0 +1,333 @@
+#![cfg(all(feature = "conformance", target_os = "android"))]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hwmedia::conformance::{
+    run, run_audio, run_images, AudioStreams, AudioSubject, ImageSubject, RealStreams, Subject,
+};
+use hwmedia::{
+    AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, Codec, Direction, Event,
+    FrameData, Implementation, Media, PixelFormat, Plane, RateControl, SampleFormat, Samples,
+    VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+};
+
+const W: u32 = 640;
+const H: u32 = 360;
+
+fn frame(pts: i64) -> VideoFrame {
+    let mut data = vec![128u8; (W * H * 3 / 2) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            data[(y * W + x) as usize] = (20 + x * 120 / W + y * 60 / H) as u8;
+        }
+    }
+    VideoFrame {
+        width: W,
+        height: H,
+        pts_us: pts,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Cpu {
+            format: PixelFormat::Nv12,
+            planes: vec![Plane {
+                data,
+                stride: W as usize,
+            }],
+        },
+    }
+}
+
+fn encoder_config(codec: Codec) -> VideoEncoderConfig {
+    VideoEncoderConfig {
+        codec,
+        width: W,
+        height: H,
+        frame_rate_num: 30,
+        frame_rate_den: 1,
+        bitrate_bps: 2_000_000,
+        rate_control: RateControl::Cbr,
+        allow_not_hardware: true,
+        ..Default::default()
+    }
+}
+
+fn drain_until_flushed<T>(
+    inst: &mut dyn hwmedia::Instance<Input = impl Sized, Output = T>,
+    id: hwmedia::FlushId,
+) -> Vec<T> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut out = Vec::new();
+    while Instant::now() < deadline {
+        match inst.poll() {
+            Some(Event::Output(o)) => out.push(o),
+            Some(Event::Flushed(got)) if got == id => return out,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    panic!("flush never completed");
+}
+
+fn key_chunk(codec: Codec) -> Chunk {
+    let mut encoder = hwmedia_android::backend()
+        .open_video_encoder(encoder_config(codec))
+        .expect("open encoder");
+    assert!(encoder
+        .submit(VideoEncoderInput {
+            frame: frame(0),
+            key_frame: true
+        })
+        .is_ok());
+    let id = encoder.flush().unwrap();
+    let chunks = drain_until_flushed(encoder.as_mut(), id);
+    encoder.close();
+    chunks
+        .into_iter()
+        .find(|c| c.key)
+        .expect("a key chunk from the encoder")
+}
+
+fn print_caps() {
+    println!("{}", hwmedia_android::backend().capabilities().table());
+}
+
+fn video_subject(codec: Codec) -> Subject {
+    print_caps();
+    let key = key_chunk(codec.clone());
+    Subject {
+        name: format!("android {codec}"),
+        factory: Box::new(hwmedia_android::backend),
+        video_decoder: VideoDecoderConfig {
+            codec: codec.clone(),
+            width: W,
+            height: H,
+            allow_not_hardware: true,
+            ..Default::default()
+        },
+        video_encoder: encoder_config(codec),
+        unsupported_codec: Codec::ProRes,
+        real: Some(RealStreams {
+            chunk: Arc::new(move |pts| {
+                let mut c = key.clone();
+                c.pts_us = pts;
+                c
+            }),
+            frame: Arc::new(frame),
+            decoder_outputs_sorted: false,
+        }),
+    }
+}
+
+fn check_video(codec: Codec) {
+    let report = run(&video_subject(codec));
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed());
+}
+
+#[test]
+fn android_encoder_flush_counts() {
+    let mut config = encoder_config(Codec::H264);
+    config.rate_control = RateControl::Vbr;
+    config.bitrate_bps = 20_000_000;
+    let mut enc = hwmedia_android::backend()
+        .open_video_encoder(config)
+        .unwrap();
+    for round in 0..3i64 {
+        for n in 0..7i64 {
+            let pts = (round * 7 + n) * 33_333;
+            loop {
+                let input = VideoEncoderInput {
+                    frame: frame(pts),
+                    key_frame: false,
+                };
+                if enc.submit(input).is_ok() {
+                    break;
+                }
+                let _ = enc.poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let id = enc.flush().unwrap();
+        let out = drain_until_flushed(enc.as_mut(), id);
+        assert_eq!(out.len(), 7, "round {round}");
+    }
+}
+
+#[test]
+fn android_hevc_conformance() {
+    check_video(Codec::Hevc);
+}
+
+#[test]
+fn android_vp9_conformance() {
+    check_video(Codec::Vp9);
+}
+
+#[test]
+fn android_h264_conformance() {
+    check_video(Codec::H264);
+}
+
+#[test]
+fn android_software_codecs_are_never_reported_as_hardware() {
+    let caps = hwmedia_android::backend().capabilities();
+    for entry in &caps.entries {
+        if entry.media == Media::Image {
+            assert_eq!(entry.implementation, Implementation::NotHardware);
+        }
+    }
+    let google = caps.entries.iter().filter(|e| e.media == Media::Audio);
+    for entry in google {
+        println!("{:?} {} {:?}", entry.direction, entry.codec, entry.implementation);
+    }
+}
+
+#[test]
+fn android_refuses_not_hardware_without_the_flag() {
+    let backend = hwmedia_android::backend();
+    let caps = backend.capabilities();
+    for entry in &caps.entries {
+        if entry.implementation == Implementation::NotHardware
+            && entry.media == Media::Video
+            && entry.direction == Direction::Decode
+        {
+            let err = backend
+                .open_video_decoder(VideoDecoderConfig {
+                    codec: entry.codec.clone(),
+                    width: 320,
+                    height: 240,
+                    allow_not_hardware: false,
+                    ..Default::default()
+                })
+                .err()
+                .expect("must refuse");
+            assert_eq!(err.kind, hwmedia::ErrorKind::NoHardware, "{}", entry.codec);
+        }
+    }
+}
+
+const AUDIO_RATE: u32 = 48_000;
+const AUDIO_FRAMES: usize = 1024;
+
+fn audio_block(pts_us: i64) -> AudioData {
+    let first = pts_us * i64::from(AUDIO_RATE) / 1_000_000;
+    let mut samples = Vec::with_capacity(AUDIO_FRAMES * 2);
+    for n in 0..AUDIO_FRAMES as i64 {
+        let t = (first + n) as f32 / AUDIO_RATE as f32;
+        samples.push((t * 440.0 * std::f32::consts::TAU).sin() * 0.5);
+        samples.push((t * 660.0 * std::f32::consts::TAU).sin() * 0.4);
+    }
+    AudioData {
+        sample_rate: AUDIO_RATE,
+        channels: 2,
+        format: SampleFormat::F32Interleaved,
+        pts_us,
+        samples: Samples::F32(samples),
+    }
+}
+
+fn audio_encoder_config(codec: Codec) -> AudioEncoderConfig {
+    AudioEncoderConfig {
+        codec,
+        sample_rate: AUDIO_RATE,
+        channels: 2,
+        bitrate_bps: 128_000,
+        allow_not_hardware: true,
+    }
+}
+
+fn encoded_chunks(codec: Codec) -> Vec<Chunk> {
+    let mut encoder = hwmedia_android::backend()
+        .open_audio_encoder(audio_encoder_config(codec))
+        .expect("open audio encoder");
+    for n in 0..12i64 {
+        let block = audio_block(n * 1_000_000 * AUDIO_FRAMES as i64 / i64::from(AUDIO_RATE));
+        loop {
+            match encoder.submit(block.clone()) {
+                Ok(()) => break,
+                Err(_) => {
+                    let _ = encoder.poll();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+    let id = encoder.flush().unwrap();
+    let chunks = drain_until_flushed(encoder.as_mut(), id);
+    encoder.close();
+    assert!(chunks.len() >= 3, "{} chunks", chunks.len());
+    chunks
+}
+
+fn audio_subject(codec: Codec) -> AudioSubject {
+    let chunks = encoded_chunks(codec.clone());
+    let template = chunks[2].clone();
+    AudioSubject {
+        name: format!("android {codec}"),
+        factory: Box::new(hwmedia_android::backend),
+        decoder: AudioDecoderConfig {
+            codec: codec.clone(),
+            sample_rate: AUDIO_RATE,
+            channels: 2,
+            side_data: template.side_data.clone(),
+            sample_format: None,
+            allow_not_hardware: true,
+        },
+        encoder: audio_encoder_config(codec),
+        unsupported_codec: Codec::Flac,
+        real: Some(AudioStreams {
+            chunk: Arc::new(move |pts| {
+                let mut c = template.clone();
+                c.pts_us = pts;
+                c
+            }),
+            block: Arc::new(audio_block),
+        }),
+    }
+}
+
+fn check_audio(codec: Codec) {
+    let report = run_audio(&audio_subject(codec));
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed());
+}
+
+#[test]
+fn android_aac_conformance() {
+    check_audio(Codec::Aac);
+}
+
+fn image_subject(codec: Codec) -> ImageSubject {
+    ImageSubject {
+        name: format!("android {codec}"),
+        factory: Box::new(hwmedia_android::backend),
+        codec,
+        allow_not_hardware: true,
+        verify_pixels: true,
+        unsupported_codec: Codec::Heic,
+    }
+}
+
+fn check_image(codec: Codec) {
+    let report = run_images(&image_subject(codec));
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed());
+}
+
+#[test]
+fn android_jpeg_image_conformance() {
+    check_image(Codec::Jpeg);
+}
+
+#[test]
+fn android_png_image_conformance() {
+    check_image(Codec::Png);
+}

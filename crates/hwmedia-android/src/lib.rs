@@ -1,7 +1,26 @@
+#![cfg(target_os = "android")]
+
+mod audio;
+mod backend;
+mod convert;
+mod engine;
+mod ffi;
+mod formats;
+mod images;
+mod instance;
+mod nal;
+mod pipeline;
+mod probe;
+mod queue;
+mod slots;
+mod video;
+
 use std::sync::Arc;
 
-use hwmedia_core::{Backend, EmptyBackend};
+use hwmedia_core::Backend;
+
+pub use backend::AndroidBackend;
 
 pub fn backend() -> Arc<dyn Backend> {
-    Arc::new(EmptyBackend::new("android"))
+    Arc::new(AndroidBackend::new())
 }

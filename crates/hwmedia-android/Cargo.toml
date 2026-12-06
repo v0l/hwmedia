@@ -6,5 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 description = "hwmedia backend for Android"
 
-[dependencies]
+[target.'cfg(target_os = "android")'.dependencies]
 hwmedia-core.workspace = true
+ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
+libloading = "0.9"
