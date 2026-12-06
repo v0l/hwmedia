@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use hwmedia_core::{Backend, Chunk, Codec, Event, FrameData, Instance, SubmitError, VideoDecoderConfig};
+use hwmedia_core::{Backend, Chunk, Codec, Event, FrameData, SubmitError, VideoDecoderConfig};
 use hwmedia_linux::NvidiaBackend;
 
 const IVF: &[u8] = include_bytes!("fixtures/vp9.ivf");
@@ -13,7 +13,11 @@ fn ivf_chunks() -> Vec<Chunk> {
         let size = u32::from_le_bytes(IVF[at..at + 4].try_into().unwrap()) as usize;
         let pts = u64::from_le_bytes(IVF[at + 4..at + 12].try_into().unwrap()) as i64;
         let data = IVF[at + 12..at + 12 + size].to_vec();
-        out.push(Chunk::new(data, pts * 100_000, out.is_empty() || data_is_key(&IVF[at + 12..])));
+        out.push(Chunk::new(
+            data,
+            pts * 100_000,
+            out.is_empty() || data_is_key(&IVF[at + 12..]),
+        ));
         at += 12 + size;
     }
     out
@@ -42,7 +46,9 @@ fn vp9_decodes_ffmpeg_reference() {
         height: 360,
         ..Default::default()
     };
-    let mut decoder = backend.open_video_decoder(config).expect("open vp9 decoder");
+    let mut decoder = backend
+        .open_video_decoder(config)
+        .expect("open vp9 decoder");
     let chunks = ivf_chunks();
     let count = chunks.len();
     let mut events = Vec::new();

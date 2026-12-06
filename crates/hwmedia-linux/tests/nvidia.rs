@@ -93,13 +93,10 @@ fn drain<I, O>(
     panic!("timed out waiting for events");
 }
 
-fn encode_stream(
-    backend: &NvidiaBackend,
-    codec: Codec,
-    count: u32,
-    key_at: &[u32],
-) -> Vec<Chunk> {
-    let mut encoder = backend.open_video_encoder(encoder_config(codec)).expect("open encoder");
+fn encode_stream(backend: &NvidiaBackend, codec: Codec, count: u32, key_at: &[u32]) -> Vec<Chunk> {
+    let mut encoder = backend
+        .open_video_encoder(encoder_config(codec))
+        .expect("open encoder");
     let mut events = Vec::new();
     for n in 0..count {
         let mut input = VideoEncoderInput {
@@ -123,7 +120,8 @@ fn encode_stream(
     }
     let id = encoder.flush().expect("flush");
     drain(encoder.as_mut(), &mut events, |ev| {
-        ev.iter().any(|e| matches!(e, Event::Flushed(got) if *got == id))
+        ev.iter()
+            .any(|e| matches!(e, Event::Flushed(got) if *got == id))
     });
     encoder.close();
     events
@@ -136,7 +134,9 @@ fn encode_stream(
 }
 
 fn decode_stream(backend: &NvidiaBackend, codec: Codec, chunks: &[Chunk]) -> Vec<VideoFrame> {
-    let mut decoder = backend.open_video_decoder(decoder_config(codec)).expect("open decoder");
+    let mut decoder = backend
+        .open_video_decoder(decoder_config(codec))
+        .expect("open decoder");
     let mut events = Vec::new();
     for chunk in chunks {
         let mut input = chunk.clone();
@@ -157,7 +157,8 @@ fn decode_stream(backend: &NvidiaBackend, codec: Codec, chunks: &[Chunk]) -> Vec
     }
     let id = decoder.flush().expect("flush");
     drain(decoder.as_mut(), &mut events, |ev| {
-        ev.iter().any(|e| matches!(e, Event::Flushed(got) if *got == id))
+        ev.iter()
+            .any(|e| matches!(e, Event::Flushed(got) if *got == id))
     });
     decoder.close();
     events
@@ -193,7 +194,11 @@ fn round_trip(codec: Codec) {
     let Some(backend) = backend() else { return };
     if backend
         .capabilities()
-        .find(hwmedia_core::Media::Video, hwmedia_core::Direction::Encode, &codec)
+        .find(
+            hwmedia_core::Media::Video,
+            hwmedia_core::Direction::Encode,
+            &codec,
+        )
         .is_empty()
     {
         println!("skipped: no {codec} encoder on this GPU");
@@ -234,14 +239,18 @@ fn av1_round_trip() {
 
 #[test]
 fn no_driver_reports_no_hardware() {
-    let err = NvidiaBackend::probe_ordinal(9999).err().expect("ordinal 9999 must not exist");
+    let err = NvidiaBackend::probe_ordinal(9999)
+        .err()
+        .expect("ordinal 9999 must not exist");
     assert_eq!(err.kind, hwmedia_core::ErrorKind::NoHardware);
 }
 
 #[test]
 fn delta_first_is_refused() {
     let Some(backend) = backend() else { return };
-    let mut decoder = backend.open_video_decoder(decoder_config(Codec::H264)).unwrap();
+    let mut decoder = backend
+        .open_video_decoder(decoder_config(Codec::H264))
+        .unwrap();
     match decoder.submit(Chunk::new(vec![0; 8], 0, false)) {
         Err(SubmitError::Failed(e, _)) => assert_eq!(e.kind, hwmedia_core::ErrorKind::InvalidState),
         _ => panic!("delta chunk accepted first"),
@@ -251,7 +260,9 @@ fn delta_first_is_refused() {
 #[test]
 fn closed_instances_refuse_work() {
     let Some(backend) = backend() else { return };
-    let mut encoder = backend.open_video_encoder(encoder_config(Codec::H264)).unwrap();
+    let mut encoder = backend
+        .open_video_encoder(encoder_config(Codec::H264))
+        .unwrap();
     encoder.close();
     encoder.close();
     assert!(encoder.poll().is_none());
@@ -270,7 +281,9 @@ fn closed_instances_refuse_work() {
 #[test]
 fn encoder_back_pressure_and_reset() {
     let Some(backend) = backend() else { return };
-    let mut encoder = backend.open_video_encoder(encoder_config(Codec::H264)).unwrap();
+    let mut encoder = backend
+        .open_video_encoder(encoder_config(Codec::H264))
+        .unwrap();
     let mut full = false;
     for n in 0..64u32 {
         let input = VideoEncoderInput {
@@ -296,7 +309,8 @@ fn encoder_back_pressure_and_reset() {
     encoder.submit(input).map_err(|_| ()).unwrap();
     let id = encoder.flush().unwrap();
     drain(encoder.as_mut(), &mut events, |ev| {
-        ev.iter().any(|e| matches!(e, Event::Flushed(got) if *got == id))
+        ev.iter()
+            .any(|e| matches!(e, Event::Flushed(got) if *got == id))
     });
     let outputs: Vec<i64> = events
         .iter()

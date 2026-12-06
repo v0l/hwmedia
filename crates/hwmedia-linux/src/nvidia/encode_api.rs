@@ -8,7 +8,7 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
     NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_DEVICE_TYPE, NV_ENC_INITIALIZE_PARAMS,
     NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_PIC_PARAMS, NV_ENC_PRESET_CONFIG,
-    NV_ENC_RECONFIGURE_PARAMS, NV_ENC_TUNING_INFO,
+    NV_ENC_TUNING_INFO,
 };
 
 type Status = u32;
@@ -21,8 +21,7 @@ type GuidCountFor = unsafe extern "C" fn(*mut c_void, GUID, *mut u32) -> Status;
 type GuidListFor = unsafe extern "C" fn(*mut c_void, GUID, *mut GUID, u32, *mut u32) -> Status;
 type InputFormats =
     unsafe extern "C" fn(*mut c_void, GUID, *mut NV_ENC_BUFFER_FORMAT, u32, *mut u32) -> Status;
-type GetCaps =
-    unsafe extern "C" fn(*mut c_void, GUID, *mut NV_ENC_CAPS_PARAM, *mut i32) -> Status;
+type GetCaps = unsafe extern "C" fn(*mut c_void, GUID, *mut NV_ENC_CAPS_PARAM, *mut i32) -> Status;
 type PresetEx = unsafe extern "C" fn(
     *mut c_void,
     GUID,
@@ -31,7 +30,6 @@ type PresetEx = unsafe extern "C" fn(
     *mut NV_ENC_PRESET_CONFIG,
 ) -> Status;
 type Initialize = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_INITIALIZE_PARAMS) -> Status;
-type Reconfigure = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_RECONFIGURE_PARAMS) -> Status;
 type CreateInput = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_CREATE_INPUT_BUFFER) -> Status;
 type DestroyBuffer = unsafe extern "C" fn(*mut c_void, *mut c_void) -> Status;
 type CreateBitstream =
@@ -44,8 +42,14 @@ type MaxVersion = unsafe extern "C" fn(*mut u32) -> Status;
 type CreateInstance = unsafe extern "C" fn(*mut NV_ENCODE_API_FUNCTION_LIST) -> Status;
 
 pub const NV_ENC_SUCCESS: u32 = 0;
-pub const NV_ENC_ERR_NEED_MORE_INPUT: u32 = 17;
-pub const NV_ENC_ERR_ENCODER_BUSY: u32 = 18;
+
+pub const ENCODE_LIBRARIES: &[&str] = &["libnvidia-encode.so.1", "libnvidia-encode.so"];
+
+pub fn library_loads(names: &[&str]) -> bool {
+    names
+        .iter()
+        .any(|name| unsafe { libloading::Library::new(*name) }.is_ok())
+}
 
 pub struct EncodeApi {
     pub open_session_ex: OpenSessionEx,
@@ -58,7 +62,6 @@ pub struct EncodeApi {
     pub caps: GetCaps,
     pub preset_ex: PresetEx,
     pub initialize: Initialize,
-    pub reconfigure: Reconfigure,
     pub create_input: CreateInput,
     pub destroy_input: DestroyBuffer,
     pub create_bitstream: CreateBitstream,
@@ -78,11 +81,20 @@ unsafe fn erase<T: Copy, U>(f: Option<T>) -> Option<U> {
 impl EncodeApi {
     pub fn get() -> Result<&'static EncodeApi, String> {
         static API: OnceLock<Result<EncodeApi, String>> = OnceLock::new();
-        API.get_or_init(Self::load).as_ref().map_err(Clone::clone)
+        API.get_or_init(|| Self::load(ENCODE_LIBRARIES))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
-    fn load() -> Result<EncodeApi, String> {
-        let library = ["libnvidia-encode.so.1", "libnvidia-encode.so"]
+    pub fn get_from(names: &[&str]) -> Result<&'static EncodeApi, String> {
+        if names == ENCODE_LIBRARIES {
+            return Self::get();
+        }
+        Self::load(names).map(|api| &*Box::leak(Box::new(api)))
+    }
+
+    fn load(names: &[&str]) -> Result<EncodeApi, String> {
+        let library = names
             .iter()
             .find_map(|name| unsafe { libloading::Library::new(*name) }.ok())
             .ok_or_else(|| "libnvidia-encode is not installed".to_string())?;
@@ -100,7 +112,9 @@ impl EncodeApi {
         let mut version = 0u32;
         let status = unsafe { max_version(&mut version) };
         if status != NV_ENC_SUCCESS {
-            return Err(format!("NvEncodeAPIGetMaxSupportedVersion returned {status}"));
+            return Err(format!(
+                "NvEncodeAPIGetMaxSupportedVersion returned {status}"
+            ));
         }
         if (version >> 4, version & 0xf) < (NVENCAPI_MAJOR_VERSION, NVENCAPI_MINOR_VERSION) {
             return Err(format!(
@@ -136,7 +150,6 @@ impl EncodeApi {
             caps: pick!(nvEncGetEncodeCaps),
             preset_ex: pick!(nvEncGetEncodePresetConfigEx),
             initialize: pick!(nvEncInitializeEncoder),
-            reconfigure: pick!(nvEncReconfigureEncoder),
             create_input: pick!(nvEncCreateInputBuffer),
             destroy_input: pick!(nvEncDestroyInputBuffer),
             create_bitstream: pick!(nvEncCreateBitstreamBuffer),
@@ -188,8 +201,7 @@ impl Session {
 
     pub fn encode_guids(&self) -> Vec<GUID> {
         let mut count = 0u32;
-        if unsafe { (self.api.guid_count)(self.handle, &mut count) } != NV_ENC_SUCCESS
-            || count == 0
+        if unsafe { (self.api.guid_count)(self.handle, &mut count) } != NV_ENC_SUCCESS || count == 0
         {
             return Vec::new();
         }

@@ -6,18 +6,18 @@ use hwmedia_core::{
     ProfileCaps, RateControl,
 };
 use kodecs_nvenc::cuvid::Api as CuvidApi;
-use kodecs_nvenc::sys::cuviddec::{
-    cudaVideoChromaFormat, cudaVideoCodec, CUVIDDECODECAPS,
-};
+use kodecs_nvenc::sys::cuviddec::{cudaVideoChromaFormat, cudaVideoCodec, CUVIDDECODECAPS};
 use kodecs_nvenc::sys::nvEncodeAPI::{
-    GUID, NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_CAPS, NV_ENC_CODEC_AV1_GUID,
-    NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_H264_PROFILE_BASELINE_GUID,
-    NV_ENC_H264_PROFILE_HIGH_444_GUID, NV_ENC_H264_PROFILE_HIGH_GUID,
-    NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID,
+    GUID, NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_CAPS, NV_ENC_CODEC_AV1_GUID, NV_ENC_CODEC_H264_GUID,
+    NV_ENC_CODEC_HEVC_GUID, NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_HIGH_444_GUID,
+    NV_ENC_H264_PROFILE_HIGH_GUID, NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID,
     NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID,
 };
 
-use super::encode_api::{EncodeApi, Session};
+use super::encode_api::{library_loads, EncodeApi, Session, ENCODE_LIBRARIES};
+
+const NV12_FORMAT: u32 = 0x1;
+const P010_FORMAT: u32 = 0x10000;
 
 pub(crate) fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 && a.Data4 == b.Data4
@@ -61,9 +61,17 @@ const CHROMAS: [ChromaFormat; 4] = [
 ];
 const DEPTHS: [u8; 3] = [8, 10, 12];
 
-pub(crate) fn driver_present() -> bool {
-    unsafe { cudarc::driver::sys::is_culib_present() }
+pub(crate) struct Libraries<'a> {
+    pub cuda: &'a [&'a str],
+    pub cuvid: &'a [&'a str],
+    pub encode: &'a [&'a str],
 }
+
+pub(crate) const SYSTEM_LIBRARIES: Libraries<'static> = Libraries {
+    cuda: &["libcuda.so.1", "libcuda.so"],
+    cuvid: &["libnvcuvid.so.1", "libnvcuvid.so"],
+    encode: ENCODE_LIBRARIES,
+};
 
 pub struct Nvidia {
     pub(crate) context: Arc<CudaContext>,
@@ -74,14 +82,26 @@ pub struct Nvidia {
 
 impl Nvidia {
     pub fn probe(ordinal: usize) -> Result<Self, Error> {
-        if !driver_present() {
-            return Err(Error::no_hardware("the NVIDIA driver library is not installed"));
+        Self::probe_with(ordinal, &SYSTEM_LIBRARIES)
+    }
+
+    pub(crate) fn probe_with(ordinal: usize, libraries: &Libraries) -> Result<Self, Error> {
+        if !library_loads(libraries.cuda) {
+            return Err(Error::no_hardware(
+                "the NVIDIA driver library is not installed",
+            ));
         }
         let context = CudaContext::new(ordinal).map_err(|e| {
-            Error::no_hardware(format!("no usable NVIDIA device at ordinal {ordinal}: {e:?}"))
+            Error::no_hardware(format!(
+                "no usable NVIDIA device at ordinal {ordinal}: {e:?}"
+            ))
         })?;
-        let encode = EncodeApi::get().ok();
-        let decode = CuvidApi::get().ok();
+        let encode = EncodeApi::get_from(libraries.encode).ok();
+        let decode = if library_loads(libraries.cuvid) {
+            CuvidApi::get().ok()
+        } else {
+            None
+        };
         if encode.is_none() && decode.is_none() {
             return Err(Error::no_hardware(
                 "the NVIDIA driver has neither NVENC nor NVDEC libraries",
@@ -109,7 +129,12 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
         let Some(cu_codec) = cuvid_codec(&codec) else {
             continue;
         };
-        let mut entry = CodecCaps::new(Media::Video, Direction::Decode, codec, Implementation::Hardware);
+        let mut entry = CodecCaps::new(
+            Media::Video,
+            Direction::Decode,
+            codec,
+            Implementation::Hardware,
+        );
         let mut found = false;
         for chroma in CHROMAS {
             for depth in DEPTHS {
@@ -193,7 +218,12 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
         if !guids.iter().any(|g| guid_eq(g, &guid)) {
             continue;
         }
-        let mut entry = CodecCaps::new(Media::Video, Direction::Encode, codec.clone(), Implementation::Hardware);
+        let mut entry = CodecCaps::new(
+            Media::Video,
+            Direction::Encode,
+            codec.clone(),
+            Implementation::Hardware,
+        );
         let cap = |c: NV_ENC_CAPS| session.cap(guid, c).unwrap_or(0);
         entry.max_width = cap(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MAX).max(0) as u32;
         entry.max_height = cap(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MAX).max(0) as u32;
@@ -207,8 +237,16 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
             })
             .collect();
         entry.bit_depths = vec![8];
-        if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0 {
+        let formats = session.input_formats(guid);
+        let has_format = |f: u32| formats.is_empty() || formats.contains(&f);
+        if !has_format(NV12_FORMAT) {
+            entry.bit_depths.clear();
+        }
+        if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0 && has_format(P010_FORMAT) {
             entry.bit_depths.push(10);
+        }
+        if entry.bit_depths.is_empty() {
+            continue;
         }
         entry.chroma_formats = vec![ChromaFormat::Yuv420];
         if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0 {
@@ -222,8 +260,8 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
         if modes & 0x2 != 0 {
             entry.rate_control.push(RateControl::Cbr);
         }
-        entry.max_temporal_layers = cap(NV_ENC_CAPS::NV_ENC_CAPS_NUM_MAX_TEMPORAL_LAYERS)
-            .clamp(0, 255) as u8;
+        entry.max_temporal_layers =
+            cap(NV_ENC_CAPS::NV_ENC_CAPS_NUM_MAX_TEMPORAL_LAYERS).clamp(0, 255) as u8;
         entry.low_latency = true;
         entry.max_instances = 0;
         out.push(entry);

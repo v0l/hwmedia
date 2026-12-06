@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cudarc::driver::sys::{cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D};
 use cudarc::driver::CudaContext;
 use hwmedia_core::{
-    Chunk, ChromaFormat, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer,
+    ChromaFormat, Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer,
     OutputFormat, OutputPreference, Packaging, PixelFormat, Plane, SideData, SubmitError,
     VideoDecoderConfig, VideoFrame,
 };
@@ -15,7 +15,7 @@ use kodecs_nvenc::sys::cuviddec::{
     cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECREATEINFO, CUVIDPICPARAMS, CUVIDPROCPARAMS,
 };
 use kodecs_nvenc::sys::nvcuvid::{
-    CUvideoparser, CUvideopacketflags, CUVIDEOFORMAT, CUVIDPARSERDISPINFO, CUVIDPARSERPARAMS,
+    CUvideopacketflags, CUvideoparser, CUVIDEOFORMAT, CUVIDPARSERDISPINFO, CUVIDPARSERPARAMS,
     CUVIDSOURCEDATAPACKET,
 };
 
@@ -38,7 +38,10 @@ pub(crate) fn open(
     let codec = cuvid_codec(&config.codec)
         .ok_or_else(|| Error::unsupported(Layer::Backend, "codec has no NVDEC id"))?;
     if config.packaging != Packaging::AnnexB
-        && matches!(config.codec, hwmedia_core::Codec::H264 | hwmedia_core::Codec::Hevc)
+        && matches!(
+            config.codec,
+            hwmedia_core::Codec::H264 | hwmedia_core::Codec::Hevc
+        )
     {
         return Err(Error::unsupported(
             Layer::Backend,
@@ -71,8 +74,11 @@ pub(crate) fn open(
         ));
     }
     let (ready_tx, ready_rx) = mpsc::channel();
-    let worker = Worker::spawn(INPUT_CAPACITY, OUTPUT_CAPACITY, true, move |link| {
-        match context.bind_to_thread() {
+    let worker = Worker::spawn(
+        INPUT_CAPACITY,
+        OUTPUT_CAPACITY,
+        true,
+        move |link| match context.bind_to_thread() {
             Ok(()) => {
                 let _ = ready_tx.send(Ok(()));
                 run(api, context, codec, config, link);
@@ -80,8 +86,8 @@ pub(crate) fn open(
             Err(e) => {
                 let _ = ready_tx.send(Err(Error::platform(0, format!("CUDA context: {e:?}"))));
             }
-        }
-    })?;
+        },
+    )?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(Box::new(NvDecoder { worker })),
         Ok(Err(e)) => Err(e),
@@ -167,7 +173,7 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.ulWidth = u64::from(format.coded_width);
     info.ulHeight = u64::from(format.coded_height);
     info.ulNumDecodeSurfaces = surfaces;
-    info.CodecType = format.codec;
+    info.CodecType = ctx.codec;
     info.ChromaFormat = format.chroma_format;
     info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
     info.bitDepthMinus8 = u64::from(format.bit_depth_luma_minus8);
@@ -222,7 +228,6 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
             color: ctx.color,
         }),
     );
-    let _ = format.codec;
     surfaces as i32
 }
 
@@ -276,19 +281,40 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, E
     let mut device = 0u64;
     let mut pitch = 0u32;
     let status = unsafe {
-        (ctx.api.map_video_frame)(ctx.decoder, disp.picture_index, &mut device, &mut pitch, &mut params)
+        (ctx.api.map_video_frame)(
+            ctx.decoder,
+            disp.picture_index,
+            &mut device,
+            &mut pitch,
+            &mut params,
+        )
     };
     if status.0 != 0 {
-        return Err(Error::platform(i64::from(status.0), "cuvidMapVideoFrame64 failed"));
+        return Err(Error::platform(
+            i64::from(status.0),
+            "cuvidMapVideoFrame64 failed",
+        ));
     }
     let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
     let row_bytes = width as usize * bytes;
     let mut luma = vec![0u8; row_bytes * height as usize];
     let chroma_rows = (height as usize).div_ceil(2);
     let mut chroma = vec![0u8; row_bytes * chroma_rows];
-    let luma_ok = copy_plane(device, pitch as usize, &mut luma, row_bytes, height as usize);
+    let luma_ok = copy_plane(
+        device,
+        pitch as usize,
+        &mut luma,
+        row_bytes,
+        height as usize,
+    );
     let chroma_device = device + u64::from(pitch) * u64::from(ctx.surface_height);
-    let chroma_ok = copy_plane(chroma_device, pitch as usize, &mut chroma, row_bytes, chroma_rows);
+    let chroma_ok = copy_plane(
+        chroma_device,
+        pitch as usize,
+        &mut chroma,
+        row_bytes,
+        chroma_rows,
+    );
     unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
     luma_ok?;
     chroma_ok?;
@@ -340,7 +366,10 @@ fn copy_plane(
     if result == CUresult::CUDA_SUCCESS {
         Ok(())
     } else {
-        Err(Error::platform(result as i64, "cuMemcpy2D from the decoded surface failed"))
+        Err(Error::platform(
+            result as i64,
+            "cuMemcpy2D from the decoded surface failed",
+        ))
     }
 }
 
@@ -382,7 +411,10 @@ impl Pipeline {
         let mut parser = std::ptr::null_mut();
         let status = unsafe { (api.create_video_parser)(&mut parser, &mut params) };
         if status.0 != 0 {
-            return Err(Error::platform(i64::from(status.0), "cuvidCreateVideoParser failed"));
+            return Err(Error::platform(
+                i64::from(status.0),
+                "cuvidCreateVideoParser failed",
+            ));
         }
         Ok(Self { ctx, parser })
     }
@@ -402,7 +434,10 @@ impl Pipeline {
             return Ok(());
         }
         if status.0 != 0 {
-            return Err(Error::platform(i64::from(status.0), "cuvidParseVideoData failed"));
+            return Err(Error::platform(
+                i64::from(status.0),
+                "cuvidParseVideoData failed",
+            ));
         }
         Ok(())
     }
@@ -452,10 +487,7 @@ fn run(
     let mut submitted = 0u64;
     let mut failed = false;
     let mut active = false;
-    loop {
-        let Some(taken) = link.take(!active) else {
-            break;
-        };
+    while let Some(taken) = link.take(!active) {
         let Some(Taken {
             command,
             generation,

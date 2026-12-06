@@ -1,9 +1,9 @@
 use hwmedia_core::{
-    Backend, Capabilities, Direction, Error, Media, VideoDecoder, VideoDecoderConfig,
-    VideoEncoder, VideoEncoderConfig,
+    Backend, Capabilities, Direction, Error, Media, VideoDecoder, VideoDecoderConfig, VideoEncoder,
+    VideoEncoderConfig,
 };
 
-use super::probe::Nvidia;
+use super::probe::{Libraries, Nvidia};
 
 pub const DEFAULT_ORDINAL: usize = 0;
 
@@ -14,6 +14,25 @@ pub struct NvidiaBackend {
 impl NvidiaBackend {
     pub fn probe() -> Result<Self, Error> {
         Self::probe_ordinal(ordinal_from_env())
+    }
+
+    #[doc(hidden)]
+    pub fn probe_with_libraries(
+        ordinal: usize,
+        cuda: &[&str],
+        cuvid: &[&str],
+        encode: &[&str],
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            nvidia: Nvidia::probe_with(
+                ordinal,
+                &Libraries {
+                    cuda,
+                    cuvid,
+                    encode,
+                },
+            )?,
+        })
     }
 
     pub fn probe_ordinal(ordinal: usize) -> Result<Self, Error> {
@@ -39,26 +58,26 @@ impl Backend for NvidiaBackend {
         self.nvidia.capabilities.clone()
     }
 
-    fn open_video_decoder(
-        &self,
-        config: VideoDecoderConfig,
-    ) -> Result<Box<VideoDecoder>, Error> {
+    fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>, Error> {
         self.nvidia
             .capabilities
             .check(Media::Video, Direction::Decode, &config)?;
-        let api = self.nvidia.decode.ok_or_else(|| Error::no_hardware("NVDEC is not available"))?;
+        let api = self
+            .nvidia
+            .decode
+            .ok_or_else(|| Error::no_hardware("NVDEC is not available"))?;
         let decoder = super::decoder::open(api, self.nvidia.context.clone(), config)?;
         Ok(decoder)
     }
 
-    fn open_video_encoder(
-        &self,
-        config: VideoEncoderConfig,
-    ) -> Result<Box<VideoEncoder>, Error> {
+    fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>, Error> {
         self.nvidia
             .capabilities
             .check(Media::Video, Direction::Encode, &config)?;
-        let api = self.nvidia.encode.ok_or_else(|| Error::no_hardware("NVENC is not available"))?;
+        let api = self
+            .nvidia
+            .encode
+            .ok_or_else(|| Error::no_hardware("NVENC is not available"))?;
         let encoder = super::encoder::open(api, self.nvidia.context.clone(), config)?;
         Ok(encoder)
     }

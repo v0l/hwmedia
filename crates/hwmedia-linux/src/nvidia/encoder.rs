@@ -8,14 +8,13 @@ use hwmedia_core::{
     SubmitError, VideoEncoderConfig, VideoEncoderInput,
 };
 use kodecs_nvenc::sys::nvEncodeAPI::{
-    NV_ENC_BUFFER_FORMAT, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
-    NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LOCK_BITSTREAM_VER,
-    NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_PARAMS_RC_MODE, NV_ENC_PIC_FLAGS, NV_ENC_PIC_PARAMS_VER,
-    NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE, NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER,
-    NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO, NV_ENC_CREATE_BITSTREAM_BUFFER,
-    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_INITIALIZE_PARAMS, NV_ENC_LOCK_BITSTREAM,
-    NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_PIC_PARAMS, NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID,
-    NVENC_INFINITE_GOPLENGTH,
+    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID,
+    NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER, NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
+    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_INITIALIZE_PARAMS,
+    NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_BITSTREAM_VER,
+    NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_PARAMS_RC_MODE,
+    NV_ENC_PIC_FLAGS, NV_ENC_PIC_PARAMS, NV_ENC_PIC_PARAMS_VER, NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE,
+    NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO,
 };
 
 use super::encode_api::{EncodeApi, Session, NV_ENC_SUCCESS};
@@ -51,17 +50,21 @@ pub(crate) fn open(
     };
     let (ready_tx, ready_rx) = mpsc::channel();
     let (width, height) = (config.width, config.height);
-    let worker = Worker::spawn(INPUT_CAPACITY, OUTPUT_CAPACITY, false, move |link| {
-        match Engine::start(api, context, &config) {
-            Ok(engine) => {
-                let _ = ready_tx.send(Ok(()));
-                engine.run(link);
-            }
-            Err(e) => {
-                let _ = ready_tx.send(Err(e));
-            }
-        }
-    })?;
+    let worker =
+        Worker::spawn(
+            INPUT_CAPACITY,
+            OUTPUT_CAPACITY,
+            false,
+            move |link| match Engine::start(api, context, &config) {
+                Ok(engine) => {
+                    let _ = ready_tx.send(Ok(()));
+                    engine.run(link);
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            },
+        )?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(Box::new(NvEncoder {
             worker,
@@ -198,7 +201,10 @@ struct Engine {
 unsafe impl Send for Engine {}
 
 fn nv_error(what: &str, status: u32) -> Error {
-    Error::platform(i64::from(status), format!("{what} returned NVENC status {status}"))
+    Error::platform(
+        i64::from(status),
+        format!("{what} returned NVENC status {status}"),
+    )
 }
 
 impl Engine {
@@ -217,14 +223,23 @@ impl Engine {
         } else {
             NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12
         };
-        let codec_guid = codec_guid(&config.codec)
-            .ok_or_else(|| Error::unsupported(hwmedia_core::Layer::Backend, "codec has no NVENC id"))?;
+        let codec_guid = codec_guid(&config.codec).ok_or_else(|| {
+            Error::unsupported(hwmedia_core::Layer::Backend, "codec has no NVENC id")
+        })?;
         let tuning = NV_ENC_TUNING_INFO::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-        let mut preset: NV_ENC_PRESET_CONFIG = Default::default();
-        preset.version = NV_ENC_PRESET_CONFIG_VER;
+        let mut preset = NV_ENC_PRESET_CONFIG {
+            version: NV_ENC_PRESET_CONFIG_VER,
+            ..Default::default()
+        };
         preset.presetCfg.version = NV_ENC_CONFIG_VER;
         let status = unsafe {
-            (api.preset_ex)(session.handle, codec_guid, NV_ENC_PRESET_P1_GUID, tuning, &mut preset)
+            (api.preset_ex)(
+                session.handle,
+                codec_guid,
+                NV_ENC_PRESET_P1_GUID,
+                tuning,
+                &mut preset,
+            )
         };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncGetEncodePresetConfigEx", status));
@@ -233,7 +248,10 @@ impl Engine {
         cfg.version = NV_ENC_CONFIG_VER;
         cfg.profileGUID = match config.profile {
             Some(p) => profile_guid(&config.codec, p).ok_or_else(|| {
-                Error::unsupported(hwmedia_core::Layer::Capability, format!("profile {p} is not known"))
+                Error::unsupported(
+                    hwmedia_core::Layer::Capability,
+                    format!("profile {p} is not known"),
+                )
             })?,
             None if ten_bit && config.codec == Codec::Hevc => {
                 profile_guid(&config.codec, 2).expect("main10 is known")
@@ -241,7 +259,11 @@ impl Engine {
             None => NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID,
         };
         let gop = config.key_interval.unwrap_or(NVENC_INFINITE_GOPLENGTH);
-        cfg.gopLength = if gop == 0 { NVENC_INFINITE_GOPLENGTH } else { gop };
+        cfg.gopLength = if gop == 0 {
+            NVENC_INFINITE_GOPLENGTH
+        } else {
+            gop
+        };
         cfg.frameIntervalP = 1;
         let fps = (config.frame_rate_num / config.frame_rate_den.max(1)).max(1);
         let rc = &mut cfg.rcParams;
@@ -298,36 +320,42 @@ impl Engine {
                 _ => {}
             }
         }
-        let mut init: NV_ENC_INITIALIZE_PARAMS = Default::default();
-        init.version = NV_ENC_INITIALIZE_PARAMS_VER;
-        init.encodeGUID = codec_guid;
-        init.presetGUID = NV_ENC_PRESET_P1_GUID;
-        init.tuningInfo = tuning;
-        init.encodeWidth = config.width;
-        init.encodeHeight = config.height;
-        init.darWidth = config.width;
-        init.darHeight = config.height;
-        init.frameRateNum = config.frame_rate_num;
-        init.frameRateDen = config.frame_rate_den;
-        init.enablePTD = 1;
-        init.bufferFormat = buffer_format;
-        init.encodeConfig = &mut *cfg;
+        let mut init = NV_ENC_INITIALIZE_PARAMS {
+            version: NV_ENC_INITIALIZE_PARAMS_VER,
+            encodeGUID: codec_guid,
+            presetGUID: NV_ENC_PRESET_P1_GUID,
+            tuningInfo: tuning,
+            encodeWidth: config.width,
+            encodeHeight: config.height,
+            darWidth: config.width,
+            darHeight: config.height,
+            frameRateNum: config.frame_rate_num,
+            frameRateDen: config.frame_rate_den,
+            enablePTD: 1,
+            bufferFormat: buffer_format,
+            encodeConfig: &mut *cfg,
+            ..Default::default()
+        };
         let status = unsafe { (api.initialize)(session.handle, &mut init) };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncInitializeEncoder", status));
         }
 
-        let mut input_params: NV_ENC_CREATE_INPUT_BUFFER = Default::default();
-        input_params.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
-        input_params.width = config.width;
-        input_params.height = config.height;
-        input_params.bufferFmt = buffer_format;
+        let mut input_params = NV_ENC_CREATE_INPUT_BUFFER {
+            version: NV_ENC_CREATE_INPUT_BUFFER_VER,
+            width: config.width,
+            height: config.height,
+            bufferFmt: buffer_format,
+            ..Default::default()
+        };
         let status = unsafe { (api.create_input)(session.handle, &mut input_params) };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncCreateInputBuffer", status));
         }
-        let mut output_params: NV_ENC_CREATE_BITSTREAM_BUFFER = Default::default();
-        output_params.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+        let mut output_params = NV_ENC_CREATE_BITSTREAM_BUFFER {
+            version: NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
+            ..Default::default()
+        };
         let status = unsafe { (api.create_bitstream)(session.handle, &mut output_params) };
         if status != NV_ENC_SUCCESS {
             unsafe { (api.destroy_input)(session.handle, input_params.inputBuffer) };
@@ -386,14 +414,19 @@ impl Engine {
         let api = self.session.api;
         let handle = self.session.handle;
         let FrameData::Cpu { planes, .. } = &input.frame.data else {
-            return Err(Error::unsupported(hwmedia_core::Layer::Backend, "native frame"));
+            return Err(Error::unsupported(
+                hwmedia_core::Layer::Backend,
+                "native frame",
+            ));
         };
         let view = planes_view(planes, self.width, self.height, self.bytes)
             .ok_or_else(|| Error::invalid_config("frame planes are too small"))?;
 
-        let mut lock: NV_ENC_LOCK_INPUT_BUFFER = Default::default();
-        lock.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
-        lock.inputBuffer = self.input;
+        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
+            version: NV_ENC_LOCK_INPUT_BUFFER_VER,
+            inputBuffer: self.input,
+            ..Default::default()
+        };
         let status = unsafe { (api.lock_input)(handle, &mut lock) };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncLockInputBuffer", status));
@@ -410,7 +443,11 @@ impl Engine {
             for row in 0..height.div_ceil(2) {
                 let src =
                     &view.chroma[row * view.chroma_stride..row * view.chroma_stride + row_bytes];
-                std::ptr::copy_nonoverlapping(src.as_ptr(), base.add((height + row) * pitch), row_bytes);
+                std::ptr::copy_nonoverlapping(
+                    src.as_ptr(),
+                    base.add((height + row) * pitch),
+                    row_bytes,
+                );
             }
             (api.unlock_input)(handle, self.input);
         }
@@ -420,33 +457,40 @@ impl Engine {
             flags |= NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_FORCEIDR as u32
                 | NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS as u32;
         }
-        let mut pic: NV_ENC_PIC_PARAMS = Default::default();
-        pic.version = NV_ENC_PIC_PARAMS_VER;
-        pic.inputWidth = self.width;
-        pic.inputHeight = self.height;
-        pic.inputPitch = pitch as u32;
-        pic.encodePicFlags = flags;
-        pic.inputTimeStamp = input.frame.pts_us as u64;
-        pic.inputBuffer = self.input;
-        pic.outputBitstream = self.output;
-        pic.bufferFmt = self.buffer_format;
-        pic.pictureStruct = NV_ENC_PIC_STRUCT::NV_ENC_PIC_STRUCT_FRAME;
+        let mut pic = NV_ENC_PIC_PARAMS {
+            version: NV_ENC_PIC_PARAMS_VER,
+            inputWidth: self.width,
+            inputHeight: self.height,
+            inputPitch: pitch as u32,
+            encodePicFlags: flags,
+            inputTimeStamp: input.frame.pts_us as u64,
+            inputBuffer: self.input,
+            outputBitstream: self.output,
+            bufferFmt: self.buffer_format,
+            pictureStruct: NV_ENC_PIC_STRUCT::NV_ENC_PIC_STRUCT_FRAME,
+            ..Default::default()
+        };
         let status = unsafe { (api.encode)(handle, &mut pic) };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncEncodePicture", status));
         }
         self.force_idr = false;
 
-        let mut out: NV_ENC_LOCK_BITSTREAM = Default::default();
-        out.version = NV_ENC_LOCK_BITSTREAM_VER;
-        out.outputBitstream = self.output;
+        let mut out = NV_ENC_LOCK_BITSTREAM {
+            version: NV_ENC_LOCK_BITSTREAM_VER,
+            outputBitstream: self.output,
+            ..Default::default()
+        };
         let status = unsafe { (api.lock_bitstream)(handle, &mut out) };
         if status != NV_ENC_SUCCESS {
             return Err(nv_error("nvEncLockBitstream", status));
         }
         let data = unsafe {
-            std::slice::from_raw_parts(out.bitstreamBufferPtr.cast::<u8>(), out.bitstreamSizeInBytes as usize)
-                .to_vec()
+            std::slice::from_raw_parts(
+                out.bitstreamBufferPtr.cast::<u8>(),
+                out.bitstreamSizeInBytes as usize,
+            )
+            .to_vec()
         };
         let key = out.pictureType == NV_ENC_PIC_TYPE::NV_ENC_PIC_TYPE_IDR;
         let pts = out.outputTimeStamp as i64;
@@ -459,9 +503,11 @@ impl Engine {
     fn release(self) {
         let api = self.session.api;
         let _ = self.session.context.bind_to_thread();
-        let mut eos: NV_ENC_PIC_PARAMS = Default::default();
-        eos.version = NV_ENC_PIC_PARAMS_VER;
-        eos.encodePicFlags = NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_EOS as u32;
+        let mut eos = NV_ENC_PIC_PARAMS {
+            version: NV_ENC_PIC_PARAMS_VER,
+            encodePicFlags: NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_EOS as u32,
+            ..Default::default()
+        };
         unsafe {
             (api.encode)(self.session.handle, &mut eos);
             (api.destroy_input)(self.session.handle, self.input);

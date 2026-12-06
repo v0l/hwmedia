@@ -157,11 +157,7 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
         })
     }
 
-    pub fn submit(
-        &self,
-        input: I,
-        is_key: impl FnOnce(&I) -> bool,
-    ) -> Result<(), SubmitError<I>> {
+    pub fn submit(&self, input: I, is_key: impl FnOnce(&I) -> bool) -> Result<(), SubmitError<I>> {
         let mut state = self.shared.lock();
         if state.closed {
             return Err(SubmitError::Failed(
