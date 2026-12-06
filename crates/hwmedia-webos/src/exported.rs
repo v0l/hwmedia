@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_uint, CStr, CString};
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::sync::Arc;
 
 use libloading::Library;
@@ -8,6 +8,9 @@ use hwmedia_core::{Error, Layer, Result};
 pub const SDL_INIT_VIDEO: c_uint = 0x0000_0020;
 pub const SDL_LIBRARY_ENV: &str = "HWMEDIA_WEBOS_SDL";
 pub const SDL_LIBRARY_NAMES: [&str; 2] = ["libSDL2-2.0.so.0", "libSDL2.so"];
+
+const SDL_WINDOW_HIDDEN: c_uint = 0x0000_0008;
+const SDL_WINDOWPOS_UNDEFINED: c_int = 0x1FFF_0000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,9 @@ type ErrorFn = unsafe extern "C" fn() -> *const c_char;
 type CreateFn = unsafe extern "C" fn(c_int) -> *const c_char;
 type SetFn = unsafe extern "C" fn(*const c_char, *const Rect, *const Rect);
 type DestroyFn = unsafe extern "C" fn(*const c_char);
+type WindowFn =
+    unsafe extern "C" fn(*const c_char, c_int, c_int, c_int, c_int, c_uint) -> *mut c_void;
+type WindowDestroyFn = unsafe extern "C" fn(*mut c_void);
 
 pub struct Sdl {
     init: InitFn,
@@ -32,6 +38,8 @@ pub struct Sdl {
     create: CreateFn,
     set: SetFn,
     destroy: DestroyFn,
+    create_window: WindowFn,
+    destroy_window: WindowDestroyFn,
     _lib: Library,
 }
 
@@ -51,6 +59,62 @@ fn required<T: Copy>(lib: &Library, name: &str, path: &str) -> Result<T> {
             format!("{path} has no {name}, so it is not the webOS SDL"),
         )
     })
+}
+
+extern "C" {
+    fn fork() -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn _exit(code: c_int) -> !;
+}
+
+fn probe_child(candidates: &[String]) -> c_int {
+    let Ok(sdl) = Sdl::open(candidates) else {
+        return 1;
+    };
+    match ExportedWindow::create(Arc::new(sdl)) {
+        Ok(window) => {
+            drop(window);
+            0
+        }
+        Err(_) => 2,
+    }
+}
+
+fn display_socket() -> String {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    format!("{dir}/{name}")
+}
+
+pub fn preflight(candidates: &[String]) -> Result<()> {
+    let socket = display_socket();
+    let pid = unsafe { fork() };
+    if pid < 0 {
+        return Err(Error::platform(
+            i64::from(pid),
+            "fork for the SDL probe failed",
+        ));
+    }
+    if pid == 0 {
+        let code = probe_child(candidates);
+        unsafe { _exit(code) };
+    }
+    let mut status: c_int = 0;
+    let waited = unsafe { waitpid(pid, &mut status, 0) };
+    if waited != pid {
+        return Err(Error::platform(0, "waiting for the SDL probe failed"));
+    }
+    let signal = status & 0x7f;
+    if signal != 0 {
+        return Err(Error::unsupported(
+            Layer::Backend,
+            format!(
+                "the webOS SDL crashed (signal {signal}) while creating a window on {socket}; \
+                 the process is probably not registered as a webOS app with the shell"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn candidates() -> Vec<String> {
@@ -83,6 +147,8 @@ impl Sdl {
             create: required(&lib, "SDL_webOSCreateExportedWindow", path)?,
             set: required(&lib, "SDL_webOSSetExportedWindow", path)?,
             destroy: required(&lib, "SDL_webOSDestroyExportedWindow", path)?,
+            create_window: required(&lib, "SDL_CreateWindow", path)?,
+            destroy_window: required(&lib, "SDL_DestroyWindow", path)?,
             _lib: lib,
         };
         let code = unsafe { (sdl.init)(SDL_INIT_VIDEO) };
@@ -119,21 +185,42 @@ impl Drop for Sdl {
 pub struct ExportedWindow {
     sdl: Arc<Sdl>,
     id: String,
+    host: *mut c_void,
 }
+
+unsafe impl Send for ExportedWindow {}
 
 impl ExportedWindow {
     pub fn create(sdl: Arc<Sdl>) -> Result<Self> {
-        let raw = unsafe { (sdl.create)(0) };
-        if raw.is_null() {
+        let host = unsafe {
+            (sdl.create_window)(
+                c"hwmedia".as_ptr(),
+                SDL_WINDOWPOS_UNDEFINED,
+                SDL_WINDOWPOS_UNDEFINED,
+                1920,
+                1080,
+                SDL_WINDOW_HIDDEN,
+            )
+        };
+        if host.is_null() {
             return Err(Error::platform(
                 0,
-                format!("SDL_webOSCreateExportedWindow failed: {}", sdl.error_text()),
+                format!("SDL_CreateWindow failed: {}", sdl.error_text()),
+            ));
+        }
+        let raw = unsafe { (sdl.create)(0) };
+        if raw.is_null() {
+            let text = sdl.error_text();
+            unsafe { (sdl.destroy_window)(host) };
+            return Err(Error::platform(
+                0,
+                format!("SDL_webOSCreateExportedWindow failed: {text}"),
             ));
         }
         let id = unsafe { CStr::from_ptr(raw) }
             .to_string_lossy()
             .into_owned();
-        Ok(Self { sdl, id })
+        Ok(Self { sdl, id, host })
     }
 
     pub fn id(&self) -> &str {
@@ -153,5 +240,6 @@ impl Drop for ExportedWindow {
         if let Ok(id) = CString::new(self.id.as_str()) {
             unsafe { (self.sdl.destroy)(id.as_ptr()) };
         }
+        unsafe { (self.sdl.destroy_window)(self.host) };
     }
 }

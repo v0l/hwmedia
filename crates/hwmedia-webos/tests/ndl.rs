@@ -393,6 +393,7 @@ fn v2_without_a_window_id_creates_and_owns_an_exported_window() {
         sdl_log,
         vec![
             "SDL_Init 0x20",
+            "SDL_CreateWindow hwmedia 1920x1080 0x8",
             "SDL_webOSCreateExportedWindow 0",
             "SDL_webOSSetExportedWindow fake-window-1 src=0,0 1920x1080 dst=0,0 1920x1080"
         ]
@@ -413,7 +414,10 @@ fn v2_without_a_window_id_creates_and_owns_an_exported_window() {
     drop(video);
     assert_eq!(
         sdl_control.take_log(),
-        vec!["SDL_webOSDestroyExportedWindow fake-window-1"]
+        vec![
+            "SDL_webOSDestroyExportedWindow fake-window-1",
+            "SDL_DestroyWindow"
+        ]
     );
     drop(backend);
     assert_eq!(sdl_control.take_log(), vec!["SDL_Quit"]);
@@ -475,8 +479,27 @@ fn a_failed_exported_window_creation_is_an_open_error_and_quits_sdl() {
         err.to_string().contains("SDL_webOSCreateExportedWindow"),
         "{err}"
     );
+    assert_eq!(sdl_control.take_log().last().unwrap(), "SDL_DestroyWindow");
     drop(backend);
     assert_eq!(sdl_control.take_log().last().unwrap(), "SDL_Quit");
+    sdl_control.clear();
+}
+
+#[test]
+fn an_sdl_crash_while_creating_the_window_is_a_clean_unsupported_error() {
+    let _g = serial();
+    let ndl = build(Flavor::V2);
+    let sdl = build_sdl();
+    let sdl_control = Control::open(&sdl);
+    sdl_control.clear();
+    sdl_control.fail("SDL_CreateWindow_crash", 0);
+    let backend = WebosBackend::with_libraries(&ndl, vec![sdl]).unwrap();
+    let err = backend
+        .open_presented_video_decoder(video_config(Codec::H264, None))
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert!(err.to_string().contains("crashed"), "{err}");
     sdl_control.clear();
 }
 

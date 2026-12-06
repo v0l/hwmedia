@@ -94,6 +94,30 @@ pub extern "C" fn SDL_Quit() {
 }
 
 #[no_mangle]
+pub extern "C" fn SDL_CreateWindow(
+    title: *const c_char,
+    _x: c_int,
+    _y: c_int,
+    w: c_int,
+    h: c_int,
+    flags: c_uint,
+) -> *mut std::ffi::c_void {
+    record(format!("SDL_CreateWindow {} {w}x{h} {flags:#x}", text(title)));
+    if failing("SDL_CreateWindow_crash") {
+        std::process::abort();
+    }
+    if failing("SDL_CreateWindow") {
+        return std::ptr::null_mut();
+    }
+    0x1000 as *mut std::ffi::c_void
+}
+
+#[no_mangle]
+pub extern "C" fn SDL_DestroyWindow(_window: *mut std::ffi::c_void) {
+    record("SDL_DestroyWindow".to_string());
+}
+
+#[no_mangle]
 pub extern "C" fn SDL_webOSCreateExportedWindow(kind: c_int) -> *const c_char {
     record(format!("SDL_webOSCreateExportedWindow {kind}"));
     if failing("SDL_webOSCreateExportedWindow") {

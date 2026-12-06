@@ -225,6 +225,7 @@ impl Shared {
         let sdl = match &core.sdl {
             Some(sdl) => sdl.clone(),
             None => {
+                crate::exported::preflight(&self.sdl_candidates)?;
                 let sdl = Arc::new(Sdl::open(&self.sdl_candidates)?);
                 core.sdl = Some(sdl.clone());
                 sdl
