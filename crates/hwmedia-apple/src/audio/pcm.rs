@@ -58,8 +58,10 @@ pub(crate) fn interleaved_f32(data: &AudioData) -> Vec<f32> {
 pub(crate) fn samples_from_bytes(bytes: &[u8], format: SampleFormat, channels: usize) -> Samples {
     if is_float(format) {
         let v: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_ne_bytes(*b))
             .collect();
         Samples::F32(if is_planar(format) {
             interleaved_to_planar(&v, channels)
@@ -68,8 +70,10 @@ pub(crate) fn samples_from_bytes(bytes: &[u8], format: SampleFormat, channels: u
         })
     } else {
         let v: Vec<i16> = bytes
-            .chunks_exact(2)
-            .map(|b| i16::from_ne_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_ne_bytes(*b))
             .collect();
         Samples::I16(if is_planar(format) {
             interleaved_to_planar(&v, channels)
