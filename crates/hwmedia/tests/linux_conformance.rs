@@ -1,11 +1,14 @@
 #![cfg(all(feature = "conformance", target_os = "linux"))]
 
 use hwmedia::conformance::{run, Subject};
-use hwmedia::{Codec, VideoDecoderConfig, VideoEncoderConfig};
+use hwmedia::{Backend, Codec, VideoDecoderConfig, VideoEncoderConfig};
 
 #[test]
-#[ignore = "needs read access to a VA-API render node and a VA-API decoder and encoder implementation (hwmedia-linux has the probe only)"]
 fn vaapi_passes_conformance() {
+    if hwmedia_linux::VaapiBackend::probe().capabilities().entries.is_empty() {
+        eprintln!("no VA-API device, skipped");
+        return;
+    }
     let subject = Subject {
         name: "linux".into(),
         factory: Box::new(hwmedia_linux::backend),

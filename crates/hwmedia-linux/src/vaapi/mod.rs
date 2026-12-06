@@ -1,0 +1,286 @@
+mod bits;
+mod caps;
+mod decoder;
+mod encoder;
+mod ffi;
+mod h264;
+mod probe;
+mod structs;
+mod va;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use hwmedia_core::{
+    Backend, Capabilities, Codec, Direction, Error, Layer, Media, Result, VideoDecoder,
+    VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
+};
+
+pub use caps::{build_entries, ProbedConfig};
+
+const MAX_INSTANCES: u32 = 8;
+
+pub struct VaapiBackend {
+    capabilities: Capabilities,
+    status: String,
+    device: Option<Arc<probe::Device>>,
+    live: Arc<AtomicU32>,
+}
+
+struct Slot(Arc<AtomicU32>);
+
+impl Slot {
+    fn take(live: &Arc<AtomicU32>) -> Result<Slot> {
+        let previous = live.fetch_add(1, Ordering::SeqCst);
+        if previous >= MAX_INSTANCES {
+            live.fetch_sub(1, Ordering::SeqCst);
+            return Err(Error::resource_limit(format!(
+                "{MAX_INSTANCES} VA-API instances are already open"
+            )));
+        }
+        Ok(Slot(live.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Slotted<T> {
+    inner: T,
+    _slot: Slot,
+}
+
+impl<T: hwmedia_core::Instance> hwmedia_core::Instance for Slotted<T> {
+    type Input = T::Input;
+    type Output = T::Output;
+
+    fn submit(
+        &mut self,
+        input: Self::Input,
+    ) -> std::result::Result<(), hwmedia_core::SubmitError<Self::Input>> {
+        self.inner.submit(input)
+    }
+
+    fn poll(&mut self) -> Option<hwmedia_core::Event<Self::Output>> {
+        self.inner.poll()
+    }
+
+    fn flush(&mut self) -> Result<hwmedia_core::FlushId> {
+        self.inner.flush()
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        self.inner.reset()
+    }
+
+    fn close(&mut self) {
+        self.inner.close()
+    }
+}
+
+fn implemented(entries: Vec<hwmedia_core::CodecCaps>) -> Vec<hwmedia_core::CodecCaps> {
+    entries
+        .into_iter()
+        .filter(|e| e.codec == Codec::H264)
+        .map(|mut e| {
+            e.max_instances = MAX_INSTANCES;
+            e.low_latency = e.direction == Direction::Decode || e.low_latency;
+            e.max_frame_rate = 0;
+            e
+        })
+        .collect()
+}
+
+impl VaapiBackend {
+    pub fn probe() -> Self {
+        let va = match ffi::Va::load() {
+            Ok(va) => va,
+            Err(e) => return Self::without_hardware(format!("libva is not loadable: {e}")),
+        };
+        let nodes = probe::render_nodes();
+        if nodes.is_empty() {
+            return Self::without_hardware("no DRM render node".into());
+        }
+        let mut failures = Vec::new();
+        for node in nodes {
+            match probe::Device::open(&va, &node) {
+                Ok(device) => {
+                    let entries = implemented(build_entries(&device.probe()));
+                    if entries.is_empty() {
+                        failures.push(format!("{node}: no usable VA-API entrypoint"));
+                        continue;
+                    }
+                    return Self {
+                        capabilities: Capabilities {
+                            backend: "linux".into(),
+                            entries,
+                        },
+                        status: format!("{node}: {}", device.vendor),
+                        device: Some(Arc::new(device)),
+                        live: Arc::new(AtomicU32::new(0)),
+                    };
+                }
+                Err(e) => failures.push(e),
+            }
+        }
+        Self::without_hardware(failures.join("; "))
+    }
+
+    fn without_hardware(status: String) -> Self {
+        Self {
+            capabilities: Capabilities::empty("linux"),
+            status,
+            device: None,
+            live: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    fn device(&self) -> Result<&Arc<probe::Device>> {
+        self.device
+            .as_ref()
+            .ok_or_else(|| Error::no_hardware(self.status.clone()))
+    }
+}
+
+impl Backend for VaapiBackend {
+    fn name(&self) -> &str {
+        "linux"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities.clone()
+    }
+
+    fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
+        self.capabilities
+            .check(Media::Video, Direction::Decode, &config)?;
+        let slot = Slot::take(&self.live)?;
+        match config.codec {
+            Codec::H264 => Ok(Box::new(Slotted {
+                inner: decoder::H264Decoder::open(self.device()?, config)?,
+                _slot: slot,
+            })),
+            _ => Err(Error::unsupported(
+                Layer::Backend,
+                "the VA-API decoder is built for H.264 only so far",
+            )),
+        }
+    }
+
+    fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
+        self.capabilities
+            .check(Media::Video, Direction::Encode, &config)?;
+        let slot = Slot::take(&self.live)?;
+        match config.codec {
+            Codec::H264 => Ok(Box::new(Slotted {
+                inner: encoder::H264Encoder::open(self.device()?, config)?,
+                _slot: slot,
+            })),
+            _ => Err(Error::unsupported(
+                Layer::Backend,
+                "the VA-API encoder is built for H.264 only so far",
+            )),
+        }
+    }
+}
+
+pub fn backend() -> Arc<dyn Backend> {
+    Arc::new(VaapiBackend::probe())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caps::*;
+    use hwmedia_core::{ChromaFormat, RateControl};
+
+    fn decode(profile: i32, rt: u32, w: u32, h: u32) -> ProbedConfig {
+        ProbedConfig {
+            va_profile: profile,
+            entrypoint: ENTRYPOINT_VLD,
+            rt_formats: rt,
+            rate_control: 0,
+            max_width: w,
+            max_height: h,
+        }
+    }
+
+    #[test]
+    fn profiles_merge_per_codec_and_direction() {
+        let entries = build_entries(&[
+            decode(PROFILE_HEVC_MAIN, RT_YUV420, 8192, 4320),
+            decode(PROFILE_HEVC_MAIN10, RT_YUV420 | RT_YUV420_10, 8192, 8192),
+            ProbedConfig {
+                va_profile: PROFILE_H264_HIGH,
+                entrypoint: ENTRYPOINT_ENC_SLICE_LP,
+                rt_formats: RT_YUV420,
+                rate_control: RC_CBR | RC_VBR | RC_CQP,
+                max_width: 4096,
+                max_height: 4096,
+            },
+        ]);
+        assert_eq!(entries.len(), 2);
+        let hevc = entries
+            .iter()
+            .find(|e| e.codec == Codec::Hevc && e.direction == Direction::Decode)
+            .unwrap();
+        assert_eq!(hevc.profiles.len(), 2);
+        assert_eq!(hevc.bit_depths, vec![8, 10]);
+        assert_eq!(hevc.max_height, 8192);
+        let h264 = entries
+            .iter()
+            .find(|e| e.codec == Codec::H264 && e.direction == Direction::Encode)
+            .unwrap();
+        assert_eq!(
+            h264.rate_control,
+            vec![
+                RateControl::Vbr,
+                RateControl::Cbr,
+                RateControl::ConstantQuality
+            ]
+        );
+        assert_eq!(h264.chroma_formats, vec![ChromaFormat::Yuv420]);
+    }
+
+    #[test]
+    fn unknown_profiles_and_entrypoints_are_left_out() {
+        let mut vc1 = decode(2, RT_YUV420, 1920, 1080);
+        assert!(build_entries(&[vc1.clone()]).is_empty());
+        vc1.va_profile = PROFILE_H264_MAIN;
+        vc1.entrypoint = 2;
+        assert!(build_entries(&[vc1]).is_empty());
+    }
+
+    #[test]
+    fn empty_probe_gives_no_codec() {
+        assert!(build_entries(&[]).is_empty());
+    }
+
+    #[test]
+    fn backend_never_panics_and_has_no_software_codec() {
+        let backend = VaapiBackend::probe();
+        for entry in backend.capabilities().entries {
+            assert_eq!(entry.implementation, hwmedia_core::Implementation::Hardware);
+        }
+        assert!(!backend.status().is_empty() || !backend.capabilities().entries.is_empty());
+    }
+
+    #[test]
+    fn open_without_hardware_is_refused_not_panicked() {
+        let backend = VaapiBackend::without_hardware("none".into());
+        let config = VideoDecoderConfig {
+            codec: Codec::H264,
+            width: 64,
+            height: 64,
+            ..Default::default()
+        };
+        assert!(backend.open_video_decoder(config).is_err());
+    }
+}

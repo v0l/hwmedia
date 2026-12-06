@@ -3,8 +3,8 @@ use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
-use crate::caps::{codec_of, direction_of, ProbedConfig};
-use crate::ffi::{
+use super::caps::{codec_of, direction_of, ProbedConfig};
+use super::ffi::{
     ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
     ATTRIB_MAX_PICTURE_WIDTH, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, SURFACE_ATTRIB_MAX_HEIGHT,
     SURFACE_ATTRIB_MAX_WIDTH, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
@@ -92,6 +92,17 @@ impl Device {
         list
     }
 
+    pub fn config_attribute(&self, profile: i32, entrypoint: i32, kind: u32) -> u32 {
+        let mut attrib = ConfigAttrib { kind, value: 0 };
+        let status =
+            unsafe { (self.va.get_attribs)(self.display, profile, entrypoint, &mut attrib, 1) };
+        if status != VA_STATUS_SUCCESS || attrib.value == VA_ATTRIB_NOT_SUPPORTED {
+            0
+        } else {
+            attrib.value
+        }
+    }
+
     fn attributes(&self, profile: i32, entrypoint: i32) -> Option<[ConfigAttrib; 4]> {
         let mut attribs = [
             ConfigAttrib {
@@ -154,7 +165,7 @@ impl Device {
             let blank = SurfaceAttrib {
                 kind: 0,
                 flags: 0,
-                value: crate::ffi::GenericValue { kind: 0, value: 0 },
+                value: super::ffi::GenericValue { kind: 0, value: 0 },
             };
             let mut list = vec![blank; count as usize];
             let second = unsafe {
