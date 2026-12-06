@@ -544,6 +544,40 @@ async fn encoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
     results
 }
 
+fn instance_limit(
+    backend: &Arc<dyn Backend>,
+    caps: &hwmedia_core::Capabilities,
+    codec: &Codec,
+    direction: Direction,
+) -> Check {
+    let Some(limit) = caps.max_instances(Media::Video, direction, codec) else {
+        return Ok(());
+    };
+    let mut held: Vec<Box<dyn std::any::Any>> = Vec::new();
+    for _ in 0..limit {
+        match direction {
+            Direction::Decode => held.push(Box::new(
+                backend
+                    .open_video_decoder(decoder_config(codec))
+                    .map_err(|e| e.to_string())?,
+            )),
+            Direction::Encode => held.push(Box::new(
+                backend
+                    .open_video_encoder(encoder_config(codec))
+                    .map_err(|e| e.to_string())?,
+            )),
+        }
+    }
+    let over = match direction {
+        Direction::Decode => backend.open_video_decoder(decoder_config(codec)).err(),
+        Direction::Encode => backend.open_video_encoder(encoder_config(codec)).err(),
+    };
+    match over {
+        Some(e) if e.kind == ErrorKind::ResourceLimit => Ok(()),
+        _ => Err("instance over the limit was not refused with ResourceLimit".into()),
+    }
+}
+
 fn refusal_cases(backend: &Arc<dyn Backend>) -> Vec<(String, Check)> {
     let mut results = Vec::new();
     let mut unsupported = decoder_config(&Codec::ProRes);
@@ -605,6 +639,12 @@ async fn conformance() {
             ran.push(codec.to_string());
             results.extend(encoder_cases(&backend, &codec).await);
             results.extend(decoder_cases(&backend, &codec).await);
+            for direction in [Direction::Decode, Direction::Encode] {
+                results.push((
+                    format!("{codec}_{direction:?}_instance_limit_is_enforced"),
+                    instance_limit(&backend, &caps, &codec, direction),
+                ));
+            }
         }
     }
     log.push_str(&format!("codecs run: {ran:?}\n"));

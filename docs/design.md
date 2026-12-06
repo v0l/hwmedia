@@ -133,7 +133,26 @@ Implementation notes from the web slice (`crates/hwmedia-web`):
 4. `reset` closes and rebuilds the browser codec and bumps an epoch, so late callbacks from the old codec are dropped.
 5. Hardware is asked with `hardwareAcceleration: prefer-hardware`. A codec that only passes with `no-preference` is listed as `NotHardware`, and `open_*` answers `NoHardware` unless `allow_not_hardware` is set. Audio has no hardware flag in WebCodecs, so every audio and image entry is `NotHardware`.
 6. Decoded video is a `Native` frame of kind `BrowserVideoFrame` that owns the browser `VideoFrame` and closes it on drop. `OutputPreference::Cpu` copies through `copyTo`. The browser only converts to RGBA, so a CPU request for another format must match the frame format or it answers `Unsupported`.
-7. Tests run in headless Chrome with `scripts/web-test.sh` (wasm-bindgen-test, chromedriver, a named systemd unit).
+7. Tests run in headless Chrome with `scripts/web-test.sh` (wasm-bindgen-test, chromedriver, a named systemd unit). The script builds its tools under `~/.cache/hwmedia-web` (override with `HWMEDIA_WEB_TOOLS`): a `wasm-bindgen-cli` at the version in `Cargo.lock` and a chromedriver for the installed Chrome major version. The CI `web` job runs the same script. That job is unproven until it has run on GitHub.
+
+The web suite is `crates/hwmedia-web/tests/conformance.rs`. It is separate from the shared suite in `hwmedia::conformance` because that one sleeps and blocks, which a browser main thread cannot do while callbacks wait to fire. The web suite is async and sleeps through a timer. It feeds its decoders real streams made by its own encoder, as the shared suite does in `Subject.real` mode. It runs per codec for VP8 and H.264, with `allow_not_hardware` set because this browser has no hardware path. Mapping to the shared case names, with `<c>` the codec:
+
+| Shared case | Web case |
+| --- | --- |
+| `unsupported_config_is_refused` | `unsupported_config_is_refused` (decoder only) |
+| `invalid_config_is_refused` | `invalid_config_is_refused` (decoder only) |
+| `video_{decoder,encoder}_submit_after_close_fails` | `<c>_video_{decoder,encoder}_submit_after_close_fails` |
+| `video_{decoder,encoder}_close_is_idempotent` | `<c>_video_{decoder,encoder}_close_is_idempotent` |
+| `video_{decoder,encoder}_poll_never_blocks` | `<c>_video_{decoder,encoder}_poll_never_blocks` (1000 idle polls, no second thread) |
+| `video_{decoder,encoder}_back_pressure_returns_input` | `<c>_video_{decoder,encoder}_back_pressure_returns_input` |
+| `video_{decoder,encoder}_flush_barrier_ordering` and `_timestamps_survive_round_trip` | `<c>_video_{decoder,encoder}_flush_barrier_and_timestamps` (one case) |
+| `video_{decoder,encoder}_reset_drops_pending_work` | `<c>_video_{decoder,encoder}_reset_drops_pending_work` |
+| `video_{decoder,encoder}_drop_releases_instance_slot` | `<c>_video_{decoder,encoder}_drop_releases_instance_slot` |
+| `video_{decoder,encoder}_instance_limit_is_enforced` | `<c>_{Decode,Encode}_instance_limit_is_enforced` |
+| `video_decoder_delta_first_is_refused` | `<c>_video_decoder_delta_first_is_refused` |
+| `video_encoder_key_frame_request` | `<c>_video_encoder_key_frame_request` |
+
+That is 2 shared cases plus 16 per codec, 34 in all, plus the 4 instance limit cases. The web probe reports no instance limit (`max_instances` is 0, the browser publishes none), so the instance limit cases pass without opening anything. They are present so a limit added later is checked. Not mirrored: the threaded form of `poll_never_blocks`, the unsupported and invalid config checks for the encoder, and the shared suite's `Subject` factory shape. Audio and image cases exist only in `tests/media.rs` (Opus round trip, PNG decode to CPU and native, VP8 decode to native and CPU), not in either conformance suite.
 
 ## D10. Zero copy handoff to wgpu
 
