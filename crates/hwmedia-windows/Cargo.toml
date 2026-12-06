@@ -9,6 +9,9 @@ description = "hwmedia backend for Windows"
 [dependencies]
 hwmedia-core.workspace = true
 
+[dev-dependencies]
+hwmedia = { path = "../hwmedia" }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

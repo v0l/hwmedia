@@ -120,6 +120,9 @@ impl Transform {
                     Err(e) if e.code() == MF_E_NOTACCEPTING => {
                         let before = out.len();
                         self.collect(out)?;
+                        if std::env::var_os("HWMEDIA_MFT_TRACE").is_some() {
+                            eprintln!("not accepting, collected {}", out.len() - before);
+                        }
                         if out.len() == before && started.elapsed() > WAIT_LIMIT {
                             return Err(os("ProcessInput", e));
                         }
@@ -177,8 +180,13 @@ impl Transform {
     pub(crate) fn drain(&mut self, out: &mut Vec<IMFSample>) -> Result<bool, Error> {
         unsafe { self.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| os("drain", e))?;
+        crate::com::trace("drain sent");
         if self.events.is_none() {
-            return self.collect(out);
+            let changed = self.collect(out)?;
+            unsafe {
+                let _ = self.t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            }
+            return Ok(changed);
         }
         self.drained = false;
         let started = Instant::now();

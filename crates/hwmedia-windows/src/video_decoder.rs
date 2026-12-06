@@ -103,11 +103,12 @@ impl VideoDecodeStep {
             index += 1;
             if unsafe { ty.GetGUID(&MF_MT_SUBTYPE) }.ok() == Some(wanted) {
                 unsafe { t.SetOutputType(0, &ty, 0) }.map_err(|e| os("SetOutputType", e))?;
-                if let Some(size) = unsafe { ty.cast::<windows::Win32::Media::MediaFoundation::IMFAttributes>() }
-                    .ok()
-                    .and_then(|a| get_size(&a, &MF_MT_FRAME_SIZE))
-                {
-                    self.size = size;
+                if let Some(attrs) = ty.cast::<windows::Win32::Media::MediaFoundation::IMFAttributes>().ok() {
+                    if let Some(size) = crate::com::display_size(&attrs)
+                        .or_else(|| get_size(&attrs, &MF_MT_FRAME_SIZE))
+                    {
+                        self.size = size;
+                    }
                 }
                 return self.transform.refresh_stream_info();
             }
@@ -328,13 +329,17 @@ impl Step<Chunk, VideoFrame> for VideoDecodeStep {
             }
         }
         let mut samples = Vec::new();
+        crate::com::trace("decoder push");
         let pushed = self.transform.push(&sample, &mut samples);
+        crate::com::trace(&format!("decoder pushed {} ready, ok {}", samples.len(), pushed.is_ok()));
         self.convert_all(samples, out)?;
+        crate::com::trace("decoder converted");
         pushed?;
         self.pull(out)
     }
 
     fn drain(&mut self, out: &mut Vec<Event<VideoFrame>>) -> Result<(), Error> {
+        crate::com::trace("decoder drain");
         loop {
             let mut samples = Vec::new();
             let changed = self.transform.drain(&mut samples)?;
