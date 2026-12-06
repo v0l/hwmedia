@@ -50,9 +50,14 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
 }
 
 fn key_chunk(backend: &Arc<dyn Backend>, codec: Codec) -> Chunk {
-    let mut encoder = backend
-        .open_video_encoder(encoder_config(codec))
-        .expect("open encoder");
+    let mut encoder = hwmedia_apple::open_encoder_with_options(
+        backend.as_ref(),
+        encoder_config(codec),
+        hwmedia_apple::EncoderOptions {
+            frame_reordering: true,
+        },
+    )
+    .expect("open encoder");
     assert!(encoder
         .submit(VideoEncoderInput {
             frame: frame(0),
@@ -99,7 +104,7 @@ fn subject(codec: Codec) -> Option<Subject> {
                 c
             }),
             frame: Arc::new(frame),
-            decoder_outputs_sorted: false,
+            decoder_outputs_sorted: true,
         }),
     })
 }

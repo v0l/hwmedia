@@ -305,6 +305,44 @@ fn hevc_ten_bit_round_trips_as_p010() {
 }
 
 #[test]
+fn prores_decoder_opens_on_hardware() {
+    let b = backend();
+    if b.capabilities()
+        .find(Media::Video, Direction::Decode, &Codec::ProRes)
+        .is_empty()
+    {
+        return;
+    }
+    let mut dec = b
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::ProRes,
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        })
+        .expect("open prores decoder");
+    dec.close();
+}
+
+#[test]
+fn av1_is_refused_when_the_probe_lists_nothing() {
+    let b = backend();
+    if !b.capabilities().find(Media::Video, Direction::Decode, &Codec::Av1).is_empty() {
+        return;
+    }
+    let err = b
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::Av1,
+            width: 640,
+            height: 360,
+            ..Default::default()
+        })
+        .err()
+        .expect("refused");
+    assert_eq!(err.kind, hwmedia_core::ErrorKind::Unsupported);
+}
+
+#[test]
 fn reset_then_new_key_chunk_decodes_again() {
     let chunks = encode(Codec::H264, 8, Packaging::AnnexB, false, 8);
     let b = backend();
