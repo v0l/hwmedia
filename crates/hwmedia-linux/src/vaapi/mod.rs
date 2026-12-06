@@ -10,6 +10,7 @@ mod hevc_encoder;
 mod probe;
 mod structs;
 mod va;
+mod vp9;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
