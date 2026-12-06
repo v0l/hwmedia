@@ -209,8 +209,7 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         let mut d = open()?;
         let mut full_at = None;
         for n in 0..10_000i64 {
-            let c = stream[(n as usize).min(stream.len() - 1)].clone();
-            let c = if n == 0 { c } else { Chunk { key: false, ..c } };
+            let c = Chunk { pts_us: n * STEP, ..stream[0].clone() };
             match d.submit(c) {
                 Ok(()) => {}
                 Err(SubmitError::Full(_)) => {
@@ -228,7 +227,7 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
                     return Err(format!("error event: {e}"));
                 }
             }
-            if d.submit(Chunk::new(stream[1].data.clone(), 9_000_000, false)).is_ok() {
+            if d.submit(Chunk { pts_us: 9_000_000, ..stream[0].clone() }).is_ok() {
                 accepted = true;
                 break;
             }
@@ -238,12 +237,17 @@ async fn decoder_cases(backend: &Arc<dyn Backend>, codec: &Codec) -> Vec<(String
         check(accepted, "draining output did not make room for input")
     });
     case!("flush_barrier_and_timestamps", async {
-        let stream = make_stream(backend, codec, 7_000, 14).await?;
+        let stream = make_stream(backend, codec, 7_000, 7).await?;
+        let second_segment = make_stream(backend, codec, 7_000 + 7 * STEP, 7).await?;
         let mut d = open()?;
         let mut events = Vec::new();
-        submit_all(d.as_mut(), stream[..7].to_vec(), &mut events).await?;
+        submit_all(d.as_mut(), stream, &mut events).await?;
         let first = d.flush().map_err(|e| e.to_string())?;
-        submit_all(d.as_mut(), stream[7..].to_vec(), &mut events).await?;
+        match d.submit(Chunk { key: false, ..second_segment[1].clone() }) {
+            Err(SubmitError::Failed(e, _)) if e.kind == ErrorKind::InvalidState => {}
+            _ => return Err("a delta chunk was accepted right after a flush".into()),
+        }
+        submit_all(d.as_mut(), second_segment, &mut events).await?;
         let second = d.flush().map_err(|e| e.to_string())?;
         check(second > first, "flush ids did not grow")?;
         pump(d.as_mut(), &mut events, |e| matches!(e, Event::Flushed(g) if *g == second)).await?;

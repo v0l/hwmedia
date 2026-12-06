@@ -79,12 +79,14 @@ impl<I: 'static, O: 'static, E: Engine<I> + 'static> Instance for WebInstance<I,
         let inner = &self.inner.0;
         shared::ensure_open(&inner.handle)?;
         let promise = inner.engine.flush();
-        shared::begin_flush(&inner.handle, async move {
+        let id = shared::begin_flush(&inner.handle, async move {
             wasm_bindgen_futures::JsFuture::from(promise)
                 .await
                 .map(|_| ())
                 .map_err(|e| shared::js_message(&e))
-        })
+        })?;
+        self.inner.needs_key = self.inner.is_key.is_some();
+        Ok(id)
     }
 
     fn reset(&mut self) -> hwmedia_core::Result<()> {
