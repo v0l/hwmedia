@@ -9,12 +9,12 @@ use hwmedia_core::{
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_video::{
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
-    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
-    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
-    CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress,
+    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
+    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 
 use crate::cf::{dict, out_ptr};
@@ -55,7 +55,10 @@ pub(crate) fn new_pixel_buffer(width: u32, height: u32, code: u32) -> Result<Pix
     let yes: &CFType = CFBoolean::new(true).as_ref();
     let empty = CFDictionary::<CFString, CFType>::empty();
     let attrs = dict(&[
-        (unsafe { kCVPixelBufferIOSurfacePropertiesKey }, empty.as_ref()),
+        (
+            unsafe { kCVPixelBufferIOSurfacePropertiesKey },
+            empty.as_ref(),
+        ),
         (unsafe { kCVPixelBufferMetalCompatibilityKey }, yes),
     ]);
     let mut raw: *mut CVPixelBuffer = ptr::null_mut();
@@ -132,7 +135,11 @@ pub(crate) fn fill_from_cpu(
                 return Err(Error::invalid_config("frame plane is too small"));
             }
             unsafe {
-                ptr::copy_nonoverlapping(src.as_ptr().add(from), dst.add(row * dst_stride), row_bytes)
+                ptr::copy_nonoverlapping(
+                    src.as_ptr().add(from),
+                    dst.add(row * dst_stride),
+                    row_bytes,
+                )
             };
         }
     }
@@ -197,10 +204,10 @@ pub(crate) fn color_of(buffer: &CVPixelBuffer) -> ColorSpace {
         kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020,
         kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_P3_D65,
         kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
-        kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
-        kCVImageBufferTransferFunction_sRGB, kCVImageBufferYCbCrMatrixKey,
-        kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
-        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferTransferFunction_sRGB,
+        kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020,
+        kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     };
     let attachment = |key: &CFString| unsafe { buffer.attachment(key, ptr::null_mut()) };
     let same = |value: &Option<CFRetained<CFType>>, other: &CFString| {
@@ -213,22 +220,32 @@ pub(crate) fn color_of(buffer: &CVPixelBuffer) -> ColorSpace {
     let transfer = attachment(unsafe { kCVImageBufferTransferFunctionKey });
     let matrix = attachment(unsafe { kCVImageBufferYCbCrMatrixKey });
     ColorSpace {
-        primaries: if same(&primaries, unsafe { kCVImageBufferColorPrimaries_ITU_R_709_2 }) {
+        primaries: if same(&primaries, unsafe {
+            kCVImageBufferColorPrimaries_ITU_R_709_2
+        }) {
             Primaries::Bt709
-        } else if same(&primaries, unsafe { kCVImageBufferColorPrimaries_ITU_R_2020 }) {
+        } else if same(&primaries, unsafe {
+            kCVImageBufferColorPrimaries_ITU_R_2020
+        }) {
             Primaries::Bt2020
         } else if same(&primaries, unsafe { kCVImageBufferColorPrimaries_P3_D65 }) {
             Primaries::DisplayP3
         } else {
             Primaries::Unspecified
         },
-        transfer: if same(&transfer, unsafe { kCVImageBufferTransferFunction_ITU_R_709_2 }) {
+        transfer: if same(&transfer, unsafe {
+            kCVImageBufferTransferFunction_ITU_R_709_2
+        }) {
             Transfer::Bt709
         } else if same(&transfer, unsafe { kCVImageBufferTransferFunction_sRGB }) {
             Transfer::Srgb
-        } else if same(&transfer, unsafe { kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ }) {
+        } else if same(&transfer, unsafe {
+            kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+        }) {
             Transfer::Pq
-        } else if same(&transfer, unsafe { kCVImageBufferTransferFunction_ITU_R_2100_HLG }) {
+        } else if same(&transfer, unsafe {
+            kCVImageBufferTransferFunction_ITU_R_2100_HLG
+        }) {
             Transfer::Hlg
         } else {
             Transfer::Unspecified

@@ -247,7 +247,10 @@ fn native_frames_are_io_surface_backed_and_outlive_the_decoder() {
         match &f.data {
             FrameData::Native(n) => {
                 assert_eq!(n.kind, NativeKind::CvPixelBuffer);
-                assert!(io_surface_handle(n).is_some(), "no IOSurface behind the buffer");
+                assert!(
+                    io_surface_handle(n).is_some(),
+                    "no IOSurface behind the buffer"
+                );
             }
             FrameData::Cpu { .. } => panic!("wanted native frame"),
         }
@@ -327,7 +330,11 @@ fn prores_decoder_opens_on_hardware() {
 #[test]
 fn av1_is_refused_when_the_probe_lists_nothing() {
     let b = backend();
-    if !b.capabilities().find(Media::Video, Direction::Decode, &Codec::Av1).is_empty() {
+    if !b
+        .capabilities()
+        .find(Media::Video, Direction::Decode, &Codec::Av1)
+        .is_empty()
+    {
         return;
     }
     let err = b

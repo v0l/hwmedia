@@ -125,7 +125,11 @@ pub fn profile_level_name(
     let ladders = profile_ladders(codec);
     let ladder = ladders.iter().find(|l| l.profile == profile)?;
     match level {
-        Some(level) => ladder.levels.iter().find(|(l, _)| *l == level).map(|(_, n)| *n),
+        Some(level) => ladder
+            .levels
+            .iter()
+            .find(|(l, _)| *l == level)
+            .map(|(_, n)| *n),
         None => ladder.levels.last().map(|(_, n)| *n),
     }
 }

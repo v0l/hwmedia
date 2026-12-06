@@ -13,8 +13,8 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_Quality, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
-    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
-    VTCompressionSession, VTDecompressionSession, VTIsHardwareDecodeSupported, VTSessionSetProperty,
+    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
+    VTDecompressionSession, VTIsHardwareDecodeSupported, VTSessionSetProperty,
 };
 
 use crate::cf::{dict, out_const_ptr, out_ptr};

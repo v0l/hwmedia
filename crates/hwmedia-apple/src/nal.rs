@@ -109,9 +109,14 @@ mod tests {
 
     #[test]
     fn annex_b_round_trips_through_length_prefix() {
-        let stream = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 9];
+        let stream = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 9,
+        ];
         let nals = split_annex_b(&stream);
-        assert_eq!(nals, vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 9, 9, 9][..]]);
+        assert_eq!(
+            nals,
+            vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 9, 9, 9][..]]
+        );
         let prefixed = to_length_prefixed(&nals);
         let back = split_length_prefixed(&prefixed, 4).unwrap();
         assert_eq!(back, nals);

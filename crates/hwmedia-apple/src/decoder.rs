@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hwmedia_core::{
-    Chunk, ColorSpace, Codec, Error, Event, FlushId, Instance, OutputFormat, OutputPreference,
+    Chunk, Codec, ColorSpace, Error, Event, FlushId, Instance, OutputFormat, OutputPreference,
     Packaging, PixelFormat, Result, SideData, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 use objc2_core_foundation::{CFBoolean, CFData, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    kCMBlockBufferAssureMemoryNowFlag, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
-    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime,
+    kCMBlockBufferAssureMemoryNowFlag,
+    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, CMBlockBuffer,
+    CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime,
     CMVideoFormatDescriptionCreate, CMVideoFormatDescriptionCreateFromH264ParameterSets,
     CMVideoFormatDescriptionCreateFromHEVCParameterSets,
 };
@@ -186,7 +187,10 @@ fn reorder_depth(codec: &Codec, sets: &[Vec<u8>]) -> usize {
 
 fn split_parameter_set(raw: &[u8]) -> Vec<Vec<u8>> {
     if raw.starts_with(&[0, 0, 1]) || raw.starts_with(&[0, 0, 0, 1]) {
-        nal::split_annex_b(raw).into_iter().map(<[u8]>::to_vec).collect()
+        nal::split_annex_b(raw)
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect()
     } else {
         vec![raw.to_vec()]
     }
@@ -295,7 +299,10 @@ pub(crate) fn create_session(
     let empty = objc2_core_foundation::CFDictionary::<CFString, CFType>::empty();
     let format_number = pixel_format.map(|f| num(i64::from(f)));
     let mut pairs: Vec<(&CFString, &CFType)> = vec![
-        (unsafe { kCVPixelBufferIOSurfacePropertiesKey }, empty.as_ref()),
+        (
+            unsafe { kCVPixelBufferIOSurfacePropertiesKey },
+            empty.as_ref(),
+        ),
         (unsafe { kCVPixelBufferMetalCompatibilityKey }, yes),
     ];
     if let Some(number) = &format_number {
@@ -303,7 +310,11 @@ pub(crate) fn create_session(
     }
     let attrs = dict(&pairs);
     let record = VTDecompressionOutputCallbackRecord {
-        decompressionOutputCallback: if callback { Some(on_frame) } else { Some(ignore) },
+        decompressionOutputCallback: if callback {
+            Some(on_frame)
+        } else {
+            Some(ignore)
+        },
         decompressionOutputRefCon: context,
     };
     let mut raw: *mut VTDecompressionSession = ptr::null_mut();
@@ -318,8 +329,8 @@ pub(crate) fn create_session(
         )
     };
     check("VTDecompressionSessionCreate", status)?;
-    let raw = NonNull::new(raw)
-        .ok_or_else(|| Error::invalid_state("decompression session was null"))?;
+    let raw =
+        NonNull::new(raw).ok_or_else(|| Error::invalid_state("decompression session was null"))?;
     let session: CFRetained<VTDecompressionSession> = unsafe { CFRetained::from_raw(raw) };
     if low_latency {
         let key = unsafe { kVTDecompressionPropertyKey_RealTime };
@@ -405,17 +416,15 @@ impl Core {
     fn make_state(&self, parameter_sets: Vec<Vec<u8>>) -> Result<SessionState> {
         let description = match family_of(&self.codec) {
             Some(family) => describe_nal_video(family, &parameter_sets)?,
-            None => describe_plain_video(
-                &self.codec,
-                self.width,
-                self.height,
-                self.extra.as_deref(),
-            )?,
+            None => {
+                describe_plain_video(&self.codec, self.width, self.height, self.extra.as_deref())?
+            }
         };
         let context = Arc::as_ptr(&self.shared) as *mut c_void;
-        self.shared
-            .depth
-            .store(reorder_depth(&self.codec, &parameter_sets), Ordering::SeqCst);
+        self.shared.depth.store(
+            reorder_depth(&self.codec, &parameter_sets),
+            Ordering::SeqCst,
+        );
         let session = create_session(
             &description,
             context,
@@ -471,7 +480,10 @@ impl Core {
             shared.finish_one(frame_generation);
             return;
         }
-        if let Err(e) = self.ensure_session(&prepared).and_then(|()| self.submit_sample(&prepared, frame_generation)) {
+        if let Err(e) = self
+            .ensure_session(&prepared)
+            .and_then(|()| self.submit_sample(&prepared, frame_generation))
+        {
             if frame_generation == shared.current() {
                 shared.fail(e);
             }

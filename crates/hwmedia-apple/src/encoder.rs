@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hwmedia_core::{
-    Chunk, Codec, Error, Event, FlushId, FrameData, Instance, Packaging, RateControl,
-    Result, SideData, SubmitError, VideoEncoder, VideoEncoderConfig, VideoEncoderInput,
+    Chunk, Codec, Error, Event, FlushId, FrameData, Instance, Packaging, RateControl, Result,
+    SideData, SubmitError, VideoEncoder, VideoEncoderConfig, VideoEncoderInput,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    kCMSampleAttachmentKey_NotSync, CMFormatDescription,
+    kCMSampleAttachmentKey_NotSync, CMFormatDescription, CMSampleBuffer,
     CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
-    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, CMSampleBuffer,
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
 };
 use objc2_core_video::CVPixelBuffer;
 use objc2_video_toolbox::{
@@ -186,7 +186,11 @@ fn is_key(sample: &CMSampleBuffer) -> bool {
         return true;
     };
     let key = unsafe { kCMSampleAttachmentKey_NotSync };
-    let not_sync = unsafe { first.as_opaque().contains_ptr_key((key as *const CFString).cast()) };
+    let not_sync = unsafe {
+        first
+            .as_opaque()
+            .contains_ptr_key((key as *const CFString).cast())
+    };
     !not_sync
 }
 
@@ -207,7 +211,14 @@ struct Core {
 }
 
 impl Core {
-    fn encode(&self, buffer: PixelBuffer, pts_us: i64, duration_us: Option<i64>, key: bool, generation: u64) {
+    fn encode(
+        &self,
+        buffer: PixelBuffer,
+        pts_us: i64,
+        duration_us: Option<i64>,
+        key: bool,
+        generation: u64,
+    ) {
         if generation != self.shared.current() {
             self.shared.finish_one(generation);
             return;
@@ -229,7 +240,10 @@ impl Core {
             )
         };
         if status != 0 {
-            self.shared.fail(crate::cf::os_error("VTCompressionSessionEncodeFrame", status));
+            self.shared.fail(crate::cf::os_error(
+                "VTCompressionSessionEncodeFrame",
+                status,
+            ));
             self.shared.finish_one(generation);
         }
     }
@@ -288,20 +302,38 @@ impl VtVideoEncoder {
             config.height,
             config.low_latency,
             Some((on_chunk, Arc::as_ptr(&shared) as *mut c_void)),
-            if config.bit_depth > 8 { Some(frames::P010) } else { Some(frames::NV12) },
+            if config.bit_depth > 8 {
+                Some(frames::P010)
+            } else {
+                Some(frames::NV12)
+            },
         )?;
         let yes: &CFType = CFBoolean::new(true).as_ref();
         let no: &CFType = CFBoolean::new(false).as_ref();
         let bitrate = num(i64::from(config.bitrate_bps));
         match config.rate_control {
-            RateControl::Vbr => set(&session, unsafe { kVTCompressionPropertyKey_AverageBitRate }, bitrate.as_ref())?,
-            RateControl::Cbr => set(&session, unsafe { kVTCompressionPropertyKey_ConstantBitRate }, bitrate.as_ref())?,
-            RateControl::ConstantQuality => {
-                set(&session, unsafe { kVTCompressionPropertyKey_Quality }, float(0.5).as_ref())?
-            }
+            RateControl::Vbr => set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                bitrate.as_ref(),
+            )?,
+            RateControl::Cbr => set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_ConstantBitRate },
+                bitrate.as_ref(),
+            )?,
+            RateControl::ConstantQuality => set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_Quality },
+                float(0.5).as_ref(),
+            )?,
         }
         let rate = float(f64::from(config.frame_rate_num) / f64::from(config.frame_rate_den));
-        set(&session, unsafe { kVTCompressionPropertyKey_ExpectedFrameRate }, rate.as_ref())?;
+        set(
+            &session,
+            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+            rate.as_ref(),
+        )?;
         set(
             &session,
             unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
@@ -324,8 +356,17 @@ impl VtVideoEncoder {
                 float(0.5).as_ref(),
             )?;
         }
-        if let Some(name) = formats::profile_level_name(&config.codec, config.profile, config.level, config.bit_depth) {
-            set(&session, unsafe { kVTCompressionPropertyKey_ProfileLevel }, name.as_ref())?;
+        if let Some(name) = formats::profile_level_name(
+            &config.codec,
+            config.profile,
+            config.level,
+            config.bit_depth,
+        ) {
+            set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_ProfileLevel },
+                name.as_ref(),
+            )?;
         }
         let core = Arc::new(Core {
             shared,
@@ -345,7 +386,9 @@ impl VtVideoEncoder {
     fn buffer_for(&self, input: &VideoEncoderInput) -> Result<PixelBuffer> {
         let frame = &input.frame;
         if frame.width != self.width || frame.height != self.height {
-            return Err(Error::invalid_config("frame size differs from the encoder size"));
+            return Err(Error::invalid_config(
+                "frame size differs from the encoder size",
+            ));
         }
         match &frame.data {
             FrameData::Native(native) => frames::buffer_from_native(native),
@@ -373,9 +416,15 @@ impl Instance for VtVideoEncoder {
     type Input = VideoEncoderInput;
     type Output = Chunk;
 
-    fn submit(&mut self, input: VideoEncoderInput) -> std::result::Result<(), SubmitError<VideoEncoderInput>> {
+    fn submit(
+        &mut self,
+        input: VideoEncoderInput,
+    ) -> std::result::Result<(), SubmitError<VideoEncoderInput>> {
         if self.closed {
-            return Err(SubmitError::Failed(Error::invalid_state("the encoder is closed"), input));
+            return Err(SubmitError::Failed(
+                Error::invalid_state("the encoder is closed"),
+                input,
+            ));
         }
         if let Some(e) = self.core.shared.failed.lock().unwrap().clone() {
             return Err(SubmitError::Failed(e, input));
@@ -462,8 +511,10 @@ pub fn open_encoder_with_options(
     config: VideoEncoderConfig,
     options: EncoderOptions,
 ) -> Result<Box<VideoEncoder>> {
-    backend
-        .capabilities()
-        .check(hwmedia_core::Media::Video, hwmedia_core::Direction::Encode, &config)?;
+    backend.capabilities().check(
+        hwmedia_core::Media::Video,
+        hwmedia_core::Direction::Encode,
+        &config,
+    )?;
     Ok(Box::new(VtVideoEncoder::open(config, options)?))
 }

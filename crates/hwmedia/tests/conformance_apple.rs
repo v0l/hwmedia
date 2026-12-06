@@ -81,7 +81,11 @@ fn key_chunk(backend: &Arc<dyn Backend>, codec: Codec) -> Chunk {
 
 fn subject(codec: Codec) -> Option<Subject> {
     let probe = hwmedia_apple::backend();
-    if probe.capabilities().find(hwmedia::Media::Video, hwmedia::Direction::Encode, &codec).is_empty() {
+    if probe
+        .capabilities()
+        .find(hwmedia::Media::Video, hwmedia::Direction::Encode, &codec)
+        .is_empty()
+    {
         println!("skipped: no hardware {codec} encoder");
         return None;
     }

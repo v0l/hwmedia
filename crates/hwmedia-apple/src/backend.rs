@@ -1,6 +1,6 @@
 use hwmedia_core::{
-    Backend, Capabilities, Direction, Media, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder,
-    VideoEncoderConfig,
+    Backend, Capabilities, Direction, Media, Result, VideoDecoder, VideoDecoderConfig,
+    VideoEncoder, VideoEncoderConfig,
 };
 
 use crate::decoder::VtVideoDecoder;
@@ -28,14 +28,15 @@ impl Backend for AppleBackend {
     }
 
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
-        self.caps
-            .check(Media::Video, Direction::Decode, &config)?;
+        self.caps.check(Media::Video, Direction::Decode, &config)?;
         Ok(Box::new(VtVideoDecoder::open(config)?))
     }
 
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
-        self.caps
-            .check(Media::Video, Direction::Encode, &config)?;
-        Ok(Box::new(VtVideoEncoder::open(config, EncoderOptions::default())?))
+        self.caps.check(Media::Video, Direction::Encode, &config)?;
+        Ok(Box::new(VtVideoEncoder::open(
+            config,
+            EncoderOptions::default(),
+        )?))
     }
 }

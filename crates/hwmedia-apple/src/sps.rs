@@ -94,8 +94,10 @@ pub fn h264_reorder_depth(sps: &[u8]) -> Option<u32> {
     bits.skip(16)?;
     bits.ue()?;
     let mut chroma_format = 1;
-    if matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135)
-    {
+    if matches!(
+        profile,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
         chroma_format = bits.ue()?;
         if chroma_format == 3 {
             bits.skip(1)?;
