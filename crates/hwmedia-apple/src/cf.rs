@@ -3,8 +3,39 @@ use std::ptr::NonNull;
 
 use hwmedia_core::{Error, ErrorKind, Layer};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_media::{CMTime, CMTimeFlags};
 
 pub(crate) type Status = i32;
+
+pub(crate) const TIMESCALE: i32 = 1_000_000;
+
+pub(crate) fn time_us(us: i64) -> CMTime {
+    CMTime {
+        value: us,
+        timescale: TIMESCALE,
+        flags: CMTimeFlags::Valid,
+        epoch: 0,
+    }
+}
+
+pub(crate) fn invalid_time() -> CMTime {
+    CMTime {
+        value: 0,
+        timescale: 0,
+        flags: CMTimeFlags(0),
+        epoch: 0,
+    }
+}
+
+pub(crate) fn us_of(time: CMTime) -> Option<i64> {
+    if !time.flags.contains(CMTimeFlags::Valid) || time.timescale <= 0 {
+        return None;
+    }
+    if time.timescale == TIMESCALE {
+        return Some(time.value);
+    }
+    Some((i128::from(time.value) * i128::from(TIMESCALE) / i128::from(time.timescale)) as i64)
+}
 
 pub(crate) fn num(value: i64) -> CFRetained<CFNumber> {
     CFNumber::new_i64(value)
@@ -51,5 +82,17 @@ pub(crate) fn check(what: &str, status: Status) -> hwmedia_core::Result<()> {
         Ok(())
     } else {
         Err(os_error(what, status))
+    }
+}
+
+pub(crate) struct SendRetained<T: ?Sized>(pub CFRetained<T>);
+
+unsafe impl<T: ?Sized> Send for SendRetained<T> {}
+unsafe impl<T: ?Sized> Sync for SendRetained<T> {}
+
+impl<T: ?Sized> std::ops::Deref for SendRetained<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
     }
 }

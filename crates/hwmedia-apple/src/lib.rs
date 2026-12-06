@@ -3,6 +3,14 @@ use std::sync::Arc;
 use hwmedia_core::Backend;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+mod encoder;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod worker;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod nal;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod sps;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod cf;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod decoder;
@@ -17,6 +25,8 @@ mod backend;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use frames::io_surface_handle;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use encoder::{open_encoder_with_options, EncoderOptions};
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn backend() -> Arc<dyn Backend> {

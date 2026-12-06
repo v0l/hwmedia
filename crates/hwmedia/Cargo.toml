@@ -29,5 +29,9 @@ hwmedia-linux.workspace = true
 hwmedia-web.workspace = true
 
 [[test]]
+name = "conformance_apple"
+required-features = ["conformance"]
+
+[[test]]
 name = "conformance"
 required-features = ["conformance"]

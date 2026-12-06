@@ -80,12 +80,12 @@ pub struct DecoderTrials {
 }
 
 pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
-    let Some(codec_type) = crate::probe::video_codec_type(codec) else {
+    let Some(_codec_type) = crate::probe::video_codec_type(codec) else {
         return DecoderTrials::none();
     };
     let mut out = DecoderTrials::none();
     for (w, h) in crate::probe::SIZE_LADDER {
-        if crate::probe::trial_decoder_at(codec_type, w, h) {
+        if crate::decoder::probe_decode_size(codec, w, h) {
             out.max_width = w;
             out.max_height = h;
             break;
@@ -108,6 +108,25 @@ impl DecoderTrials {
             profiles: Vec::new(),
             chroma_formats: Vec::new(),
         }
+    }
+}
+
+pub fn profile_level_name(
+    codec: &Codec,
+    profile: Option<u32>,
+    level: Option<u32>,
+    bit_depth: u8,
+) -> Option<&'static CFString> {
+    let profile = match (profile, codec, bit_depth) {
+        (Some(p), _, _) => p,
+        (None, Codec::Hevc, d) if d > 8 => 2,
+        _ => return None,
+    };
+    let ladders = profile_ladders(codec);
+    let ladder = ladders.iter().find(|l| l.profile == profile)?;
+    match level {
+        Some(level) => ladder.levels.iter().find(|(l, _)| *l == level).map(|(_, n)| *n),
+        None => ladder.levels.last().map(|(_, n)| *n),
     }
 }
 

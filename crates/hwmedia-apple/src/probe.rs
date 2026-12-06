@@ -75,10 +75,43 @@ pub fn trial_encoder(
     height: u32,
     low_latency: bool,
 ) -> Option<CFRetained<VTCompressionSession>> {
+    trial_encoder_session(codec_type, width, height, low_latency, None, None).ok()
+}
+
+pub type EncoderSink = (
+    unsafe extern "C-unwind" fn(
+        *mut std::ffi::c_void,
+        *mut std::ffi::c_void,
+        i32,
+        objc2_video_toolbox::VTEncodeInfoFlags,
+        *mut objc2_core_media::CMSampleBuffer,
+    ),
+    *mut std::ffi::c_void,
+);
+
+pub fn trial_encoder_session(
+    codec_type: CMVideoCodecType,
+    width: u32,
+    height: u32,
+    low_latency: bool,
+    sink: Option<EncoderSink>,
+    pixel_format: Option<u32>,
+) -> hwmedia_core::Result<CFRetained<VTCompressionSession>> {
     let spec = if low_latency {
         low_latency_encoder_spec()
     } else {
         hardware_encoder_spec()
+    };
+    let format_number = pixel_format.map(|f| crate::cf::num(i64::from(f)));
+    let source = format_number.as_ref().map(|n| {
+        dict(&[(
+            unsafe { objc2_core_video::kCVPixelBufferPixelFormatTypeKey },
+            n.as_ref(),
+        )])
+    });
+    let (callback, refcon) = match sink {
+        Some((f, r)) => (Some(f), r),
+        None => (None, ptr::null_mut()),
     };
     let mut raw: *mut VTCompressionSession = ptr::null_mut();
     let status = unsafe {
@@ -88,18 +121,17 @@ pub fn trial_encoder(
             height as i32,
             codec_type,
             Some(spec.as_opaque()),
+            source.as_ref().map(|s| s.as_opaque()),
             None,
-            None,
-            None,
-            ptr::null_mut(),
+            callback,
+            refcon,
             out_ptr(&mut raw),
         )
     };
-    if status != 0 {
-        return None;
-    }
-    let raw = ptr::NonNull::new(raw)?;
-    Some(unsafe { CFRetained::from_raw(raw) })
+    crate::cf::check("VTCompressionSessionCreate", status)?;
+    let raw = ptr::NonNull::new(raw)
+        .ok_or_else(|| hwmedia_core::Error::invalid_state("compression session was null"))?;
+    Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
 fn property_accepted(session: &VTCompressionSession, key: &CFString, value: &CFType) -> bool {
@@ -181,6 +213,9 @@ fn encoder_profiles(codec: &Codec, codec_type: CMVideoCodecType) -> Vec<ProfileC
 }
 
 fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
+    if !matches!(codec, Codec::H264 | Codec::Hevc) {
+        return None;
+    }
     let codec_type = video_codec_type(&codec)?;
     let (width, height) = largest_encoder_size(codec_type)?;
     let session = trial_encoder(codec_type, 640, 360, false)?;
@@ -202,12 +237,10 @@ fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
 }
 
 pub fn trial_decoder(
-    codec_type: CMVideoCodecType,
+    _codec_type: CMVideoCodecType,
     description: &CMVideoFormatDescription,
 ) -> Option<CFRetained<VTDecompressionSession>> {
-    crate::decoder::create_session(codec_type, description, None, true)
-        .ok()
-        .map(|(session, _)| session)
+    crate::decoder::create_session(description, ptr::null_mut(), false, None, false).ok()
 }
 
 pub fn trial_decoder_at(codec_type: CMVideoCodecType, width: u32, height: u32) -> bool {
