@@ -16,6 +16,7 @@ mod convert;
 mod image;
 #[cfg(target_arch = "wasm32")]
 mod instance;
+#[cfg(any(target_arch = "wasm32", test))]
 mod queue;
 #[cfg(target_arch = "wasm32")]
 mod shared;
