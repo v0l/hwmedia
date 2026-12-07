@@ -156,17 +156,19 @@ That is 2 shared cases plus 16 per codec, 34 in all, plus the 4 instance limit c
 
 ## D10. Zero copy handoff to wgpu
 
-Planned as the function `import_to_wgpu(device: &wgpu::Device, frame: &NativeFrame) -> Result<wgpu::Texture>`, behind a `wgpu` feature, built in its own slice after the backends exist. Per platform route:
+`import_to_wgpu(device, frame)` returns an `ImportedFrame` with one wgpu texture per plane (`ImportedPlane`: texture, view, format, size). It lives behind the `wgpu` feature of `hwmedia` (module `wgpu_import`) and matches wgpu 30, the version lumina-video builds against. A frame the device cannot import answers `Unsupported` from the `Backend` layer with the reason, and nothing is copied through the CPU behind the caller's back, so the caller can pick a CPU upload. `read_frame` (blocking) and `read_frame_async` copy the planes back for tests. The device must be created with the features the route needs (`TEXTURE_FORMAT_NV12`, `VULKAN_EXTERNAL_MEMORY_DMA_BUF` and `VULKAN_EXTERNAL_MEMORY_FD` on Vulkan, `TEXTURE_FORMAT_NV12` or `TEXTURE_FORMAT_P010` on D3D12), otherwise the import is refused.
 
-| Native frame | Route |
-| --- | --- |
-| IOSurface or CVPixelBuffer | Metal: a texture from the IOSurface on the device's Metal device, imported through the wgpu Metal hal. |
-| DMABuf | Vulkan: external memory fd import with the DRM format modifier extension. |
-| AHardwareBuffer | Vulkan: `VK_ANDROID_external_memory_android_hardware_buffer`. |
-| D3D11 shared handle | D3D12 or D3D11 shared handle open on the wgpu device. |
-| Browser `VideoFrame` | External texture where the browser allows it, else a copy to a texture. |
+| Native frame | Route | Proven by readback on |
+| --- | --- | --- |
+| IOSurface or CVPixelBuffer | Metal: one texture per plane from `newTextureWithDescriptor:iosurface:plane:` on the wgpu Metal device, wrapped with `texture_from_raw`. NV12 and P010. | Apple M1 Pro, exact bytes of a generated NV12 pattern |
+| DMABuf | Vulkan: one image per plane with `VK_EXT_image_drm_format_modifier` explicit layout and `VK_EXT_external_memory_dma_buf`, a dedicated allocation from a duplicated fd, then an acquire barrier from the foreign queue. NV12 only. Refused when the device cannot sample the frame's modifier for the plane formats. | RTX PRO 6000 (GPU1), exact bytes of a generated NV12 pattern, 7 modifiers |
+| D3D11 shared handle | D3D12: `OpenSharedHandle` on the wgpu device, wrapped with `texture_from_raw`, planes read through plane aspects. NV12 and P010. The Windows decoder now shares with an NT handle that the frame owns and closes. | RTX 2060, exact bytes of a generated pattern and of a Media Foundation decode (worst luma difference 0) |
+| Browser `VideoFrame` | WebGPU: `copyExternalImageToTexture` into an RGBA8 texture, which needs the queue, so `import_to_wgpu_with_queue`. `import_to_wgpu` without a queue is refused. The copy is a GPU to GPU copy inside the browser, not a zero copy alias, because WebGPU gives no way to alias a `VideoFrame`. | Headless Chrome with the SwiftShader WebGPU adapter (software), exact RGBA bytes |
+| AHardwareBuffer | Vulkan `VK_ANDROID_external_memory_android_hardware_buffer`. Not written: it compiles to `Unsupported`, and there is no device here to prove it. | none |
 
-A route the device cannot do returns `Unsupported` from the `Backend` layer, so the caller can pick a CPU upload.
+The NVIDIA VA-API driver exports NV12 DMABufs in a block linear modifier (`0x300000000201014` on this GPU) that Vulkan on the same GPU does not list for sampling, so those frames are refused by modifier with a clear message instead of being read as zeros. The Linux importer is proven with DMABufs exported from Vulkan itself in every modifier the driver offers for both plane formats. `export_dma` falls back to separate layers because the NVIDIA VA-API driver refuses composed layers. CUDA device frames are not produced by the NVIDIA backend yet (D14 item 7), so there is no CUDA route.
+
+GPU tests need `HWMEDIA_GPU_TESTS=1`, `HWMEDIA_VULKAN_PCI` set to the bus id of the GPU under test (GPU1 is `0000:21:00.0` here) and a run through `gpu-run 1`. For the VA-API frame test also set `NVD_GPU=1`, so the VA-API driver exports from the same GPU Vulkan uses.
 
 ## D11. Workspace
 

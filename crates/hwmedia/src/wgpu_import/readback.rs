@@ -33,10 +33,7 @@ impl<T> Future for Receiver<T> {
     }
 }
 
-fn channel<T: 'static>() -> (impl FnOnce(T) + Send + 'static, Receiver<T>)
-where
-    T: Send,
-{
+fn channel<T: Send + 'static>() -> (impl FnOnce(T) + Send + 'static, Receiver<T>) {
     let slot = Arc::new(Mutex::new(Slot {
         value: None,
         waker: None,
@@ -160,7 +157,7 @@ pub async fn read_plane_async(
     pending
         .buffer
         .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| send(r));
+        .map_async(wgpu::MapMode::Read, send);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     receive
         .await

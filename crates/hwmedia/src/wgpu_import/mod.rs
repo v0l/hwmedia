@@ -8,6 +8,7 @@ mod vulkan;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+#[cfg_attr(target_os = "android", allow(unused_imports))]
 use hwmedia_core::{Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,6 +39,7 @@ pub(crate) fn unsupported(message: impl Into<String>) -> Error {
     Error::unsupported(Layer::Backend, message)
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn plane_view(
     texture: &wgpu::Texture,
     aspect: wgpu::TextureAspect,
