@@ -121,3 +121,8 @@ fn matches_ffmpeg(codec: Codec) {
 fn h264_decodes_into_the_wgpu_device() {
     matches_ffmpeg(Codec::H264);
 }
+
+#[test]
+fn hevc_decodes_into_the_wgpu_device() {
+    matches_ffmpeg(Codec::Hevc);
+}

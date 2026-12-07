@@ -271,6 +271,7 @@ pub fn parse_st_rps(r: &mut BitReader, idx: usize, sets: &[ShortTermRps]) -> Opt
 #[derive(Clone, Debug)]
 pub struct Sps {
     pub id: u32,
+    pub vps_id: u32,
     pub profile_idc: u8,
     pub chroma_format_idc: u32,
     pub separate_colour_plane: bool,
@@ -368,7 +369,7 @@ fn skip_profile_tier_level(r: &mut BitReader, max_sub_layers_minus1: u32) -> Opt
 pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     let raw = unescape(nal.get(2..)?);
     let mut r = BitReader::new(&raw);
-    r.skip(4)?;
+    let vps_id = r.bits(4)?;
     let max_sub_layers_minus1 = r.bits(3)?;
     r.skip(1)?;
     let profile_idc = skip_profile_tier_level(&mut r, max_sub_layers_minus1)?;
@@ -450,6 +451,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     }
     Some(Sps {
         id,
+        vps_id,
         profile_idc,
         chroma_format_idc,
         separate_colour_plane,

@@ -1,6 +1,7 @@
 mod context;
 mod engine;
 mod h264;
+mod hevc;
 mod images;
 
 use std::sync::Arc;
@@ -59,6 +60,26 @@ fn probe(ctx: &Arc<Context>) -> Capabilities {
         entry.device = Some(ctx.identity.clone());
         caps.entries.push(entry);
     }
+    if let Ok((_, limits)) = hevc::limits_for(ctx, 1) {
+        let mut entry = CodecCaps::new(
+            Media::Video,
+            Direction::Decode,
+            Codec::Hevc,
+            Implementation::Hardware,
+        );
+        entry.provider = "vulkan-video".into();
+        entry.max_width = limits.max_extent.width;
+        entry.max_height = limits.max_extent.height;
+        entry.profiles = vec![ProfileCaps {
+            profile: 1,
+            max_level: LEVEL_UNREPORTED,
+        }];
+        entry.bit_depths = vec![8];
+        entry.chroma_formats = vec![ChromaFormat::Yuv420];
+        entry.low_latency = true;
+        entry.device = Some(ctx.identity.clone());
+        caps.entries.push(entry);
+    }
     caps
 }
 
@@ -76,6 +97,7 @@ impl Backend for VulkanVideoBackend {
             .check(Media::Video, Direction::Decode, &config)?;
         match config.codec {
             Codec::H264 => Ok(Box::new(h264::H264Decoder::open(&self.ctx, config)?)),
+            Codec::Hevc => Ok(Box::new(hevc::HevcDecoder::open(&self.ctx, config)?)),
             ref other => Err(h264::unsupported_codec(other)),
         }
     }
