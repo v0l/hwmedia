@@ -301,6 +301,7 @@ name = "hwmedia"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "cudarc",
  "hwmedia-android",
  "hwmedia-apple",
  "hwmedia-core",

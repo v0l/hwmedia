@@ -210,7 +210,7 @@ Measured on the RTX PRO 6000 Blackwell (driver 595.112.07), from `cargo run -p h
 
 `max_frame_rate` and `max_instances` are 0 for every row: the driver reports neither, and a zero leaves the limit open (D7).
 
-The shared conformance suite runs on this backend through `Subject.real` (`RealStreams`: a valid key chunk and a real frame supplier). The fake keeps its zero byte mode. On GPU1 all 21 cases pass for H.264, HEVC and AV1 (`crates/hwmedia/tests/conformance_nvidia.rs`).
+The shared conformance suite runs on this backend through `Subject.real` (`RealStreams`: a valid key chunk and a real frame supplier). The fake keeps its zero byte mode. On GPU1 all 21 cases pass for H.264, HEVC and AV1 (`crates/hwmedia/tests/conformance_nvidia.rs`). The key chunk is the first access unit of a committed ffmpeg made stream (`crates/hwmedia-linux/tests/fixtures/nvidia/`: 320x240, 10 frames, a key frame every 5, from `libx264`, `libx265` and `libaom-av1` with ffmpeg 7.1.5, plus the `framecrc` of the ffmpeg decode). `nvidia_streams.rs` decodes each whole stream on NVDEC and compares every frame's checksum to the ffmpeg software decode: all 10 frames of each codec match exactly.
 
 GPU tests run only with `HWMEDIA_GPU_TESTS=1` and must be started through `gpu-run 1`.
 

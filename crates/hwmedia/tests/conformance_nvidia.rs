@@ -1,17 +1,19 @@
 #![cfg(all(feature = "conformance", target_os = "linux"))]
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use hwmedia::conformance::{run, RealStreams, Subject};
 use hwmedia::{
-    Backend, Chunk, Codec, Event, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
-    VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+    Chunk, Codec, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
+    VideoEncoderConfig, VideoFrame,
 };
 use hwmedia_linux::NvidiaBackend;
 
-const W: u32 = 640;
-const H: u32 = 360;
+const W: u32 = 320;
+const H: u32 = 240;
+
+#[path = "../../hwmedia-linux/tests/support/streams.rs"]
+mod streams;
 
 fn frame(pts: i64) -> VideoFrame {
     let mut data = vec![128u8; (W * H * 3 / 2) as usize];
@@ -50,29 +52,10 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
     }
 }
 
-fn key_chunk(backend: &NvidiaBackend, codec: Codec) -> Chunk {
-    let mut encoder = backend
-        .open_video_encoder(encoder_config(codec))
-        .expect("open encoder");
-    assert!(encoder
-        .submit(VideoEncoderInput {
-            frame: frame(0),
-            key_frame: true
-        })
-        .is_ok());
-    let id = encoder.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut chunk = None;
-    while Instant::now() < deadline {
-        match encoder.poll() {
-            Some(Event::Output(c)) => chunk = Some(c),
-            Some(Event::Flushed(got)) if got == id => break,
-            Some(Event::Error(e)) => panic!("{e}"),
-            _ => std::thread::sleep(Duration::from_millis(1)),
-        }
-    }
-    encoder.close();
-    chunk.expect("key chunk")
+fn key_chunk(codec: &Codec) -> Chunk {
+    let chunk = streams::chunks(codec).remove(0);
+    assert!(chunk.key);
+    chunk
 }
 
 fn nvidia_subject(codec: Codec) -> Option<Subject> {
@@ -87,7 +70,7 @@ fn nvidia_subject(codec: Codec) -> Option<Subject> {
             return None;
         }
     };
-    let key = key_chunk(&probe, codec.clone());
+    let key = key_chunk(&codec);
     drop(probe);
     Some(Subject {
         name: format!("nvidia {codec}"),
