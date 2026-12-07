@@ -1,0 +1,360 @@
+#![cfg(all(feature = "wgpu", target_os = "windows"))]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hwmedia::wgpu_import::read_frame;
+use hwmedia::{
+    import_to_wgpu, Chunk, Codec, ErrorKind, Event, FrameData, NativeFrame, NativeKind,
+    OutputPreference, PixelFormat, Plane, RateControl, VideoDecoderConfig, VideoEncoderConfig,
+    VideoEncoderInput, VideoFrame,
+};
+use windows::core::{Interface, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
+};
+
+const W: usize = 320;
+const H: usize = 240;
+
+fn luma(x: usize, y: usize) -> u8 {
+    ((x * 3 + y * 2) % 200 + 20) as u8
+}
+
+fn chroma(x: usize, y: usize) -> u8 {
+    ((x * 5 + y * 7) % 200 + 30) as u8
+}
+
+fn pattern() -> Vec<u8> {
+    let mut data = vec![0u8; W * H * 3 / 2];
+    for y in 0..H {
+        for x in 0..W {
+            data[y * W + x] = luma(x, y);
+        }
+    }
+    for y in 0..H / 2 {
+        for x in 0..W {
+            data[W * H + y * W + x] = chroma(x, y);
+        }
+    }
+    data
+}
+
+struct NtHandle {
+    _texture: ID3D11Texture2D,
+    handle: HANDLE,
+}
+
+unsafe impl Send for NtHandle {}
+unsafe impl Sync for NtHandle {}
+
+impl Drop for NtHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+fn d3d11_device() -> ID3D11Device {
+    let mut device = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+    }
+    .expect("D3D11 device");
+    device.expect("device")
+}
+
+fn shared_nv12(device: &ID3D11Device, data: &[u8], nt: bool) -> NativeFrame {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: W as u32,
+        Height: H as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: 0,
+        CPUAccessFlags: 0,
+        MiscFlags: if nt {
+            (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED.0) as u32
+        } else {
+            D3D11_RESOURCE_MISC_SHARED.0 as u32
+        },
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr() as *const _,
+        SysMemPitch: W as u32,
+        SysMemSlicePitch: 0,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)) }
+        .expect("NV12 texture");
+    let texture = texture.expect("texture");
+    let resource: windows::Win32::Graphics::Dxgi::IDXGIResource = texture.cast().unwrap();
+    let handle = if nt {
+        let resource1: IDXGIResource1 = texture.cast().unwrap();
+        unsafe {
+            resource1.CreateSharedHandle(
+                None,
+                (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0,
+                PCWSTR::null(),
+            )
+        }
+        .expect("NT handle")
+    } else {
+        unsafe { resource.GetSharedHandle() }.expect("legacy handle")
+    };
+    let context = unsafe { device.GetImmediateContext() }.expect("context");
+    unsafe { context.Flush() };
+    NativeFrame {
+        kind: NativeKind::D3d11SharedHandle,
+        handle: handle.0 as usize,
+        drm_fourcc: 0,
+        drm_modifier: 0,
+        dma_planes: Vec::new(),
+        owner: Some(Arc::new(NtHandle {
+            _texture: texture,
+            handle: if nt { handle } else { HANDLE::default() },
+        })),
+    }
+}
+
+fn frame_of(native: NativeFrame) -> VideoFrame {
+    VideoFrame {
+        width: W as u32,
+        height: H as u32,
+        pts_us: 0,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Native(native),
+    }
+}
+
+fn dx12_device() -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+    let adapter = adapters
+        .into_iter()
+        .find(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu)
+        .expect("discrete DX12 adapter");
+    println!("adapter {}", adapter.get_info().name);
+    let features = wgpu::Features::TEXTURE_FORMAT_NV12;
+    assert!(
+        adapter.features().contains(features),
+        "adapter has no NV12 textures"
+    );
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    }))
+    .expect("device")
+}
+
+#[test]
+fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
+    let (device, queue) = dx12_device();
+    let d3d11 = d3d11_device();
+    let source = pattern();
+    let imported =
+        import_to_wgpu(&device, &frame_of(shared_nv12(&d3d11, &source, true))).expect("import");
+    assert_eq!(imported.format, PixelFormat::Nv12);
+    let planes = read_frame(&device, &queue, &imported).expect("read back");
+    assert_eq!(planes.len(), 2);
+    assert_eq!(planes[0].data, source[..W * H], "luma");
+    assert_eq!(planes[1].data, source[W * H..], "chroma");
+}
+
+#[test]
+fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
+    let (device, queue) = dx12_device();
+    let d3d11 = d3d11_device();
+    let source = pattern();
+    let native = shared_nv12(&d3d11, &source, false);
+    match import_to_wgpu(&device, &frame_of(native)) {
+        Ok(imported) => {
+            println!("legacy handle imported, comparing pixels");
+            let planes = read_frame(&device, &queue, &imported).expect("read back");
+            assert_eq!(planes[0].data, source[..W * H], "luma");
+            assert_eq!(planes[1].data, source[W * H..], "chroma");
+        }
+        Err(e) => {
+            println!("legacy handle refused: {e}");
+            assert_eq!(e.kind, ErrorKind::Unsupported);
+        }
+    }
+}
+
+#[test]
+fn frames_that_cannot_be_imported_are_refused() {
+    let (device, _queue) = dx12_device();
+    let cpu = VideoFrame {
+        data: FrameData::Cpu {
+            format: PixelFormat::Nv12,
+            planes: vec![Plane {
+                data: pattern(),
+                stride: W,
+            }],
+        },
+        ..frame_of(NativeFrame {
+            kind: NativeKind::D3d11SharedHandle,
+            handle: 0,
+            drm_fourcc: 0,
+            drm_modifier: 0,
+            dma_planes: Vec::new(),
+            owner: None,
+        })
+    };
+    assert_eq!(
+        import_to_wgpu(&device, &cpu).unwrap_err().kind,
+        ErrorKind::Unsupported
+    );
+    for kind in [
+        NativeKind::D3d11SharedHandle,
+        NativeKind::DmaBuf,
+        NativeKind::IoSurface,
+        NativeKind::CvPixelBuffer,
+        NativeKind::AHardwareBuffer,
+        NativeKind::BrowserVideoFrame,
+    ] {
+        let foreign = frame_of(NativeFrame {
+            kind,
+            handle: 0,
+            drm_fourcc: 0,
+            drm_modifier: 0,
+            dma_planes: Vec::new(),
+            owner: None,
+        });
+        let e = import_to_wgpu(&device, &foreign).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unsupported, "{kind:?}");
+    }
+}
+
+fn gradient(pts: i64) -> VideoFrame {
+    let (w, h) = (640usize, 360usize);
+    let mut data = vec![128u8; w * h * 3 / 2];
+    for y in 0..h {
+        for x in 0..w {
+            data[y * w + x] = (20 + x * 120 / w + y * 60 / h) as u8;
+        }
+    }
+    VideoFrame {
+        width: w as u32,
+        height: h as u32,
+        pts_us: pts,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Cpu {
+            format: PixelFormat::Nv12,
+            planes: vec![Plane { data, stride: w }],
+        },
+    }
+}
+
+fn key_chunk() -> Chunk {
+    let mut encoder = hwmedia_windows::backend()
+        .open_video_encoder(VideoEncoderConfig {
+            codec: Codec::H264,
+            width: 640,
+            height: 360,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            bitrate_bps: 4_000_000,
+            rate_control: RateControl::Cbr,
+            ..Default::default()
+        })
+        .expect("open encoder");
+    assert!(encoder
+        .submit(VideoEncoderInput {
+            frame: gradient(0),
+            key_frame: true
+        })
+        .is_ok());
+    let id = encoder.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut chunk = None;
+    while Instant::now() < deadline {
+        match encoder.poll() {
+            Some(Event::Output(c)) => chunk = Some(c),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    encoder.close();
+    chunk.expect("key chunk")
+}
+
+fn decode_one(chunk: Chunk, output: OutputPreference) -> VideoFrame {
+    let mut decoder = hwmedia_windows::backend()
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::H264,
+            width: 640,
+            height: 360,
+            output,
+            ..Default::default()
+        })
+        .expect("open decoder");
+    assert!(decoder.submit(chunk).is_ok());
+    let id = decoder.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut frame = None;
+    while Instant::now() < deadline {
+        match decoder.poll() {
+            Some(Event::Output(f)) => frame = Some(f),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    decoder.close();
+    frame.expect("a frame")
+}
+
+#[test]
+fn media_foundation_native_frame_imports_and_matches_the_cpu_decode() {
+    let (device, queue) = dx12_device();
+    let chunk = key_chunk();
+    let cpu = decode_one(chunk.clone(), OutputPreference::Cpu(PixelFormat::Nv12));
+    let native = decode_one(chunk, OutputPreference::Native);
+    let imported = import_to_wgpu(&device, &native).expect("import");
+    let planes = read_frame(&device, &queue, &imported).expect("read back");
+    let FrameData::Cpu { planes: want, .. } = &cpu.data else {
+        panic!("cpu frame expected")
+    };
+    let (w, h) = (native.width as usize, native.height as usize);
+    assert_eq!(planes[0].data.len(), w * h);
+    let luma_want = &want[0].data;
+    let stride = want[0].stride;
+    let mut worst = 0u8;
+    for y in 0..h {
+        for x in 0..w {
+            let a = planes[0].data[y * w + x];
+            let b = luma_want[y * stride + x];
+            worst = worst.max(a.abs_diff(b));
+        }
+    }
+    println!("worst luma difference between imported and CPU decode: {worst}");
+    assert_eq!(worst, 0, "imported luma differs from the CPU decode");
+}

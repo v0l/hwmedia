@@ -26,12 +26,47 @@ pub fn read_plane(
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let staged = (plane.aspect != wgpu::TextureAspect::All).then(|| {
+        let staged = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hwmedia plane stage"),
+            size: wgpu::Extent3d {
+                width: plane.width,
+                height: plane.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: plane.format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &plane.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: plane.aspect,
+            },
+            staged.as_image_copy(),
+            wgpu::Extent3d {
+                width: plane.width,
+                height: plane.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        staged
+    });
+    let (source, aspect) = match &staged {
+        Some(staged) => (staged, wgpu::TextureAspect::All),
+        None => (&plane.texture, plane.aspect),
+    };
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: &plane.texture,
+            texture: source,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
-            aspect: plane.aspect,
+            aspect,
         },
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,

@@ -176,6 +176,20 @@ pub(crate) fn native_of(buffer: &PixelBuffer) -> NativeFrame {
     }
 }
 
+pub fn native_frame_from_cpu(
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    planes: &[Plane],
+) -> Result<NativeFrame> {
+    let code = code_of(format).ok_or_else(|| {
+        Error::unsupported(hwmedia_core::Layer::Os, "pixel format for a native frame")
+    })?;
+    let buffer = new_pixel_buffer(width, height, code)?;
+    fill_from_cpu(&buffer, format, planes)?;
+    Ok(native_of(&buffer))
+}
+
 pub fn io_surface_handle(frame: &NativeFrame) -> Option<usize> {
     if frame.kind == NativeKind::IoSurface {
         return Some(frame.handle);

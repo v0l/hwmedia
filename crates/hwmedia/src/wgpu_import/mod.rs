@@ -1,3 +1,7 @@
+#[cfg(windows)]
+mod d3d;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod metal;
 mod readback;
 #[cfg(target_os = "linux")]
 mod vulkan;
@@ -67,6 +71,10 @@ fn route(
     match native.kind {
         #[cfg(target_os = "linux")]
         NativeKind::DmaBuf => vulkan::import(device, frame, native),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        NativeKind::IoSurface | NativeKind::CvPixelBuffer => metal::import(device, frame, native),
+        #[cfg(windows)]
+        NativeKind::D3d11SharedHandle => d3d::import(device, frame, native),
         kind => Err(unsupported(format!(
             "{kind:?} frames cannot be imported on this platform"
         ))),

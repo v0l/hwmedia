@@ -4,12 +4,16 @@ use hwmedia_core::{
     Chunk, ColorSpace, Error, Event, FrameData, Layer, NativeFrame, NativeKind, OutputFormat,
     OutputPreference, Packaging, PixelFormat, Plane, SideData, VideoDecoderConfig, VideoFrame,
 };
-use windows::core::{Interface, GUID};
+use windows::core::{Interface, GUID, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-    D3D11_RESOURCE_MISC_SHARED, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIResource;
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFDXGIBuffer, IMFSample, MFVideoFormat_NV12, MFVideoFormat_P010, MF_MT_FRAME_SIZE,
     MF_MT_SUBTYPE,
@@ -189,7 +193,8 @@ impl VideoDecodeStep {
         shared_desc.Usage = D3D11_USAGE_DEFAULT;
         shared_desc.BindFlags = 0;
         shared_desc.CPUAccessFlags = 0;
-        shared_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED.0 as u32;
+        shared_desc.MiscFlags =
+            (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED.0) as u32;
         let mut copy = None;
         unsafe {
             self.gpu
@@ -204,15 +209,25 @@ impl VideoDecodeStep {
                 .CopySubresourceRegion(&copy, 0, 0, 0, 0, texture, slice, None);
             self.gpu.context.Flush();
         }
-        let resource: IDXGIResource = copy.cast().map_err(|e| os("IDXGIResource", e))?;
-        let handle = unsafe { resource.GetSharedHandle() }.map_err(|e| os("GetSharedHandle", e))?;
+        let resource: IDXGIResource1 = copy.cast().map_err(|e| os("IDXGIResource1", e))?;
+        let handle = unsafe {
+            resource.CreateSharedHandle(
+                None,
+                (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0,
+                PCWSTR::null(),
+            )
+        }
+        .map_err(|e| os("CreateSharedHandle", e))?;
         Ok(FrameData::Native(NativeFrame {
             kind: NativeKind::D3d11SharedHandle,
             handle: handle.0 as usize,
             drm_fourcc: 0,
             drm_modifier: 0,
             dma_planes: Vec::new(),
-            owner: Some(Arc::new(SendTexture(copy))),
+            owner: Some(Arc::new(SharedTexture {
+                _texture: copy,
+                handle,
+            })),
         }))
     }
 
@@ -321,9 +336,19 @@ impl VideoDecodeStep {
     }
 }
 
-struct SendTexture(#[allow(dead_code)] ID3D11Texture2D);
-unsafe impl Send for SendTexture {}
-unsafe impl Sync for SendTexture {}
+struct SharedTexture {
+    _texture: ID3D11Texture2D,
+    handle: HANDLE,
+}
+
+impl Drop for SharedTexture {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+unsafe impl Send for SharedTexture {}
+unsafe impl Sync for SharedTexture {}
 
 fn parameter_sets(side_data: &[SideData]) -> Vec<u8> {
     let mut out = Vec::new();

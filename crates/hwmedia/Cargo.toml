@@ -9,7 +9,7 @@ description = "Hardware media encode and decode behind one small API"
 [features]
 default = []
 conformance = []
-wgpu = ["dep:wgpu", "dep:ash"]
+wgpu = ["dep:wgpu", "dep:ash", "dep:objc2", "dep:objc2-metal", "dep:objc2-io-surface", "dep:windows"]
 
 [dependencies]
 hwmedia-core.workspace = true
@@ -17,12 +17,16 @@ wgpu = { version = "30", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 hwmedia-apple.workspace = true
+objc2 = { version = "0.6", optional = true }
+objc2-metal = { version = "0.3", optional = true, default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLResource", "MTLPixelFormat", "MTLAllocation", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", optional = true, default-features = false, features = ["std", "objc2", "IOSurfaceRef", "IOSurfaceBase", "objc2-core-foundation"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 hwmedia-android.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 hwmedia-windows.workspace = true
+windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 hwmedia-linux.workspace = true
@@ -60,6 +64,13 @@ required-features = ["conformance"]
 name = "conformance_vaapi"
 required-features = ["conformance"]
 
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+pollster = "1"
+
+[[test]]
+name = "wgpu_import_apple"
+required-features = ["wgpu"]
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 hwmedia-linux.workspace = true
 pollster = "1"
@@ -77,6 +88,12 @@ required-features = ["conformance"]
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 hwmedia-windows.workspace = true
+pollster = "1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+[[test]]
+name = "wgpu_import_windows"
+required-features = ["wgpu"]
 
 [[test]]
 name = "conformance_windows"

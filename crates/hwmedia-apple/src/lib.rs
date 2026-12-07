@@ -41,7 +41,7 @@ mod worker;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use encoder::{open_encoder_with_options, EncoderOptions};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub use frames::io_surface_handle;
+pub use frames::{io_surface_handle, native_frame_from_cpu};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use nal::split_annex_b;
 
