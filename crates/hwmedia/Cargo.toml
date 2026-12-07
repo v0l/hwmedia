@@ -4,7 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Hardware media encode and decode behind one small API"
+description = "Hardware media encode and decode behind one small submit and poll API, backend chosen at run time"
+repository = "https://github.com/v0l/hwmedia"
+readme = "../../README.md"
+keywords = ["video", "hardware", "codec", "encoder", "decoder"]
+categories = ["multimedia::encoding", "multimedia::video", "hardware-support"]
+exclude = ["tests/*.rs", "tests/support", "tests/common", "tests/fixtures/*.nv12", "tests/fixtures/*.yuv", "tests/fixtures/*.prores", "tests/fixtures/*.opus", "tests/fixtures/nvidia", "tests/fixtures/vp9.ivf", "fake", "webdriver.json"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-linux-android", "wasm32-unknown-unknown"]
+features = ["wgpu"]
+rustc-args = ["--cfg", "web_sys_unstable_apis"]
 
 [features]
 default = ["nvidia", "vaapi", "v4l2", "webos"]

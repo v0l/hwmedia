@@ -1,4 +1,4 @@
 fn main() {
-    let backend = hwmedia::default_backend();
+    let backend = hwmedia::backend();
     print!("{}", backend.capabilities().table());
 }

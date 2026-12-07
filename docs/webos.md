@@ -24,7 +24,7 @@ The C4 kernel is aarch64 but its whole userland is 32 bit ARM with the soft floa
 sudo apt install gcc-arm-linux-gnueabi libc6-dev-armel-cross
 rustup target add armv7-unknown-linux-gnueabi
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc \
-  cargo build --release --target armv7-unknown-linux-gnueabi -p hwmedia-webos --example tv_check
+  cargo build --release --target armv7-unknown-linux-gnueabi -p hwmedia --example webos_tv_check
 arm-linux-gnueabi-strip target/armv7-unknown-linux-gnueabi/release/examples/tv_check
 ```
 
@@ -108,7 +108,7 @@ capture_mplane: NM12, NV12, LFBC (LG private frame buffer compression)
 output_mplane: H264 H263 MPG1 MPG2 MPG4 VP80 VP90 HEVC AV01 VVC1 FLV1
 ```
 
-These are the plain compressed formats, not the `_SLICE` ones, so it is the stateful model and needs no `/dev/media*` node. The new crate `hwmedia-v4l2` drives it through the hwmedia `Backend` API (`open_video_decoder`, NV12 CPU frames, submit and poll, flush through `VIDIOC_DECODER_CMD`) and `crates/hwmedia-v4l2/examples/v4l2_decode.rs` decodes an Annex B H.264 file to raw NV12.
+These are the plain compressed formats, not the `_SLICE` ones, so it is the stateful model and needs no `/dev/media*` node. The `hwmedia::v4l2` module drives it through the hwmedia `Backend` API (`open_video_decoder`, NV12 CPU frames, submit and poll, flush through `VIDIOC_DECODER_CMD`) and `crates/hwmedia/src/v4l2/examples/v4l2_decode.rs` decodes an Annex B H.264 file to raw NV12.
 
 Run 9 and 10 (640x360 H.264, 60 access units, `/dev/video21`, no window, nothing on screen):
 

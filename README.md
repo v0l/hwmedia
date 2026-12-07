@@ -1,33 +1,50 @@
 # hwmedia
 
-Hardware media encode and decode for Rust: video, audio and images behind one small API on Windows, Linux, macOS, iOS, Android and the web.
+Hardware media encode and decode for Rust: video, audio and images behind one small API on Windows, Linux, macOS, iOS, Android, the web and LG webOS.
 
-The API has one shape for every codec and every platform. You configure an instance, submit chunks, poll for events, flush and reset. Nothing blocks, queues are bounded, and output is owned by the caller. A capability query tells you what the machine really does in hardware. If there is no hardware path the answer is an error that names the layer that refused. There is no software codec and no silent fallback.
+You depend on `hwmedia` alone. It finds the backend for the machine at run time. The API has one shape for every codec and every platform: configure an instance, submit chunks, poll for events, flush and reset. Nothing blocks, queues are bounded, and output is owned by the caller. A capability query tells you what the machine really does in hardware. If there is no hardware path the answer is an error that names the layer that refused. There is no software codec and no silent fallback.
 
-Not in scope: demuxing, containers, network transport, playback clocks, audio output, rendering, cameras and screen capture. The application owns those. [lumina-video](https://github.com/v0l/lumina-video) is the first consumer.
+Not in scope: demuxing, containers, network transport, playback clocks, audio output, rendering, cameras and screen capture. The application owns those.
 
-## Status
+## Example
 
-The API, the types, the capability query, a scripted fake backend and a conformance suite exist. Every OS backend is an empty backend that reports every capability as unsupported until its slice lands. See `docs/design.md` for the decisions and `docs/prior-art.md` for what we read.
-
-## Crates
-
-| Crate | Role |
-| --- | --- |
-| `hwmedia` | The public crate: re-exports the types, picks the backend for the target, holds the fake backend and the conformance suite (feature `conformance`) |
-| `hwmedia-core` | Types, errors, capability query, the traits a backend implements |
-| `hwmedia-apple` | VideoToolbox, AudioToolbox, ImageIO |
-| `hwmedia-android` | MediaCodec and the NDK image decoder |
-| `hwmedia-windows` | Media Foundation and WIC |
-| `hwmedia-linux` | VA-API, NVDEC, NVENC, V4L2 stateless |
-| `hwmedia-web` | Browser WebCodecs |
-| `hwmedia-webos` | LG webOS NDL DirectMedia through dlopen, present only (see `docs/design.md` D22, `docs/webos.md`) |
-
-## Try it
-
-```sh
-cargo run -p hwmedia --example caps
+```rust
+fn main() {
+    let backend = hwmedia::backend();
+    print!("{}", backend.capabilities().table());
+}
 ```
+
+Run it with `cargo run --example caps`. Each row names the codec, the implementation (`Hardware`, `NotHardware` or `Unverified`) and the provider that serves it.
+
+## Backends
+
+| Platform | Backend | Module |
+| --- | --- | --- |
+| iOS, macOS | VideoToolbox, AudioToolbox, ImageIO | `hwmedia::apple` |
+| Android | MediaCodec and the NDK image decoder | `hwmedia::android` |
+| Windows | Media Foundation and WIC | `hwmedia::windows` |
+| Linux | NVIDIA NVDEC and NVENC, then VA-API, then V4L2 stateful decoders, then webOS NDL | `hwmedia::nvidia`, `hwmedia::vaapi`, `hwmedia::v4l2`, `hwmedia::webos` |
+| Web | Browser WebCodecs | `hwmedia::web` |
+
+`hwmedia::backend()` picks the one for the target. On Linux it probes each implementation, merges what they report, and routes an open call to the implementation that has hardware support for that codec, profile and size. Libraries are loaded at run time, so a machine without them reports nothing and every open answers `NoHardware`. A path that has not been verified as hardware is listed as `Unverified` and is only used when the config sets `allow_not_hardware`.
+
+## Features
+
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `nvidia` | on | NVDEC and NVENC on 64 bit Linux |
+| `vaapi` | on | VA-API on Linux |
+| `v4l2` | on | V4L2 stateful decoders on Linux |
+| `webos` | on | LG webOS NDL on Linux |
+| `wgpu` | off | Import decoded frames into wgpu |
+| `conformance` | off | The shared conformance suite used by the tests |
+
+A build with a feature off compiles and its capabilities are not listed. Platform dependencies only build on their platform.
+
+## Tests
+
+Most tests and all fixtures live in the repository, not in the published crate. Hardware tests need the hardware and are described in `docs/design.md`.
 
 ## Licence
 
