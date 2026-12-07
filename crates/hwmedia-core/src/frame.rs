@@ -47,6 +47,61 @@ pub enum NativeKind {
     D3d11SharedHandle,
     DmaBuf,
     BrowserVideoFrame,
+    CudaDevice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CudaPlane {
+    pub offset: usize,
+    pub width_bytes: usize,
+    pub rows: usize,
+}
+
+pub struct CudaDeviceFrame {
+    pub device_ptr: u64,
+    pub pitch: usize,
+    pub format: PixelFormat,
+    pub planes: Vec<CudaPlane>,
+    guard: Box<dyn Any + Send + Sync>,
+}
+
+impl CudaDeviceFrame {
+    pub fn new(
+        device_ptr: u64,
+        pitch: usize,
+        format: PixelFormat,
+        planes: Vec<CudaPlane>,
+        guard: Box<dyn Any + Send + Sync>,
+    ) -> Self {
+        Self {
+            device_ptr,
+            pitch,
+            format,
+            planes,
+            guard,
+        }
+    }
+
+    pub fn plane_ptr(&self, index: usize) -> Option<u64> {
+        self.planes
+            .get(index)
+            .map(|p| self.device_ptr + p.offset as u64)
+    }
+
+    pub fn guard(&self) -> &(dyn Any + Send + Sync) {
+        &*self.guard
+    }
+}
+
+impl fmt::Debug for CudaDeviceFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CudaDeviceFrame")
+            .field("device_ptr", &self.device_ptr)
+            .field("pitch", &self.pitch)
+            .field("format", &self.format)
+            .field("planes", &self.planes)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +119,26 @@ pub struct NativeFrame {
     pub drm_modifier: u64,
     pub dma_planes: Vec<DmaBufPlane>,
     pub owner: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl NativeFrame {
+    pub fn cuda_device(device: CudaDeviceFrame) -> Self {
+        Self {
+            kind: NativeKind::CudaDevice,
+            handle: device.device_ptr as usize,
+            drm_fourcc: 0,
+            drm_modifier: 0,
+            dma_planes: Vec::new(),
+            owner: Some(Arc::new(device)),
+        }
+    }
+
+    pub fn cuda(&self) -> Option<&CudaDeviceFrame> {
+        if self.kind != NativeKind::CudaDevice {
+            return None;
+        }
+        self.owner.as_ref()?.downcast_ref::<CudaDeviceFrame>()
+    }
 }
 
 impl fmt::Debug for NativeFrame {

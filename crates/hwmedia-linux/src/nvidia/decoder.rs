@@ -2,12 +2,14 @@ use std::ffi::c_void;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use cudarc::driver::sys::{cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D};
+use cudarc::driver::sys::{
+    cuCtxPopCurrent_v2, cuCtxPushCurrent_v2, cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D,
+};
 use cudarc::driver::CudaContext;
 use hwmedia_core::{
-    ChromaFormat, Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer,
-    OutputFormat, OutputPreference, Packaging, PixelFormat, Plane, SideData, SubmitError,
-    VideoDecoderConfig, VideoFrame,
+    ChromaFormat, Chunk, ColorSpace, CudaDeviceFrame, CudaPlane, Error, Event, FlushId, FrameData,
+    Instance, Layer, NativeFrame, OutputFormat, OutputPreference, Packaging, PixelFormat, Plane,
+    SideData, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 use kodecs_nvenc::cuvid::Api;
 use kodecs_nvenc::sys::cuviddec::{
@@ -25,6 +27,51 @@ use super::queue::{Command, Link, Taken, Worker};
 const INPUT_CAPACITY: usize = 4;
 const OUTPUT_CAPACITY: usize = 8;
 const CLOCK_RATE: u32 = 1_000_000;
+const NATIVE_OUTPUT_SURFACES: u64 = 32;
+
+struct DecoderHandle {
+    api: &'static Api,
+    decoder: CUvideodecoder,
+    context: Arc<CudaContext>,
+}
+
+unsafe impl Send for DecoderHandle {}
+unsafe impl Sync for DecoderHandle {}
+
+struct ContextScope;
+
+impl ContextScope {
+    fn enter(context: &CudaContext) -> Self {
+        unsafe { cuCtxPushCurrent_v2(context.cu_ctx()) };
+        Self
+    }
+}
+
+impl Drop for ContextScope {
+    fn drop(&mut self) {
+        let mut popped = std::ptr::null_mut();
+        unsafe { cuCtxPopCurrent_v2(&mut popped) };
+    }
+}
+
+impl Drop for DecoderHandle {
+    fn drop(&mut self) {
+        let _scope = ContextScope::enter(&self.context);
+        unsafe { (self.api.destroy_decoder)(self.decoder) };
+    }
+}
+
+struct MappedSurface {
+    handle: Arc<DecoderHandle>,
+    device: u64,
+}
+
+impl Drop for MappedSurface {
+    fn drop(&mut self) {
+        let _scope = ContextScope::enter(&self.handle.context);
+        unsafe { (self.handle.api.unmap_video_frame)(self.handle.decoder, self.device) };
+    }
+}
 
 pub(crate) struct NvDecoder {
     worker: Worker<Chunk, VideoFrame>,
@@ -67,12 +114,7 @@ pub(crate) fn open(
             ));
         }
     }
-    if config.output == OutputPreference::Native {
-        return Err(Error::unsupported(
-            Layer::Backend,
-            "native output is not offered by this decoder yet",
-        ));
-    }
+    let native = config.output == OutputPreference::Native;
     let (ready_tx, ready_rx) = mpsc::channel();
     let worker = Worker::spawn(
         INPUT_CAPACITY,
@@ -81,7 +123,7 @@ pub(crate) fn open(
         move |link| match context.bind_to_thread() {
             Ok(()) => {
                 let _ = ready_tx.send(Ok(()));
-                run(api, context, codec, config, link);
+                run(api, context, codec, config, native, link);
             }
             Err(e) => {
                 let _ = ready_tx.send(Err(Error::platform(0, format!("CUDA context: {e:?}"))));
@@ -128,6 +170,9 @@ struct Frame {
 
 struct Ctx {
     api: &'static Api,
+    context: Arc<CudaContext>,
+    native: bool,
+    handle: Option<Arc<DecoderHandle>>,
     codec: cudaVideoCodec,
     chroma: cudaVideoChromaFormat,
     link: Link<Chunk, VideoFrame>,
@@ -149,10 +194,8 @@ impl Ctx {
     }
 
     fn destroy_decoder(&mut self) {
-        if !self.decoder.is_null() {
-            unsafe { (self.api.destroy_decoder)(self.decoder) };
-            self.decoder = std::ptr::null_mut();
-        }
+        self.handle = None;
+        self.decoder = std::ptr::null_mut();
     }
 }
 
@@ -191,7 +234,11 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
     info.ulTargetWidth = u64::from(format.coded_width);
     info.ulTargetHeight = u64::from(format.coded_height);
-    info.ulNumOutputSurfaces = 2;
+    info.ulNumOutputSurfaces = if ctx.native {
+        NATIVE_OUTPUT_SURFACES
+    } else {
+        2
+    };
     let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, &mut info) };
     if status.0 != 0 {
         ctx.decoder = std::ptr::null_mut();
@@ -203,6 +250,11 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         ctx.fail(kind);
         return 0;
     }
+    ctx.handle = Some(Arc::new(DecoderHandle {
+        api: ctx.api,
+        decoder: ctx.decoder,
+        context: ctx.context.clone(),
+    }));
     let width = (format.display_area.right - format.display_area.left).max(0) as u32;
     let height = (format.display_area.bottom - format.display_area.top).max(0) as u32;
     let (width, height) = if width == 0 || height == 0 {
@@ -297,6 +349,37 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, E
     }
     let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
     let row_bytes = width as usize * bytes;
+    if ctx.native {
+        let handle = ctx
+            .handle
+            .clone()
+            .ok_or_else(|| Error::invalid_state("a picture came without a decoder"))?;
+        let chroma_rows = (height as usize).div_ceil(2);
+        let planes = vec![
+            CudaPlane {
+                offset: 0,
+                width_bytes: row_bytes,
+                rows: height as usize,
+            },
+            CudaPlane {
+                offset: pitch as usize * ctx.surface_height as usize,
+                width_bytes: row_bytes,
+                rows: chroma_rows,
+            },
+        ];
+        let surface = MappedSurface { handle, device };
+        let device_frame =
+            CudaDeviceFrame::new(device, pitch as usize, pixel, planes, Box::new(surface));
+        return Ok(VideoFrame {
+            width,
+            height,
+            pts_us: disp.timestamp,
+            duration_us: None,
+            color: ctx.color,
+            hdr: None,
+            data: FrameData::Native(NativeFrame::cuda_device(device_frame)),
+        });
+    }
     let mut luma = vec![0u8; row_bytes * height as usize];
     let chroma_rows = (height as usize).div_ceil(2);
     let mut chroma = vec![0u8; row_bytes * chroma_rows];
@@ -381,13 +464,18 @@ struct Pipeline {
 impl Pipeline {
     fn new(
         api: &'static Api,
+        context: &Arc<CudaContext>,
         codec: cudaVideoCodec,
         chroma: cudaVideoChromaFormat,
+        native: bool,
         link: &Link<Chunk, VideoFrame>,
         color: ColorSpace,
     ) -> Result<Self, Error> {
         let mut ctx = Box::new(Ctx {
             api,
+            context: context.clone(),
+            native,
+            handle: None,
             codec,
             chroma,
             link: link.clone(),
@@ -479,6 +567,7 @@ fn run(
     context: Arc<CudaContext>,
     codec: cudaVideoCodec,
     config: VideoDecoderConfig,
+    native: bool,
     link: Link<Chunk, VideoFrame>,
 ) {
     let chroma = cuvid_chroma(config.chroma);
@@ -524,7 +613,7 @@ fn run(
                 }
                 active = true;
                 if pipeline.is_none() {
-                    match Pipeline::new(api, codec, chroma, &link, config.color) {
+                    match Pipeline::new(api, &context, codec, chroma, native, &link, config.color) {
                         Ok(mut p) => {
                             p.ctx.generation = generation;
                             for header in &headers {
