@@ -187,6 +187,48 @@ fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
 }
 
 #[test]
+fn d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused() {
+    let (device, queue) = dx12_device();
+    let identity = hwmedia::wgpu_import::device_identity(&device).expect("D3D12 identity");
+    let luid = identity.luid.expect("adapter luid");
+    println!("importing device {identity}");
+    let d3d11 = d3d11_device();
+    let source = pattern();
+    let make = |id: Option<hwmedia::DeviceIdentity>| {
+        let mut native = shared_nv12(&d3d11, &source, true);
+        native.device = id;
+        frame_of(native)
+    };
+    let imported = import_to_wgpu(&device, &make(None)).expect("unknown device is not checked");
+    assert_eq!(
+        read_frame(&device, &queue, &imported).unwrap()[0].data,
+        source[..W * H]
+    );
+    let same = make(Some(hwmedia::DeviceIdentity {
+        luid: Some(luid),
+        ..Default::default()
+    }));
+    assert!(import_to_wgpu(&device, &same).is_ok());
+    let other = luid ^ 0xdead;
+    let foreign = make(Some(hwmedia::DeviceIdentity {
+        luid: Some(other),
+        ..Default::default()
+    }));
+    let error = import_to_wgpu(&device, &foreign).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(
+        error.message.contains(&format!("{luid:#x}")),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains(&format!("{other:#x}")),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
     let (device, queue) = dx12_device();
     let d3d11 = d3d11_device();
