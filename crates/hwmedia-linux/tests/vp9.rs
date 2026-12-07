@@ -98,8 +98,8 @@ fn vp9_decodes_ffmpeg_reference() {
     };
     let luma = 640 * 360;
     let mut err = 0f64;
-    for i in 0..luma {
-        let d = f64::from(planes[0].data[i]) - f64::from(FIRST[i]);
+    for (&got, &want) in planes[0].data[..luma].iter().zip(&FIRST[..luma]) {
+        let d = f64::from(got) - f64::from(want);
         err += d * d;
     }
     assert!(err / (luma as f64) < 1.0, "mse {}", err / luma as f64);
