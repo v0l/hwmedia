@@ -22,6 +22,8 @@ use hwmedia_core::Backend;
 
 pub use backend::AndroidBackend;
 
+pub mod probe;
+
 pub fn backend() -> Arc<dyn Backend> {
     Arc::new(AndroidBackend::new())
 }

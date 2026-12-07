@@ -1,0 +1,30 @@
+Decoder infos by media types:
+=============================
+
+Media type 'video/hevc':
+  Decoder "c2.qti.hevc.decoder" supports
+    aliases: []
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      HEVCProfileMain (0x1)/HEVCMainTierLevel51 (0x40000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=0, feature-secure-playback=0, size-range=64x64-4096x2304, frame-rate-range=1-120, max-concurrent-instances=8
+
+Encoder infos by media types:
+=============================
+
+Media type 'video/avc':
+  Encoder "c2.qti.avc.encoder" supports
+    aliases: []
+    attributes: 0x7: [encoder: yes, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      AVCProfileBaseline (0x1)/AVCLevel51 (0x8000)
+      AVCProfileHigh (0x8)/AVCLevel51 (0x8000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=0, feature-secure-playback=0, size-range=64x64-4096x2304, frame-rate-range=1-120, max-concurrent-instances=8

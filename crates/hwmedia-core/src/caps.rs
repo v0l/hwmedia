@@ -11,6 +11,13 @@ pub enum Implementation {
     NotHardware,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HdrFormat {
+    Hdr10,
+    Hdr10Plus,
+    DolbyVision,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileCaps {
     pub profile: u32,
@@ -36,6 +43,9 @@ pub struct CodecCaps {
     pub sample_rates: Vec<u32>,
     pub max_channels: u16,
     pub output: OutputModes,
+    pub tunneled: bool,
+    pub secure: bool,
+    pub hdr: Vec<HdrFormat>,
 }
 
 impl CodecCaps {
@@ -63,6 +73,9 @@ impl CodecCaps {
             sample_rates: Vec::new(),
             max_channels: 0,
             output: OutputModes::frames_only(),
+            tunneled: false,
+            secure: false,
+            hdr: Vec::new(),
         }
     }
 }

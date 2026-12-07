@@ -1,0 +1,78 @@
+Decoder infos by media types:
+=============================
+
+Media type 'video/avc':
+  Decoder "c2.mtk.avc.decoder" supports
+    aliases: [OMX.MTK.VIDEO.DECODER.AVC]
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      AVCProfileBaseline (0x1)/AVCLevel52 (0x10000)
+      AVCProfileMain (0x2)/AVCLevel52 (0x10000)
+      AVCProfileHigh (0x8)/AVCLevel52 (0x10000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: min-sdk-version=21, feature-tunneled-playback=1, feature-secure-playback=0, size-range=64x64-4096x2304, frame-rate-range=1-60, max-concurrent-instances=4
+  Decoder "c2.android.avc.decoder" supports
+    aliases: []
+    attributes: 0x9: [encoder: no, vendor: no, software-only: yes, hw-accelerated: no]
+    owner: "codec2::software"
+    rank: 512
+    profile/levels:
+      AVCProfileBaseline (0x1)/AVCLevel52 (0x10000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=0, feature-secure-playback=0, size-range=2x2-4080x4080, frame-rate-range=1-60, max-concurrent-instances=16
+
+Media type 'video/hevc':
+  Decoder "c2.mtk.hevc.decoder" supports
+    aliases: [OMX.MTK.VIDEO.DECODER.HEVC]
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      HEVCProfileMain (0x1)/HEVCMainTierLevel61 (0x1000000)
+      HEVCProfileMain10 (0x2)/HEVCMainTierLevel61 (0x1000000)
+      HEVCProfileMain10HDR10 (0x1000)/HEVCMainTierLevel61 (0x1000000)
+      HEVCProfileMain10HDR10Plus (0x2000)/HEVCMainTierLevel61 (0x1000000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: min-sdk-version=21, feature-tunneled-playback=1, feature-secure-playback=0, size-range=64x64-7680x4320, frame-rate-range=1-60, max-concurrent-instances=4
+  Decoder "c2.mtk.hevc.decoder.secure" supports
+    aliases: []
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      HEVCProfileMain (0x1)/HEVCMainTierLevel51 (0x40000)
+      HEVCProfileMain10 (0x2)/HEVCMainTierLevel51 (0x40000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=0, feature-secure-playback=1, size-range=64x64-3840x2160, frame-rate-range=1-60, max-concurrent-instances=2
+
+Media type 'video/av01':
+  Decoder "c2.mtk.av1.decoder" supports
+    aliases: []
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      AV1ProfileMain8 (0x1)/AV1Level61 (0x1000000)
+      AV1ProfileMain10 (0x2)/AV1Level61 (0x1000000)
+      AV1ProfileMain10HDR10 (0x1000)/AV1Level61 (0x1000000)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=1, feature-secure-playback=0, size-range=64x64-3840x2160, frame-rate-range=1-60, max-concurrent-instances=2
+
+Media type 'video/dolby-vision':
+  Decoder "c2.mtk.dolby-vision.decoder" supports
+    aliases: []
+    attributes: 0x7: [encoder: no, vendor: yes, software-only: no, hw-accelerated: yes]
+    owner: "default"
+    rank: 256
+    profile/levels:
+      DolbyVisionProfileDvheSt (0x100)/DolbyVisionLevelUhd60 (0x200)
+    colors:
+      0x7f420888 (YUV420Flexible)
+    details: feature-tunneled-playback=1, feature-secure-playback=0, size-range=64x64-3840x2160, frame-rate-range=1-60, max-concurrent-instances=2
