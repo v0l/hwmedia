@@ -36,6 +36,14 @@ libc = "0.2"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 hwmedia-web.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["VideoFrame", "VideoFrameBufferInit", "VideoPixelFormat", "console"] }
+
+[[test]]
+name = "wgpu_import_web"
+required-features = ["wgpu"]
+
 [[test]]
 name = "conformance_apple"
 required-features = ["conformance"]

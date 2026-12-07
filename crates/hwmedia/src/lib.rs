@@ -6,7 +6,7 @@ pub mod fake;
 pub mod wgpu_import;
 
 #[cfg(feature = "wgpu")]
-pub use wgpu_import::import_to_wgpu;
+pub use wgpu_import::{import_to_wgpu, import_to_wgpu_with_queue};
 
 #[cfg(feature = "conformance")]
 pub mod conformance;

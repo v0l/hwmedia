@@ -308,8 +308,14 @@ dependencies = [
  "hwmedia-web",
  "hwmedia-windows",
  "libc",
+ "objc2",
+ "objc2-io-surface",
+ "objc2-metal",
  "pollster",
+ "wasm-bindgen-test",
+ "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -730,6 +736,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]

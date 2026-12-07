@@ -32,7 +32,8 @@ cat > "$json" <<EOF
   "goog:chromeOptions": {
     "binary": "$chrome",
     "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--user-data-dir=$profile",
-             "--use-gl=angle", "--use-angle=swiftshader"]
+             "--use-gl=angle", "--use-angle=swiftshader",
+             "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface"]
   }
 }
 EOF
@@ -43,11 +44,12 @@ export WASM_BINDGEN_TEST_WEBDRIVER_JSON="$json"
 export WASM_BINDGEN_TEST_TIMEOUT=240
 
 cd "$root"
+package=${HWMEDIA_WEB_PACKAGE:-hwmedia-web}
 if [ -n "${HWMEDIA_WEB_NO_SYSTEMD:-}" ] || ! command -v systemd-run >/dev/null; then
-  exec cargo test -p hwmedia-web --target wasm32-unknown-unknown "$@"
+  exec cargo test -p "$package" --target wasm32-unknown-unknown "$@"
 fi
 exec systemd-run --user --unit="$unit" --collect --wait --pipe -p MemoryMax=8G \
   --setenv=PATH="$PATH" --setenv=HOME="$HOME" --setenv=CHROMEDRIVER="$driver" \
   --setenv=WASM_BINDGEN_TEST_WEBDRIVER_JSON="$json" --setenv=WASM_BINDGEN_TEST_TIMEOUT=240 \
   --working-directory="$root" \
-  cargo test -p hwmedia-web --target wasm32-unknown-unknown "$@"
+  cargo test -p "$package" --target wasm32-unknown-unknown "$@"

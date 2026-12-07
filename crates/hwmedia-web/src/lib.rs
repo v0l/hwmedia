@@ -26,7 +26,7 @@ mod video;
 #[cfg(target_arch = "wasm32")]
 pub use backend::{probe, shared_backend, ProbeLine, ProbeReport, WebBackend};
 #[cfg(target_arch = "wasm32")]
-pub use convert::{browser_video_frame, copy_frame_to_cpu};
+pub use convert::{browser_video_frame, copy_frame_to_cpu, native_frame};
 
 #[cfg(target_arch = "wasm32")]
 pub fn backend() -> Arc<dyn Backend> {
