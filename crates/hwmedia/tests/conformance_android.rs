@@ -120,7 +120,25 @@ fn video_subject(codec: Codec) -> Subject {
     }
 }
 
+fn skip_reason(codec: &Codec) -> Option<String> {
+    let caps = hwmedia_android::backend().capabilities();
+    let decoders = caps.find(Media::Video, Direction::Decode, codec);
+    if decoders
+        .iter()
+        .any(|e| e.implementation == Implementation::Hardware)
+    {
+        return None;
+    }
+    Some(format!(
+        "the selected {codec} decoder is NotHardware, the emulator goldfish codecs configure and start but the instance limit probe exhausts them (configure or start fails with media status -10000 after about 20 open instances, hevc and vp9 also lose outputs), so this needs a device"
+    ))
+}
+
 fn check_video(codec: Codec) {
+    if let Some(reason) = skip_reason(&codec) {
+        println!("SKIPPED android {codec} conformance: {reason}");
+        return;
+    }
     let report = run(&video_subject(codec));
     for line in report.lines() {
         println!("{line}");
