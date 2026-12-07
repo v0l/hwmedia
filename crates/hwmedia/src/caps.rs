@@ -10,6 +10,7 @@ use crate::present::OutputModes;
 pub enum Implementation {
     Hardware,
     NotHardware,
+    Unverified,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +32,7 @@ pub struct CodecCaps {
     pub direction: Direction,
     pub codec: Codec,
     pub implementation: Implementation,
+    pub provider: String,
     pub max_width: u32,
     pub max_height: u32,
     pub max_frame_rate: u32,
@@ -62,6 +64,7 @@ impl CodecCaps {
             direction,
             codec,
             implementation,
+            provider: String::new(),
             max_width: 0,
             max_height: 0,
             max_frame_rate: 0,
@@ -176,11 +179,18 @@ impl Capabilities {
                     continue;
                 }
             }
-            if entry.implementation == Implementation::NotHardware && !config.allow_not_hardware() {
-                last = Some(Error::no_hardware(format!(
-                    "{} has only a non hardware path and the config did not allow it",
-                    config.codec()
-                )));
+            if entry.implementation != Implementation::Hardware && !config.allow_not_hardware() {
+                last = Some(Error::no_hardware(match entry.implementation {
+                    Implementation::Unverified => format!(
+                        "{} has a {} path that is not yet verified as hardware and the config did not allow it",
+                        config.codec(),
+                        entry.provider
+                    ),
+                    _ => format!(
+                        "{} has only a non hardware path and the config did not allow it",
+                        config.codec()
+                    ),
+                }));
                 continue;
             }
             match config.fits(entry) {
@@ -200,11 +210,12 @@ impl Capabilities {
         }
         let _ = writeln!(
             out,
-            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9} {:<7} {:<6} {:<6} hdr",
+            "{:<6} {:<7} {:<8} {:<13} {:<8} {:>11} {:>4} {:>9} {:<7} {:<6} {:<6} hdr",
             "media",
             "dir",
             "codec",
             "implementation",
+            "provider",
             "max size",
             "fps",
             "instances",
@@ -224,11 +235,16 @@ impl Capabilities {
                 .collect();
             let _ = writeln!(
                 out,
-                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
+                "{:<6} {:<7} {:<8} {:<13} {:<8} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
                 format!("{:?}", e.media),
                 format!("{:?}", e.direction),
                 e.codec.name(),
                 format!("{:?}", e.implementation),
+                if e.provider.is_empty() {
+                    "-"
+                } else {
+                    &e.provider
+                },
                 e.max_width,
                 e.max_height,
                 e.max_frame_rate,

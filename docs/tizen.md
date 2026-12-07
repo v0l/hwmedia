@@ -16,7 +16,7 @@ Decision for issue 2009. Status: stopped at a design. The Rust route needs a C++
 
 ## Which Tizen can use what
 
-| Model year | Tizen | Chromium | (a) hwmedia-web WebCodecs | (b) WASM Player | (c) neither |
+| Model year | Tizen | Chromium | (a) hwmedia::web WebCodecs | (b) WASM Player | (c) neither |
 | --- | --- | --- | --- | --- | --- |
 | 2026 | 10.0 | M130 | Engine could have it, unverified on device | Yes | no |
 | 2025 | 9.0 | M120 | Engine could have it, unverified on device | Yes | no |
@@ -33,7 +33,7 @@ Reading of the table:
 
 ## What the crate would compile to
 
-- `wasm32-unknown-unknown` with wasm-bindgen, as `hwmedia-web` does, cannot see the WASM Player. The player is not a JavaScript API. It is C++ classes in Samsung's emscripten headers that talk to the platform through a Samsung patched emscripten runtime.
+- `wasm32-unknown-unknown` with wasm-bindgen, as `hwmedia::web` does, cannot see the WASM Player. The player is not a JavaScript API. It is C++ classes in Samsung's emscripten headers that talk to the platform through a Samsung patched emscripten runtime.
 - `wasm32-unknown-emscripten` is the Rust target that could link against that runtime. It is Tier 2 without host tools, and a rustc release expects a recent emscripten (3.1 series) because the LLVM versions must agree. Samsung's fork is 1.39.4.7 from an LLVM of 2020. Whether a current rustc can link objects with that fork was not tried and is likely to fail. This is the main risk.
 - Even with a working pairing, the API has no C ABI. Rust cannot call `std::make_unique`, virtual listeners or C++ classes through `extern "C"`. A C++ shim with C functions and C callbacks, compiled by the Samsung emscripten, is required. This is the "not viable without a C shim" case in the issue, so we stop here.
 
@@ -78,4 +78,4 @@ tizen run -p APP_ID -t TV_NAME
 sdb -s TV_IP:26101 dlog
 ```
 
-`probe-app` would hold `config.xml` (profile `tv-samsung`), an `index.html` and the built `hwmedia-web` wasm that prints the result of `VideoDecoder.isConfigSupported` for H.264, HEVC, VP9 and AV1 plus whether `typeof VideoDecoder` is defined.
+`probe-app` would hold `config.xml` (profile `tv-samsung`), an `index.html` and the built `hwmedia::web` wasm that prints the result of `VideoDecoder.isConfigSupported` for H.264, HEVC, VP9 and AV1 plus whether `typeof VideoDecoder` is defined.

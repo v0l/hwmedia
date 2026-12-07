@@ -4,14 +4,14 @@ Which operating systems hwmedia reaches, and through which backend.
 
 | Platform | Devices | Backend | API |
 | --- | --- | --- | --- |
-| iOS, macOS, tvOS | Apple devices | `hwmedia-apple` | VideoToolbox, AudioToolbox, ImageIO |
-| Android phones and tablets | | `hwmedia-android` | MediaCodec |
-| Google TV and Android TV | Sony Bravia, most TCL, Philips, Hisense and others | `hwmedia-android` | MediaCodec |
-| Fire TV (Fire OS) | Amazon sticks and boxes, TVs from other makers | `hwmedia-android` | MediaCodec |
+| iOS, macOS, tvOS | Apple devices | `hwmedia::apple` | VideoToolbox, AudioToolbox, ImageIO |
+| Android phones and tablets | | `hwmedia::android` | MediaCodec |
+| Google TV and Android TV | Sony Bravia, most TCL, Philips, Hisense and others | `hwmedia::android` | MediaCodec |
+| Fire TV (Fire OS) | Amazon sticks and boxes, TVs from other makers | `hwmedia::android` | MediaCodec |
 | Roku OS | Roku players, TCL and other Roku TVs | none | out of scope |
-| Windows | | `hwmedia-windows` | Media Foundation |
-| Linux | | `hwmedia-linux` | VA-API, NVDEC, NVENC |
-| Web | | `hwmedia-web` | WebCodecs |
+| Windows | | `hwmedia::windows` | Media Foundation |
+| Linux | | `hwmedia::nvidia`, `hwmedia::vaapi` | VA-API, NVDEC, NVENC |
+| Web | | `hwmedia::web` | WebCodecs |
 
 ## Google TV and Android TV
 
@@ -28,7 +28,7 @@ Sony Bravia and most TCL televisions run Google TV or Android TV. Both are Andro
 
 Feature and profile queries are API 36 calls, resolved at run time, so on an older device the flags stay false and the table never claims more than the device said. Dolby Vision decoders appear as the codec `Other("dolby-vision")`. A secure decoder is merged into the entry of its codec, so `secure` says one exists, not that every decoder is secure. Entries stay split by hardware and not hardware, and a software decoder is never reported as hardware, including the emulator's goldfish codecs that the OS itself labels hardware accelerated.
 
-The same flags can be read on a host from a `dumpsys media.player` text (`dumpsys media.codec` on some builds) with `hwmedia_android::dump::capabilities_from_dump`. The parser reads both the one line layout of older builds and the multi line layout of Android 16. It is tested on three fixtures in `crates/hwmedia-android/tests/fixtures`: a hand written TV with tunneled, secure, HDR10, HDR10 plus, Dolby Vision and AV1 decoders, a hand written phone without them, and a dump recorded from the Google TV emulator image.
+The same flags can be read on a host from a `dumpsys media.player` text (`dumpsys media.codec` on some builds) with `hwmedia::android::dump::capabilities_from_dump`. The parser reads both the one line layout of older builds and the multi line layout of Android 16. It is tested on three fixtures in `crates/hwmedia/tests/fixtures`: a hand written TV with tunneled, secure, HDR10, HDR10 plus, Dolby Vision and AV1 decoders, a hand written phone without them, and a dump recorded from the Google TV emulator image.
 
 ### Tunneled playback
 

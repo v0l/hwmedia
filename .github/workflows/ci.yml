@@ -25,6 +25,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
       - run: cargo run -p hwmedia --example caps
+      - run: cargo check -p hwmedia --no-default-features --all-targets
 
   cross:
     strategy:

@@ -64,9 +64,73 @@ pub fn split_adts(data: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
+pub fn split_ogg_opus(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut packets = Vec::new();
+    let mut partial: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i + 27 <= data.len() {
+        if &data[i..i + 4] != b"OggS" {
+            i += 1;
+            continue;
+        }
+        let segments = usize::from(data[i + 26]);
+        let table_end = i + 27 + segments;
+        if table_end > data.len() {
+            break;
+        }
+        let mut at = table_end;
+        for &lace in &data[i + 27..table_end] {
+            let end = at + usize::from(lace);
+            if end > data.len() {
+                return packets;
+            }
+            partial.extend_from_slice(&data[at..end]);
+            at = end;
+            if lace < 255 {
+                packets.push(std::mem::take(&mut partial));
+            }
+        }
+        i = at;
+    }
+    packets
+        .into_iter()
+        .filter(|p| !p.starts_with(b"OpusHead") && !p.starts_with(b"OpusTags"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(packets: &[&[u8]]) -> Vec<u8> {
+        let mut table = Vec::new();
+        let mut body = Vec::new();
+        for p in packets {
+            let mut left = p.len();
+            while left >= 255 {
+                table.push(255);
+                left -= 255;
+            }
+            table.push(left as u8);
+            body.extend_from_slice(p);
+        }
+        let mut out = b"OggS".to_vec();
+        out.extend_from_slice(&[0; 22]);
+        out.push(table.len() as u8);
+        out.extend(table);
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn ogg_opus_packets_skip_the_headers_and_join_laced_packets() {
+        let long = vec![5u8; 300];
+        let mut data = page(&[b"OpusHead12345678"]);
+        data.extend(page(&[b"OpusTags"]));
+        data.extend(page(&[&[1, 2, 3], &long]));
+        let packets = split_ogg_opus(&data);
+        assert_eq!(packets, vec![vec![1, 2, 3], long]);
+    }
 
     #[test]
     fn h264_units_group_parameter_sets_with_the_key_slice() {

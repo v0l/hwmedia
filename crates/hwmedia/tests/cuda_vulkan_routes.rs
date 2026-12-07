@@ -1,4 +1,4 @@
-#![cfg(all(feature = "wgpu", target_os = "linux"))]
+#![cfg(all(feature = "wgpu", target_os = "linux", target_pointer_width = "64"))]
 
 use std::os::fd::{FromRawFd, OwnedFd};
 

@@ -12,6 +12,7 @@ use crate::webos::session::{AudioSetup, Shared, VideoSetup};
 
 pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_NDL";
 pub const APP_ID_ENV: &str = "APPID";
+pub const APP_ID_OVERRIDE_ENV: &str = "HWMEDIA_WEBOS_APPID";
 pub const LIBRARY_NAMES: [&str; 2] = ["libNDL_directmedia.so.1", "libNDL_directmedia.so"];
 
 const V1_SAMPLE_RATES: [u32; 11] = [
@@ -56,11 +57,17 @@ impl WebosBackend {
     }
 
     pub fn with_library(path: &str) -> Result<Self> {
+        Self::with_libraries(path, crate::webos::exported::candidates())
+    }
+
+    pub fn with_libraries(path: &str, sdl_candidates: Vec<String>) -> Result<Self> {
         let api = Api::load(path)?;
         let abi = api.abi();
-        let app_id = std::env::var(APP_ID_ENV).unwrap_or_default();
+        let app_id = std::env::var(APP_ID_OVERRIDE_ENV)
+            .or_else(|_| std::env::var(APP_ID_ENV))
+            .unwrap_or_default();
         Ok(Self {
-            shared: Arc::new(Shared::new(api, app_id)),
+            shared: Arc::new(Shared::new(api, app_id, sdl_candidates)),
             abi,
             library: path.to_string(),
             release: webos_release(),

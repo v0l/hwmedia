@@ -32,24 +32,32 @@ pub mod conformance;
 pub mod android;
 pub mod apple;
 pub mod web;
-pub mod webos;
 pub mod windows;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
+pub mod nvidia;
+#[cfg(all(target_os = "linux", feature = "v4l2"))]
+pub mod v4l2;
+#[cfg(all(target_os = "linux", feature = "vaapi"))]
+pub mod vaapi;
+#[cfg(all(target_os = "linux", feature = "webos"))]
+pub mod webos;
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
-mod nvidia;
-#[cfg(target_os = "linux")]
-mod vaapi;
 
 #[cfg(target_os = "linux")]
 pub use linux::LinuxBackend;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
 pub use nvidia::NvidiaBackend;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "vaapi"))]
 pub use vaapi::{build_entries, ProbedConfig, VaapiBackend};
 
 use std::sync::Arc;
+
+pub fn backend() -> Arc<dyn Backend> {
+    default_backend()
+}
 
 pub fn default_backend() -> Arc<dyn Backend> {
     #[cfg(target_arch = "wasm32")]

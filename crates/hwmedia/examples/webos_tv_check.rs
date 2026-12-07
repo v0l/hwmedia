@@ -4,12 +4,12 @@ mod run {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    use hwmedia::webos::stream::{split_adts, split_h264};
+    use hwmedia::webos::stream::{split_h264, split_ogg_opus};
     use hwmedia::webos::{WebosBackend, LIBRARY_ENV};
     use hwmedia::{
         AudioDecoderConfig, Backend, Chunk, ClockOwner, Codec, Event, PresentEvent, PresentTarget,
-        PresentedAudioDecoderConfig, PresentedInstance, PresentedVideoDecoderConfig, SideData,
-        SubmitError, VideoDecoderConfig,
+        PresentedAudioDecoderConfig, PresentedInstance, PresentedVideoDecoderConfig, SubmitError,
+        VideoDecoderConfig,
     };
 
     struct Log {
@@ -151,16 +151,26 @@ mod run {
         for line in backend.capabilities().table().lines() {
             log.line(line);
         }
+        let step = std::env::var("HWMEDIA_TV_STEP").unwrap_or_else(|_| "both".into());
+        let seconds: usize = std::env::var("HWMEDIA_TV_SECONDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
+        let want_video = matches!(step.as_str(), "window" | "video" | "both");
+        let want_audio = matches!(step.as_str(), "audio" | "both");
+        log.line(&format!("step {step}, {seconds} s of samples"));
         let h264 = std::fs::read(format!("{dir}/sample.h264"));
-        let aac = std::fs::read(format!("{dir}/sample.aac"));
-        let (Ok(h264), Ok(aac)) = (h264, aac) else {
-            log.line("sample.h264 or sample.aac is missing in the sample dir");
+        let opus = std::fs::read(format!("{dir}/sample.opus"));
+        let (Ok(h264), Ok(opus)) = (h264, opus) else {
+            log.line("sample.h264 or sample.opus is missing in the sample dir");
             return 1;
         };
-        let units = split_h264(&h264);
-        let frames = split_adts(&aac);
+        let mut units = split_h264(&h264);
+        let mut frames = split_ogg_opus(&opus);
+        units.truncate(seconds * 30);
+        frames.truncate(seconds * 50);
         log.line(&format!(
-            "sample: {} video units, {} aac frames",
+            "sample: {} video units, {} opus packets",
             units.len(),
             frames.len()
         ));
@@ -178,55 +188,65 @@ mod run {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(720);
-        let video_config = PresentedVideoDecoderConfig {
-            decoder: VideoDecoderConfig {
-                codec: Codec::H264,
-                width,
-                height,
-                ..Default::default()
-            },
-            target: PresentTarget::Layer {
-                window,
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            clock: ClockOwner::Platform,
-        };
-        let mut video = match backend.open_presented_video_decoder(video_config) {
-            Ok(v) => {
-                log.line("video open ok");
-                v
+        let mut video = None;
+        if want_video {
+            let video_config = PresentedVideoDecoderConfig {
+                decoder: VideoDecoderConfig {
+                    codec: Codec::H264,
+                    width,
+                    height,
+                    ..Default::default()
+                },
+                target: PresentTarget::Layer {
+                    window,
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                clock: ClockOwner::Platform,
+            };
+            match backend.open_presented_video_decoder(video_config) {
+                Ok(v) => {
+                    log.line("video open ok");
+                    video = Some(v);
+                }
+                Err(e) => {
+                    log.line(&format!("video open failed: {e}"));
+                    return 1;
+                }
             }
-            Err(e) => {
-                log.line(&format!("video open failed: {e}"));
-                return 1;
+        }
+        if step == "window" {
+            log.line("window step: holding the window for 3 s");
+            std::thread::sleep(Duration::from_secs(3));
+            drop(video);
+            log.line("window step: closed");
+            return 0;
+        }
+        let mut audio = None;
+        if want_audio {
+            let audio_config = PresentedAudioDecoderConfig {
+                decoder: AudioDecoderConfig {
+                    codec: Codec::Opus,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    ..Default::default()
+                },
+                target: PresentTarget::Default,
+                clock: ClockOwner::Platform,
+            };
+            match backend.open_presented_audio_decoder(audio_config) {
+                Ok(a) => {
+                    log.line("audio open ok");
+                    audio = Some(a);
+                }
+                Err(e) => {
+                    log.line(&format!("audio open failed: {e}"));
+                    return 1;
+                }
             }
-        };
-        let audio_config = PresentedAudioDecoderConfig {
-            decoder: AudioDecoderConfig {
-                codec: Codec::Aac,
-                sample_rate: 48_000,
-                channels: 2,
-                side_data: vec![SideData::AudioSpecificConfig(vec![0x11, 0x90])],
-                ..Default::default()
-            },
-            target: PresentTarget::Default,
-            clock: ClockOwner::Platform,
-        };
-        let mut audio = match backend.open_presented_audio_decoder(audio_config) {
-            Ok(a) => {
-                log.line("audio open ok");
-                Some(a)
-            }
-            Err(e) => {
-                log.line(&format!(
-                    "audio open failed, continuing with video only: {e}"
-                ));
-                None
-            }
-        };
+        }
         let video_chunks: Vec<Chunk> = units
             .iter()
             .enumerate()
@@ -235,7 +255,7 @@ mod run {
         let audio_chunks: Vec<Chunk> = frames
             .iter()
             .enumerate()
-            .map(|(n, data)| Chunk::new(data.clone(), n as i64 * 21_333, true))
+            .map(|(n, data)| Chunk::new(data.clone(), n as i64 * 20_000, true))
             .collect();
         let mut video_events = Vec::new();
         let mut audio_events = Vec::new();
@@ -249,23 +269,37 @@ mod run {
                 &mut audio_events,
             );
         }
-        ok &= feed(
-            &mut log,
-            "video",
-            video.as_mut(),
-            video_chunks,
-            &mut video_events,
-        );
-        ok &= finish(&mut log, "video", video.as_mut());
+        if let Some(v) = video.as_mut() {
+            ok &= feed(
+                &mut log,
+                "video",
+                v.as_mut(),
+                video_chunks,
+                &mut video_events,
+            );
+            ok &= finish(&mut log, "video", v.as_mut());
+        }
         if let Some(a) = audio.as_mut() {
             ok &= finish(&mut log, "audio", a.as_mut());
         }
-        let started = video_events.contains(&PresentEvent::Started);
-        let first = video_events
-            .iter()
-            .any(|e| matches!(e, PresentEvent::FirstFramePresented { .. }));
+        let started = if want_video {
+            video_events.contains(&PresentEvent::Started)
+        } else {
+            audio_events.contains(&PresentEvent::Started)
+        };
+        let first = if want_video {
+            video_events
+                .iter()
+                .any(|e| matches!(e, PresentEvent::FirstFramePresented { .. }))
+        } else {
+            audio_events
+                .iter()
+                .any(|e| matches!(e, PresentEvent::FirstFramePresented { .. }))
+        };
+        drop(video);
+        drop(audio);
         log.line(&format!(
-            "summary: started {started}, first frame {first}, clean {ok}"
+            "summary: started {started}, first output {first}, clean {ok}"
         ));
         log.line("confirm by eye that the picture is on screen and the sound plays");
         if ok && started && first {

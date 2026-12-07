@@ -1,4 +1,8 @@
-#![cfg(all(feature = "conformance", target_os = "linux"))]
+#![cfg(all(
+    feature = "conformance",
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
 
 use std::sync::Arc;
 

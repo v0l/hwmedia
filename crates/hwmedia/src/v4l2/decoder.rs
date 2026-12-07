@@ -1,0 +1,584 @@
+use std::collections::VecDeque;
+
+use crate::{
+    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, OutputFormat,
+    OutputPreference, Packaging, PixelFormat, Plane, Result, SubmitError, VideoDecoderConfig,
+    VideoFrame,
+};
+
+use crate::v4l2::device::{Device, Mapped, EAGAIN};
+use crate::v4l2::sys::*;
+
+const OUTPUT_BUFFERS: u32 = 4;
+const OUTPUT_BUFFER_BYTES: u32 = 2 * 1024 * 1024;
+const EXTRA_CAPTURE_BUFFERS: u32 = 4;
+
+struct OutputBuffer {
+    map: Mapped,
+    free: bool,
+}
+
+struct CaptureBuffer {
+    maps: Vec<Mapped>,
+}
+
+#[derive(Clone, Copy)]
+struct CaptureLayout {
+    format: u32,
+    planes: usize,
+    stride: [u32; 2],
+    padded_height: u32,
+    crop: Rect,
+}
+
+pub struct V4l2Decoder {
+    dev: Device,
+    pixel_format: u32,
+    outputs: Vec<OutputBuffer>,
+    captures: Vec<CaptureBuffer>,
+    layout: Option<CaptureLayout>,
+    events: VecDeque<Event<VideoFrame>>,
+    next_flush: u64,
+    flushing: Option<FlushId>,
+    need_key: bool,
+    queued: usize,
+    failed: Option<Error>,
+    closed: bool,
+    capture_on: bool,
+    output_on: bool,
+}
+
+fn pixel_format_of(codec: &crate::Codec) -> Option<u32> {
+    use crate::Codec;
+    match codec {
+        Codec::H264 => Some(PIX_H264),
+        Codec::Hevc => Some(PIX_HEVC),
+        Codec::Vp8 => Some(PIX_VP8),
+        Codec::Vp9 => Some(PIX_VP9),
+        Codec::Av1 => Some(PIX_AV1),
+        _ => None,
+    }
+}
+
+impl V4l2Decoder {
+    pub fn open(path: &str, cfg: &VideoDecoderConfig) -> Result<Self> {
+        if let OutputPreference::Cpu(format) = cfg.output {
+            if format != PixelFormat::Nv12 {
+                return Err(Error::unsupported(
+                    Layer::Backend,
+                    "the V4L2 decoder gives CPU frames as NV12 only",
+                ));
+            }
+        }
+        if cfg.output == OutputPreference::Native {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                "the V4L2 decoder does not export native frames yet",
+            ));
+        }
+        if cfg.packaging != Packaging::AnnexB {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                "the V4L2 decoder takes Annex B input only",
+            ));
+        }
+        let pixel_format = pixel_format_of(&cfg.codec).ok_or_else(|| {
+            Error::unsupported(Layer::Backend, format!("no V4L2 format for {}", cfg.codec))
+        })?;
+        let dev = Device::open(path)?;
+        let mut me = Self {
+            dev,
+            pixel_format,
+            outputs: Vec::new(),
+            captures: Vec::new(),
+            layout: None,
+            events: VecDeque::new(),
+            next_flush: 1,
+            flushing: None,
+            need_key: true,
+            queued: 0,
+            failed: None,
+            closed: false,
+            capture_on: false,
+            output_on: false,
+        };
+        me.setup_output(cfg.width, cfg.height)?;
+        Ok(me)
+    }
+
+    fn setup_output(&mut self, width: u32, height: u32) -> Result<()> {
+        let mut fmt: Format = zeroed();
+        fmt.kind = BUF_TYPE_OUTPUT_MPLANE;
+        unsafe {
+            fmt.fmt.pix_mp.width = width;
+            fmt.fmt.pix_mp.height = height;
+            fmt.fmt.pix_mp.pixelformat = self.pixel_format;
+            fmt.fmt.pix_mp.num_planes = 1;
+            fmt.fmt.pix_mp.plane_fmt[0].sizeimage = OUTPUT_BUFFER_BYTES;
+        }
+        self.dev
+            .check("VIDIOC_S_FMT (output)", VIDIOC_S_FMT, &mut fmt)?;
+        let granted = unsafe { fmt.fmt.pix_mp.pixelformat };
+        if granted != self.pixel_format {
+            return Err(self.dev.unsupported("did not accept the requested codec"));
+        }
+        let size = unsafe { fmt.fmt.pix_mp.plane_fmt[0].sizeimage }.max(OUTPUT_BUFFER_BYTES);
+        let _ = size;
+        for kind in [EVENT_SOURCE_CHANGE, EVENT_EOS] {
+            let mut sub: SubscribeEvent = zeroed();
+            sub.kind = kind;
+            self.dev
+                .check("VIDIOC_SUBSCRIBE_EVENT", VIDIOC_SUBSCRIBE_EVENT, &mut sub)?;
+        }
+        let mut req: RequestBuffers = zeroed();
+        req.count = OUTPUT_BUFFERS;
+        req.kind = BUF_TYPE_OUTPUT_MPLANE;
+        req.memory = MEMORY_MMAP;
+        self.dev
+            .check("VIDIOC_REQBUFS (output)", VIDIOC_REQBUFS, &mut req)?;
+        for index in 0..req.count {
+            let mut planes = [zeroed::<BufPlane>(); MAX_PLANES];
+            let mut buf: Buffer = zeroed();
+            buf.index = index;
+            buf.kind = BUF_TYPE_OUTPUT_MPLANE;
+            buf.memory = MEMORY_MMAP;
+            buf.length = 1;
+            buf.m.planes = planes.as_mut_ptr();
+            self.dev
+                .check("VIDIOC_QUERYBUF (output)", VIDIOC_QUERYBUF, &mut buf)?;
+            let map = Mapped::new(
+                &self.dev,
+                unsafe { planes[0].m.mem_offset },
+                planes[0].length as usize,
+            )?;
+            self.outputs.push(OutputBuffer { map, free: true });
+        }
+        let mut kind = BUF_TYPE_OUTPUT_MPLANE as i32;
+        self.dev
+            .check("VIDIOC_STREAMON (output)", VIDIOC_STREAMON, &mut kind)?;
+        self.output_on = true;
+        Ok(())
+    }
+
+    fn setup_capture(&mut self) -> Result<()> {
+        let mut fmt: Format = zeroed();
+        fmt.kind = BUF_TYPE_CAPTURE_MPLANE;
+        self.dev
+            .check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut fmt)?;
+        fmt.fmt.pix_mp.pixelformat = PIX_NV12;
+        self.dev
+            .check("VIDIOC_S_FMT (capture)", VIDIOC_S_FMT, &mut fmt)?;
+        self.dev
+            .check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut fmt)?;
+        let pix = unsafe { fmt.fmt.pix_mp };
+        let format = pix.pixelformat;
+        let planes = usize::from(pix.num_planes);
+        if (format != PIX_NV12 && format != PIX_NM12) || planes == 0 || planes > 2 {
+            return Err(self.dev.unsupported(&format!(
+                "gives frames as {:?} with {planes} planes, NV12 is needed",
+                format.to_le_bytes().map(|b| b as char)
+            )));
+        }
+        let width = pix.width;
+        let height = pix.height;
+        let stride = [pix.plane_fmt[0].bytesperline, pix.plane_fmt[1].bytesperline];
+        let sizeimage0 = pix.plane_fmt[0].sizeimage;
+        let padded_height = if planes == 2 {
+            sizeimage0 / stride[0].max(1)
+        } else {
+            (sizeimage0 / stride[0].max(1)) * 2 / 3
+        }
+        .max(height);
+        let mut sel: Selection = zeroed();
+        sel.kind = BUF_TYPE_CAPTURE_MPLANE;
+        sel.target = SEL_TGT_COMPOSE;
+        let crop = if self.dev.call(VIDIOC_G_SELECTION, &mut sel).is_ok()
+            && sel.r.width > 0
+            && sel.r.height > 0
+        {
+            sel.r
+        } else {
+            Rect {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            }
+        };
+        let mut ctrl = Control {
+            id: CID_MIN_BUFFERS_FOR_CAPTURE,
+            value: 0,
+        };
+        let min = if self.dev.call(VIDIOC_G_CTRL, &mut ctrl).is_ok() && ctrl.value > 0 {
+            ctrl.value as u32
+        } else {
+            4
+        };
+        let mut req: RequestBuffers = zeroed();
+        req.count = min + EXTRA_CAPTURE_BUFFERS;
+        req.kind = BUF_TYPE_CAPTURE_MPLANE;
+        req.memory = MEMORY_MMAP;
+        self.dev
+            .check("VIDIOC_REQBUFS (capture)", VIDIOC_REQBUFS, &mut req)?;
+        self.captures.clear();
+        for index in 0..req.count {
+            let mut plane_info = [zeroed::<BufPlane>(); MAX_PLANES];
+            let mut buf: Buffer = zeroed();
+            buf.index = index;
+            buf.kind = BUF_TYPE_CAPTURE_MPLANE;
+            buf.memory = MEMORY_MMAP;
+            buf.length = planes as u32;
+            buf.m.planes = plane_info.as_mut_ptr();
+            self.dev
+                .check("VIDIOC_QUERYBUF (capture)", VIDIOC_QUERYBUF, &mut buf)?;
+            let mut maps = Vec::new();
+            for p in plane_info.iter().take(planes) {
+                maps.push(Mapped::new(
+                    &self.dev,
+                    unsafe { p.m.mem_offset },
+                    p.length as usize,
+                )?);
+            }
+            self.captures.push(CaptureBuffer { maps });
+        }
+        for index in 0..self.captures.len() as u32 {
+            self.queue_capture(index)?;
+        }
+        let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
+        self.dev
+            .check("VIDIOC_STREAMON (capture)", VIDIOC_STREAMON, &mut kind)?;
+        self.capture_on = true;
+        self.layout = Some(CaptureLayout {
+            format,
+            planes,
+            stride,
+            padded_height,
+            crop,
+        });
+        self.events
+            .push_back(Event::FormatChanged(OutputFormat::Video {
+                width: crop.width,
+                height: crop.height,
+                color: ColorSpace::default(),
+            }));
+        Ok(())
+    }
+
+    fn queue_capture(&self, index: u32) -> Result<()> {
+        let planes_len = self.captures[index as usize].maps.len();
+        let mut planes = [zeroed::<BufPlane>(); MAX_PLANES];
+        let mut buf: Buffer = zeroed();
+        buf.index = index;
+        buf.kind = BUF_TYPE_CAPTURE_MPLANE;
+        buf.memory = MEMORY_MMAP;
+        buf.length = planes_len as u32;
+        buf.m.planes = planes.as_mut_ptr();
+        self.dev
+            .check("VIDIOC_QBUF (capture)", VIDIOC_QBUF, &mut buf)
+    }
+
+    fn fail(&mut self, error: Error) {
+        self.failed = Some(error.clone());
+        self.events.push_back(Event::Error(error));
+    }
+
+    fn drain_events(&mut self) {
+        loop {
+            let mut ev: crate::v4l2::sys::Event = zeroed();
+            if self.dev.call(VIDIOC_DQEVENT, &mut ev).is_err() {
+                return;
+            }
+            let reload = ev.kind == EVENT_SOURCE_CHANGE
+                && unsafe { ev.u.src_change } & EVENT_SRC_CH_RESOLUTION != 0;
+            if reload {
+                if let Err(e) = self.reconfigure_capture() {
+                    self.fail(e);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn reconfigure_capture(&mut self) -> Result<()> {
+        if self.capture_on {
+            let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
+            self.dev
+                .check("VIDIOC_STREAMOFF (capture)", VIDIOC_STREAMOFF, &mut kind)?;
+            self.capture_on = false;
+            self.captures.clear();
+            let mut req: RequestBuffers = zeroed();
+            req.count = 0;
+            req.kind = BUF_TYPE_CAPTURE_MPLANE;
+            req.memory = MEMORY_MMAP;
+            self.dev
+                .check("VIDIOC_REQBUFS (capture release)", VIDIOC_REQBUFS, &mut req)?;
+        }
+        self.setup_capture()
+    }
+
+    fn take_frame(&mut self) -> bool {
+        let Some(layout) = self.layout else {
+            return false;
+        };
+        if !self.capture_on {
+            return false;
+        }
+        let mut planes = [zeroed::<BufPlane>(); MAX_PLANES];
+        let mut buf: Buffer = zeroed();
+        buf.kind = BUF_TYPE_CAPTURE_MPLANE;
+        buf.memory = MEMORY_MMAP;
+        buf.length = layout.planes as u32;
+        buf.m.planes = planes.as_mut_ptr();
+        match self.dev.call(VIDIOC_DQBUF, &mut buf) {
+            Ok(()) => {}
+            Err(e) if e == EAGAIN => return false,
+            Err(e) => {
+                let err = self.dev.fail("VIDIOC_DQBUF (capture)", e);
+                self.fail(err);
+                return false;
+            }
+        }
+        let used = u64::from(planes[0].bytesused) + u64::from(planes[1].bytesused);
+        let last = buf.flags & BUF_FLAG_LAST != 0;
+        let errored = buf.flags & BUF_FLAG_ERROR != 0;
+        if used > 0 && !errored {
+            let data = copy_nv12(&self.captures[buf.index as usize], &layout);
+            self.events.push_back(Event::Output(VideoFrame {
+                width: layout.crop.width,
+                height: layout.crop.height,
+                pts_us: pts_of(&buf.timestamp),
+                duration_us: None,
+                color: ColorSpace::default(),
+                hdr: None,
+                data,
+            }));
+        }
+        if let Err(e) = self.queue_capture(buf.index) {
+            if !last {
+                self.fail(e);
+            }
+        }
+        if last {
+            self.finish_flush();
+        }
+        true
+    }
+
+    fn finish_flush(&mut self) {
+        let Some(id) = self.flushing.take() else {
+            return;
+        };
+        let mut cmd: DecoderCmd = zeroed();
+        cmd.cmd = DEC_CMD_START;
+        if let Err(e) = self.dev.call(VIDIOC_DECODER_CMD, &mut cmd) {
+            let err = self.dev.fail("VIDIOC_DECODER_CMD (start)", e);
+            self.fail(err);
+            return;
+        }
+        self.events.push_back(Event::Flushed(id));
+    }
+
+    fn reclaim_outputs(&mut self) {
+        loop {
+            let mut planes = [zeroed::<BufPlane>(); MAX_PLANES];
+            let mut buf: Buffer = zeroed();
+            buf.kind = BUF_TYPE_OUTPUT_MPLANE;
+            buf.memory = MEMORY_MMAP;
+            buf.length = 1;
+            buf.m.planes = planes.as_mut_ptr();
+            if self.dev.call(VIDIOC_DQBUF, &mut buf).is_err() {
+                return;
+            }
+            if let Some(o) = self.outputs.get_mut(buf.index as usize) {
+                o.free = true;
+                self.queued = self.queued.saturating_sub(1);
+            }
+        }
+    }
+}
+
+fn copy_nv12(buffer: &CaptureBuffer, l: &CaptureLayout) -> FrameData {
+    let w = l.crop.width as usize;
+    let h = l.crop.height as usize;
+    let left = l.crop.left.max(0) as usize;
+    let top = l.crop.top.max(0) as usize;
+    let mut out = Vec::with_capacity(w * h * 3 / 2);
+    let (y_map, y_stride) = (buffer.maps[0].bytes(), l.stride[0] as usize);
+    for row in 0..h {
+        let start = (top + row) * y_stride + left;
+        out.extend_from_slice(&y_map[start..start + w]);
+    }
+    let (uv_map, uv_stride, uv_base) = if l.planes == 2 {
+        (buffer.maps[1].bytes(), l.stride[1] as usize, 0usize)
+    } else {
+        (
+            buffer.maps[0].bytes(),
+            y_stride,
+            y_stride * l.padded_height as usize,
+        )
+    };
+    let chroma_w = w.div_ceil(2) * 2;
+    for row in 0..h.div_ceil(2) {
+        let start = uv_base + (top / 2 + row) * uv_stride + (left & !1);
+        out.extend_from_slice(&uv_map[start..start + chroma_w]);
+    }
+    let _ = l.format;
+    FrameData::Cpu {
+        format: PixelFormat::Nv12,
+        planes: vec![Plane {
+            data: out,
+            stride: w,
+        }],
+    }
+}
+
+impl Instance for V4l2Decoder {
+    type Input = Chunk;
+    type Output = VideoFrame;
+
+    fn submit(&mut self, input: Chunk) -> std::result::Result<(), SubmitError<Chunk>> {
+        if self.closed {
+            return Err(SubmitError::Failed(
+                Error::invalid_state("the decoder is closed"),
+                input,
+            ));
+        }
+        if let Some(e) = &self.failed {
+            return Err(SubmitError::Failed(e.clone(), input));
+        }
+        if self.need_key && !input.key {
+            return Err(SubmitError::Failed(
+                Error::invalid_state("the first input after open or reset must be a key chunk"),
+                input,
+            ));
+        }
+        self.reclaim_outputs();
+        let Some(index) = self.outputs.iter().position(|o| o.free) else {
+            return Err(SubmitError::Full(input));
+        };
+        let capacity = self.outputs[index].map.len();
+        if input.data.len() > capacity {
+            return Err(SubmitError::Failed(
+                Error::invalid_config(format!(
+                    "a chunk of {} bytes does not fit the {capacity} byte decoder buffer",
+                    input.data.len()
+                )),
+                input,
+            ));
+        }
+        self.outputs[index].map.bytes_mut()[..input.data.len()].copy_from_slice(&input.data);
+        let mut planes = [zeroed::<BufPlane>(); MAX_PLANES];
+        planes[0].bytesused = input.data.len() as u32;
+        planes[0].length = capacity as u32;
+        let mut buf: Buffer = zeroed();
+        buf.index = index as u32;
+        buf.kind = BUF_TYPE_OUTPUT_MPLANE;
+        buf.memory = MEMORY_MMAP;
+        buf.length = 1;
+        buf.timestamp = timeval_of(input.pts_us);
+        buf.m.planes = planes.as_mut_ptr();
+        if let Err(e) = self.dev.call(VIDIOC_QBUF, &mut buf) {
+            let err = self.dev.fail("VIDIOC_QBUF (output)", e);
+            return Err(SubmitError::Failed(err, input));
+        }
+        self.outputs[index].free = false;
+        self.queued += 1;
+        self.need_key = false;
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<Event<VideoFrame>> {
+        if self.closed {
+            return None;
+        }
+        if self.events.is_empty() && self.failed.is_none() {
+            self.drain_events();
+            self.reclaim_outputs();
+            while self.failed.is_none() && self.events.len() < 8 && self.take_frame() {}
+            if self.events.is_empty()
+                && self.failed.is_none()
+                && self.flushing.is_none()
+                && self.queued < self.outputs.len()
+            {
+                self.events.push_back(Event::NeedMoreInput);
+            }
+        }
+        self.events.pop_front()
+    }
+
+    fn flush(&mut self) -> Result<FlushId> {
+        if self.closed {
+            return Err(Error::invalid_state("the decoder is closed"));
+        }
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let id = FlushId(self.next_flush);
+        self.next_flush += 1;
+        let mut cmd: DecoderCmd = zeroed();
+        cmd.cmd = DEC_CMD_STOP;
+        self.dev
+            .check("VIDIOC_DECODER_CMD (stop)", VIDIOC_DECODER_CMD, &mut cmd)?;
+        self.flushing = Some(id);
+        Ok(id)
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        if self.closed {
+            return Err(Error::invalid_state("the decoder is closed"));
+        }
+        for kind in [BUF_TYPE_OUTPUT_MPLANE, BUF_TYPE_CAPTURE_MPLANE] {
+            let mut k = kind as i32;
+            let _ = self.dev.call(VIDIOC_STREAMOFF, &mut k);
+        }
+        self.output_on = false;
+        self.capture_on = false;
+        self.events.clear();
+        self.flushing = None;
+        self.failed = None;
+        self.queued = 0;
+        self.need_key = true;
+        for o in &mut self.outputs {
+            o.free = true;
+        }
+        let mut kind = BUF_TYPE_OUTPUT_MPLANE as i32;
+        self.dev
+            .check("VIDIOC_STREAMON (output)", VIDIOC_STREAMON, &mut kind)?;
+        self.output_on = true;
+        if self.layout.is_some() {
+            for index in 0..self.captures.len() as u32 {
+                self.queue_capture(index)?;
+            }
+            let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
+            self.dev
+                .check("VIDIOC_STREAMON (capture)", VIDIOC_STREAMON, &mut kind)?;
+            self.capture_on = true;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        for (on, kind) in [
+            (self.output_on, BUF_TYPE_OUTPUT_MPLANE),
+            (self.capture_on, BUF_TYPE_CAPTURE_MPLANE),
+        ] {
+            if on {
+                let mut k = kind as i32;
+                let _ = self.dev.call(VIDIOC_STREAMOFF, &mut k);
+            }
+        }
+        self.output_on = false;
+        self.capture_on = false;
+        self.events.clear();
+    }
+}
+
+impl Drop for V4l2Decoder {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
