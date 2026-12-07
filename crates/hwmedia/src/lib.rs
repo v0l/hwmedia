@@ -29,6 +29,7 @@ pub mod conformance;
 
 pub mod android;
 pub mod apple;
+pub mod v4l2;
 pub mod web;
 pub mod webos;
 pub mod windows;

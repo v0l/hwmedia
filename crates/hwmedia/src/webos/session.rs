@@ -1,8 +1,9 @@
 use std::ffi::{c_char, c_int};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::{Codec, Error, Layer, PresentTarget, Result};
 
+use crate::webos::exported::{ExportedWindow, Rect, Sdl};
 use crate::webos::ffi::{
     Abi, Api, AudioInfoV1, AudioInfoV2, DataInfoV2, OpusInfo, VideoInfoV1, VideoInfoV2,
     AUDIO_V1_AAC, AUDIO_V2_OPUS, VIDEO_V1_H264, VIDEO_V2_AV1, VIDEO_V2_H264, VIDEO_V2_H265,
@@ -30,11 +31,14 @@ struct Core {
     audio: Option<AudioSetup>,
     window: Option<String>,
     loaded: bool,
+    sdl: Option<Arc<Sdl>>,
+    owned: Option<ExportedWindow>,
 }
 
 pub struct Shared {
     pub api: Api,
     app_id: String,
+    sdl_candidates: Vec<String>,
     core: Mutex<Core>,
 }
 
@@ -69,10 +73,11 @@ fn video_kind_v2(codec: &Codec) -> Result<c_int> {
 }
 
 impl Shared {
-    pub fn new(api: Api, app_id: String) -> Self {
+    pub fn new(api: Api, app_id: String, sdl_candidates: Vec<String>) -> Self {
         Self {
             api,
             app_id,
+            sdl_candidates,
             core: Mutex::new(Core::default()),
         }
     }
@@ -146,6 +151,11 @@ impl Shared {
                 "one presented video decoder is already open",
             ));
         }
+        let owned = if window.is_none() && self.api.abi() == Abi::V2 {
+            Some(self.create_window(&mut core)?)
+        } else {
+            None
+        };
         self.ensure_init(&mut core)?;
         match self.api.abi() {
             Abi::V1 => {
@@ -163,17 +173,23 @@ impl Shared {
                 core.video = Some(setup);
             }
             Abi::V2 => {
-                let window = window.ok_or_else(|| {
-                    Error::unsupported(
-                        Layer::Backend,
-                        "NDL DirectMedia v2 needs the exported window id in the layer target",
-                    )
-                })?;
-                self.api.v2_set_window(window)?;
-                core.window = Some(window.to_string());
+                let id = match (&owned, window) {
+                    (Some(w), _) => w.id().to_string(),
+                    (None, Some(id)) => id.to_string(),
+                    (None, None) => {
+                        return Err(Error::unsupported(
+                            Layer::Backend,
+                            "NDL DirectMedia v2 needs an exported window",
+                        ))
+                    }
+                };
+                self.api.v2_set_window(&id)?;
+                core.window = Some(id);
                 core.video = Some(setup);
+                core.owned = owned;
                 if let Err(e) = self.reload(&mut core) {
                     core.video = None;
+                    core.owned = None;
                     return Err(e);
                 }
             }
@@ -205,6 +221,19 @@ impl Shared {
         Ok(())
     }
 
+    fn create_window(&self, core: &mut Core) -> Result<ExportedWindow> {
+        let sdl = match &core.sdl {
+            Some(sdl) => sdl.clone(),
+            None => {
+                crate::webos::exported::preflight(&self.sdl_candidates)?;
+                let sdl = Arc::new(Sdl::open(&self.sdl_candidates)?);
+                core.sdl = Some(sdl.clone());
+                sdl
+            }
+        };
+        ExportedWindow::create(sdl)
+    }
+
     pub fn close_video(&self) {
         let mut core = self.core();
         if core.video.take().is_none() {
@@ -214,6 +243,8 @@ impl Shared {
             Abi::V1 => self.api.v1_video_close(),
             Abi::V2 => {
                 let _ = self.reload(&mut core);
+                core.owned = None;
+                core.window = None;
             }
         }
     }
@@ -304,12 +335,33 @@ impl Shared {
             Abi::V1 => self.api.set_area(*x, *y, *width as i32, *height as i32),
             Abi::V2 => match window {
                 Some(id) => self.set_window(id),
-                None => Err(Error::unsupported(
-                    Layer::Backend,
-                    "NDL DirectMedia v2 needs the exported window id in the layer target",
-                )),
+                None => self.place_owned(*x, *y, *width as i32, *height as i32),
             },
         }
+    }
+
+    fn place_owned(&self, x: i32, y: i32, width: i32, height: i32) -> Result<()> {
+        let core = self.core();
+        let (Some(owned), Some(video)) = (&core.owned, &core.video) else {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                "NDL DirectMedia v2 needs an exported window",
+            ));
+        };
+        owned.place(
+            Rect {
+                x: 0,
+                y: 0,
+                w: video.width as c_int,
+                h: video.height as c_int,
+            },
+            Rect {
+                x,
+                y,
+                w: width,
+                h: height,
+            },
+        )
     }
 
     pub fn set_window(&self, window: &str) -> Result<()> {
@@ -332,5 +384,7 @@ impl Drop for Shared {
         if core.inited {
             self.api.quit();
         }
+        core.owned = None;
+        core.sdl = None;
     }
 }

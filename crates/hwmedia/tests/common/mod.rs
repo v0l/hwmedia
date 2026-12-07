@@ -52,6 +52,27 @@ pub fn build(flavor: Flavor) -> String {
     out.to_string_lossy().into_owned()
 }
 
+pub fn build_sdl() -> String {
+    let _guard = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fake-ndl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("libfake_sdl.so");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fake/sdl.rs");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let status = Command::new(rustc)
+        .arg("--edition=2021")
+        .arg("--crate-type=cdylib")
+        .arg("--crate-name=fake_sdl")
+        .arg("-Awarnings")
+        .arg("-o")
+        .arg(&out)
+        .arg(&source)
+        .status()
+        .expect("rustc runs");
+    assert!(status.success(), "the fake SDL library did not build");
+    out.to_string_lossy().into_owned()
+}
+
 pub struct Control {
     lib: libloading::Library,
 }
