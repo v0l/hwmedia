@@ -135,32 +135,15 @@ fn bus() -> Option<String> {
         println!("skipped: set HWMEDIA_GPU_TESTS=1 and HWMEDIA_VULKAN_PCI=0000:21:00.0, run under gpu-run 1");
         return None;
     }
-    assert!(
-        std::env::var_os("HWMEDIA_NVIDIA_ORDINAL").is_some(),
-        "set HWMEDIA_NVIDIA_ORDINAL to the CUDA ordinal of the GPU under test so NVENC does not use GPU0"
-    );
-    Some(std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI names the GPU1 bus id"))
+    Some(std::env::var("HWMEDIA_VULKAN_PCI").expect(
+        "HWMEDIA_VULKAN_PCI names the bus id of the GPU under test, run as: HWMEDIA_GPU_TESTS=1 HWMEDIA_VULKAN_PCI=0000:21:00.0 NVD_GPU=0 gpu-run 1 -- <test binary>",
+    ))
 }
 
 static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     GPU.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn guarded(what: &str, body: fn()) {
-    let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(body);
-        let _ = done.send(result);
-    });
-    match wait.recv_timeout(Duration::from_secs(60)) {
-        Ok(Ok(())) => {}
-        Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        Err(_) => panic!(
-            "{what} made no progress for 60 s, most likely blocked in vaSyncSurface of the VA-API driver"
-        ),
-    }
 }
 
 fn flatten(frame: &ImportedFrame, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
@@ -184,10 +167,104 @@ mod dmabuf_export;
 #[test]
 fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
     let _serial = serial();
-    guarded("vaapi_dmabuf", vaapi_dmabuf_body);
+    if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+        return;
+    }
+    let Some(bus) = bus() else { return };
+    let dir = std::env::temp_dir().join(format!("hwmedia-vaapi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("chunks");
+    let mut packed = Vec::new();
+    for chunk in encode(2) {
+        packed.extend_from_slice(&(chunk.data.len() as u32).to_le_bytes());
+        packed.extend_from_slice(&chunk.pts_us.to_le_bytes());
+        packed.push(u8::from(chunk.key));
+        packed.extend_from_slice(&chunk.data);
+    }
+    std::fs::write(&file, packed).expect("write chunks");
+    let render_index = std::fs::read_link(format!("/dev/dri/by-path/pci-{bus}-render"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|n| {
+            n.strip_prefix("renderD")
+                .and_then(|d| d.parse::<u32>().ok())
+        })
+        .map(|d| d - 128)
+        .expect("render node of HWMEDIA_VULKAN_PCI");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "vaapi_dmabuf_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("NVD_GPU", render_index.to_string())
+        .env("HWMEDIA_VAAPI_CHILD", &file)
+        .env_remove("CUDA_VISIBLE_DEVICES")
+        .spawn()
+        .expect("spawn the VA-API child");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("child status") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            diagnostics();
+            panic!("VA-API child {pid} made no progress for 60 s, most likely blocked in vaSyncSurface, killed");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    if !status.success() {
+        diagnostics();
+        panic!("VA-API child failed: {status}");
+    }
 }
 
-fn vaapi_dmabuf_body() {
+fn diagnostics() {
+    for name in [
+        "CUDA_VISIBLE_DEVICES",
+        "NVD_GPU",
+        "HWMEDIA_VULKAN_PCI",
+        "HWMEDIA_NVIDIA_ORDINAL",
+    ] {
+        eprintln!("{name}={:?}", std::env::var(name).ok());
+    }
+    let driver = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=driver_version", "--format=csv,noheader"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    eprintln!("driver_version={driver:?}");
+    eprintln!("libva driver: nvidia-vaapi-driver, see the libva info lines above");
+}
+
+fn unpack_chunks(bytes: &[u8]) -> Vec<Chunk> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let pts = i64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap());
+        let key = bytes[at + 12] != 0;
+        out.push(Chunk::new(bytes[at + 13..at + 13 + len].to_vec(), pts, key));
+        at += 13 + len;
+    }
+    out
+}
+
+#[test]
+fn vaapi_dmabuf_child() {
+    let Some(file) = std::env::var_os("HWMEDIA_VAAPI_CHILD") else {
+        return;
+    };
+    let chunks = unpack_chunks(&std::fs::read(file).expect("chunks"));
+    vaapi_dmabuf_body(chunks);
+}
+
+fn vaapi_dmabuf_body(chunks: Vec<Chunk>) {
     let Some(bus) = bus() else { return };
     let node = format!("/dev/dri/by-path/pci-{bus}-render");
     let backend = VaapiBackend::probe_node(&node);
@@ -198,7 +275,6 @@ fn vaapi_dmabuf_body() {
     );
     let (device, queue, info) = device(&bus).expect("GPU1 Vulkan adapter");
     println!("adapter {} {}", info.name, info.device_pci_bus_id);
-    let chunks = encode(2);
     let (reference, _reference_decoder) = decode(
         &backend,
         chunks.clone(),
