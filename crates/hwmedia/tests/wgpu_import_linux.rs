@@ -135,7 +135,32 @@ fn bus() -> Option<String> {
         println!("skipped: set HWMEDIA_GPU_TESTS=1 and HWMEDIA_VULKAN_PCI=0000:21:00.0, run under gpu-run 1");
         return None;
     }
+    assert!(
+        std::env::var_os("HWMEDIA_NVIDIA_ORDINAL").is_some(),
+        "set HWMEDIA_NVIDIA_ORDINAL to the CUDA ordinal of the GPU under test so NVENC does not use GPU0"
+    );
     Some(std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI names the GPU1 bus id"))
+}
+
+static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    GPU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn guarded(what: &str, body: fn()) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(body);
+        let _ = done.send(result);
+    });
+    match wait.recv_timeout(Duration::from_secs(60)) {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!(
+            "{what} made no progress for 60 s, most likely blocked in vaSyncSurface of the VA-API driver"
+        ),
+    }
 }
 
 fn flatten(frame: &ImportedFrame, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
@@ -158,6 +183,11 @@ mod dmabuf_export;
 
 #[test]
 fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
+    let _serial = serial();
+    guarded("vaapi_dmabuf", vaapi_dmabuf_body);
+}
+
+fn vaapi_dmabuf_body() {
     let Some(bus) = bus() else { return };
     let node = format!("/dev/dri/by-path/pci-{bus}-render");
     let backend = VaapiBackend::probe_node(&node);
@@ -201,6 +231,7 @@ fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
 
 #[test]
 fn exported_dmabuf_imports_into_vulkan_and_reads_back_the_generated_pattern() {
+    let _serial = serial();
     let Some(bus) = bus() else { return };
     let (device, queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
     let exporter = dmabuf_export::Exporter::new(&bus);
@@ -233,6 +264,7 @@ fn exported_dmabuf_imports_into_vulkan_and_reads_back_the_generated_pattern() {
 
 #[test]
 fn imported_dmabuf_texture_outlives_its_frame_and_exporter_handle() {
+    let _serial = serial();
     let Some(bus) = bus() else { return };
     let (device, queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
     let exporter = dmabuf_export::Exporter::new(&bus);
@@ -254,6 +286,7 @@ fn imported_dmabuf_texture_outlives_its_frame_and_exporter_handle() {
 
 #[test]
 fn refusals_are_unsupported_errors() {
+    let _serial = serial();
     let Some(bus) = bus() else { return };
     let (device, _queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
     let cpu = pattern(0);
@@ -306,6 +339,7 @@ fn refusals_are_unsupported_errors() {
 
 #[test]
 fn readback_returns_the_texels_written_to_an_ordinary_texture() {
+    let _serial = serial();
     let Some(bus) = bus() else { return };
     let (device, queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -352,6 +386,7 @@ fn readback_returns_the_texels_written_to_an_ordinary_texture() {
 
 #[test]
 fn a_device_without_the_import_features_is_refused() {
+    let _serial = serial();
     let Some(bus) = bus() else { return };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
