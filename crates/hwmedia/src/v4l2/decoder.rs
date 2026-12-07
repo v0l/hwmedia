@@ -190,13 +190,11 @@ impl V4l2Decoder {
         let width = pix.width;
         let height = pix.height;
         if std::env::var_os("HWMEDIA_V4L2_TRACE").is_some() {
+            let (bpl0, size0) = (pix.plane_fmt[0].bytesperline, pix.plane_fmt[0].sizeimage);
+            let (bpl1, size1) = (pix.plane_fmt[1].bytesperline, pix.plane_fmt[1].sizeimage);
             eprintln!(
-                "capture layout format {:?} planes {planes} {width}x{height} bpl0 {} size0 {} bpl1 {} size1 {}",
-                format.to_le_bytes().map(|b| b as char),
-                pix.plane_fmt[0].bytesperline,
-                pix.plane_fmt[0].sizeimage,
-                pix.plane_fmt[1].bytesperline,
-                pix.plane_fmt[1].sizeimage
+                "capture layout format {:?} planes {planes} {width}x{height} bpl0 {bpl0} size0 {size0} bpl1 {bpl1} size1 {size1}",
+                format.to_le_bytes().map(|b| b as char)
             );
         }
         let stride = [pix.plane_fmt[0].bytesperline, pix.plane_fmt[1].bytesperline];
@@ -350,8 +348,10 @@ impl V4l2Decoder {
         match self.dev.call(VIDIOC_DQBUF, &mut buf) {
             Ok(()) => {}
             Err(e) if e == EAGAIN => return false,
-            Err(e) if e == EPIPE && self.flushing.is_some() => {
-                self.finish_flush();
+            Err(e) if e == EPIPE => {
+                if self.flushing.is_some() {
+                    self.finish_flush();
+                }
                 return false;
             }
             Err(e) => {

@@ -133,7 +133,7 @@ flushed FlushId(1)
 summary: frames 60 bytes 20736000 pts_ascending true total 158 ms
 ```
 
-Ran on the TV, 60 frames of NV12 out in 158 ms, no picture or sound involved. Compared with `ffmpeg -pix_fmt nv12` on this desktop: all 60 luma planes are bit exact, the chroma planes differ (PSNR u 18 dB, v 15 dB), so the chroma copy or the TV's chroma layout is not right yet. After the last frame `VIDIOC_DQBUF (capture)` gave EPIPE, which is now treated as the end of the flush. A frame from the output decodes to the right test pattern with wrong chroma blocks.
+Ran on the TV, 60 frames of NV12 out in 158 ms, no picture or sound involved. Compared with `ffmpeg -pix_fmt nv12` on this desktop: all 60 luma planes are bit exact, the chroma planes differ (PSNR u 18 dB, v 15 dB), so the chroma copy or the TV's chroma layout is not right yet. Run 13 added the EPIPE handling (`VIDIOC_DQBUF (capture)` returns EPIPE after the last frame, now read as the end of the stream) and ended `exit 0`, `frames 60 clean true flushed true total 206 ms`. The capture format the TV picked is NV12 in one plane, 640 bytes per line, 353280 bytes (368 padded rows). A frame decoded from the output shows the right test pattern with wrong chroma blocks.
 
 The backend now sets up the capture queue at open and keeps the old source change path as the fallback. Three TV runs on this path, all under `timeout`, nothing left on the TV (`/tmp/hwmedia` removed, no process left). Status: V4L2 H.264 decode on TV 4 ran and produced frames, chroma UNVERIFIED and wrong against the reference.
 
