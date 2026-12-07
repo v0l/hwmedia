@@ -108,6 +108,59 @@ fn imported_metal_texture_outlives_its_frame() {
 }
 
 #[test]
+fn metal_device_reports_its_registry_id_and_a_frame_from_another_device_is_refused() {
+    let (device, queue) = metal_device();
+    let identity = hwmedia::wgpu_import::device_identity(&device).expect("Metal identity");
+    let registry = identity.registry_id.expect("registry id");
+    println!("importing device {identity}");
+    let make = |device: Option<hwmedia::DeviceIdentity>| {
+        let mut native =
+            hwmedia::apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
+                .expect("native frame");
+        native.device = device;
+        frame_of(native)
+    };
+    let unknown = make(None);
+    let imported = import_to_wgpu(&device, &unknown).expect("unknown device is not checked");
+    assert_planes_match(&read_frame(&device, &queue, &imported).unwrap());
+
+    let same = make(Some(hwmedia::DeviceIdentity {
+        registry_id: Some(registry),
+        ..Default::default()
+    }));
+    let imported = import_to_wgpu(&device, &same).expect("same device imports");
+    assert_planes_match(&read_frame(&device, &queue, &imported).unwrap());
+
+    let other = registry ^ 0xdead;
+    let foreign = make(Some(hwmedia::DeviceIdentity {
+        registry_id: Some(other),
+        ..Default::default()
+    }));
+    let error = import_to_wgpu(&device, &foreign).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(
+        error.message.contains(&format!("{registry:#x}")),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains(&format!("{other:#x}")),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn videotoolbox_frames_say_their_device_is_unknown() {
+    let native =
+        hwmedia::apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
+            .expect("native frame");
+    assert_eq!(native.device, None);
+    let caps = hwmedia::apple::backend().capabilities();
+    assert!(caps.entries.iter().all(|e| e.device.is_none()));
+}
+
+#[test]
 fn frames_that_cannot_be_imported_are_refused() {
     let (device, _queue) = metal_device();
     let cpu = VideoFrame {
