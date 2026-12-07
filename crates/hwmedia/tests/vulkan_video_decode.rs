@@ -1,0 +1,123 @@
+#![cfg(all(feature = "wgpu", target_os = "linux"))]
+
+use std::time::{Duration, Instant};
+
+use hwmedia::vkvideo::{request_device, VulkanVideoBackend};
+use hwmedia::wgpu_import::{import_to_wgpu_with_queue, read_frame};
+use hwmedia::{
+    Backend, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference, SubmitError,
+    VideoDecoderConfig, VideoFrame,
+};
+
+#[path = "support/streams.rs"]
+mod streams;
+
+const DEADLINE: Duration = Duration::from_secs(90);
+
+fn watchdog() {
+    let pid = std::process::id();
+    std::thread::spawn(move || {
+        std::thread::sleep(DEADLINE);
+        eprintln!("test process {pid} exceeded {DEADLINE:?}, killing it");
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    });
+}
+
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_GPU_TESTS=1 and HWMEDIA_VULKAN_PCI, run under gpu-run 1");
+        return None;
+    }
+    watchdog();
+    let bus = std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI");
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+        .into_iter()
+        .find(|a| a.get_info().device_pci_bus_id == bus)
+        .expect("Vulkan adapter for HWMEDIA_VULKAN_PCI");
+    Some(request_device(&adapter, &wgpu::DeviceDescriptor::default()).expect("device"))
+}
+
+fn decode(backend: &VulkanVideoBackend, codec: Codec) -> Vec<VideoFrame> {
+    let mut decoder = backend
+        .open_video_decoder(VideoDecoderConfig {
+            codec: codec.clone(),
+            width: streams::WIDTH,
+            height: streams::HEIGHT,
+            output: OutputPreference::Native,
+            ..Default::default()
+        })
+        .expect("open decoder");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut frames = Vec::new();
+    for chunk in streams::chunks(&codec) {
+        let mut input = chunk;
+        loop {
+            assert!(Instant::now() < deadline, "decode timed out");
+            match decoder.submit(input) {
+                Ok(()) => break,
+                Err(SubmitError::Full(back)) => {
+                    input = back;
+                    if let Some(Event::Output(f)) = decoder.poll() {
+                        frames.push(f);
+                    }
+                }
+                Err(SubmitError::Failed(e, _)) => panic!("{e}"),
+            }
+        }
+        while let Some(event) = decoder.poll() {
+            match event {
+                Event::Output(f) => frames.push(f),
+                Event::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+    }
+    let id = decoder.flush().unwrap();
+    while Instant::now() < deadline {
+        match decoder.poll() {
+            Some(Event::Output(f)) => frames.push(f),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    frames.sort_by_key(|f| f.pts_us);
+    frames
+}
+
+fn matches_ffmpeg(codec: Codec) {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let backend = VulkanVideoBackend::new(&device).expect("backend");
+    assert!(backend
+        .capabilities()
+        .find(Media::Video, Direction::Decode, &codec)
+        .iter()
+        .any(|e| e.max_width >= streams::WIDTH));
+    let frames = decode(&backend, codec.clone());
+    let want = streams::reference_adler32(&codec);
+    assert_eq!(frames.len(), want.len());
+    let mut got = Vec::new();
+    for frame in &frames {
+        let FrameData::Native(native) = &frame.data else {
+            panic!("native frame expected");
+        };
+        assert_eq!(native.kind, NativeKind::VulkanVideo);
+        assert_eq!((frame.width, frame.height), (streams::WIDTH, streams::HEIGHT));
+        let imported = import_to_wgpu_with_queue(&device, &queue, frame).expect("import");
+        let planes = read_frame(&device, &queue, &imported).expect("readback");
+        let mut bytes = Vec::new();
+        for plane in &planes {
+            bytes.extend_from_slice(&plane.data);
+        }
+        got.push(streams::adler32(&bytes));
+    }
+    assert_eq!(got, want, "readback differs from the ffmpeg software decode");
+}
+
+#[test]
+fn h264_decodes_into_the_wgpu_device() {
+    matches_ffmpeg(Codec::H264);
+}

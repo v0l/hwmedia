@@ -6,6 +6,8 @@ mod device;
 mod error;
 mod frame;
 mod instance;
+#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "wgpu")))]
+mod parse;
 mod present;
 
 pub use backend::*;
@@ -22,6 +24,9 @@ pub mod fake;
 
 #[cfg(feature = "wgpu")]
 pub mod wgpu_import;
+
+#[cfg(all(feature = "wgpu", target_os = "linux"))]
+pub mod vkvideo;
 
 #[cfg(feature = "wgpu")]
 pub use wgpu_import::{import_to_wgpu, import_to_wgpu_with_queue};

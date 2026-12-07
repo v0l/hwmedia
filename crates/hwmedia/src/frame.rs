@@ -49,6 +49,7 @@ pub enum NativeKind {
     DmaBuf,
     BrowserVideoFrame,
     CudaDevice,
+    VulkanVideo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,10 +1,7 @@
-mod bits;
 mod caps;
 mod decoder;
 mod encoder;
 mod ffi;
-mod h264;
-mod hevc;
 mod hevc_decoder;
 mod hevc_encoder;
 mod probe;
@@ -13,6 +10,7 @@ mod va;
 mod vp9;
 mod vp9_decoder;
 
+use crate::parse::{bits, h264, hevc};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 

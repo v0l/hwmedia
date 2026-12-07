@@ -130,6 +130,8 @@ fn route(
     match native.kind {
         #[cfg(target_os = "linux")]
         NativeKind::DmaBuf => vulkan::import(device, frame, native),
+        #[cfg(target_os = "linux")]
+        NativeKind::VulkanVideo => crate::vkvideo::import(device, frame, native),
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         NativeKind::IoSurface | NativeKind::CvPixelBuffer => metal::import(device, frame, native),
         #[cfg(windows)]
