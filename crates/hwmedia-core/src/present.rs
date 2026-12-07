@@ -17,6 +17,7 @@ pub enum PresentTargetKind {
     Layer,
     HtmlElement,
     GlTexture,
+    Tunnel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +32,10 @@ pub enum PresentTarget {
     },
     HtmlElement(String),
     GlTexture(u32),
+    Tunnel {
+        audio_session_id: i32,
+        window: usize,
+    },
 }
 
 impl PresentTarget {
@@ -40,6 +45,7 @@ impl PresentTarget {
             PresentTarget::Layer { .. } => PresentTargetKind::Layer,
             PresentTarget::HtmlElement(_) => PresentTargetKind::HtmlElement,
             PresentTarget::GlTexture(_) => PresentTargetKind::GlTexture,
+            PresentTarget::Tunnel { .. } => PresentTargetKind::Tunnel,
         }
     }
 
@@ -54,6 +60,14 @@ impl PresentTarget {
             PresentTarget::GlTexture(0) => {
                 Err(Error::invalid_config("a gl texture id must not be zero"))
             }
+            PresentTarget::Tunnel {
+                audio_session_id, ..
+            } if *audio_session_id <= 0 => Err(Error::invalid_config(
+                "a tunnel needs a positive audio session id",
+            )),
+            PresentTarget::Tunnel { window: 0, .. } => Err(Error::invalid_config(
+                "a tunnel needs a video surface, the window must not be zero",
+            )),
             _ => Ok(()),
         }
     }
@@ -168,6 +182,12 @@ fn present_fits(entry: &CodecCaps, target: &PresentTarget, clock: ClockOwner) ->
             "this entry does not present",
         ));
     };
+    if target.kind() == PresentTargetKind::Tunnel && !entry.tunneled {
+        return Err(Error::unsupported(
+            Layer::Capability,
+            "no decoder for this codec offers tunneled playback",
+        ));
+    }
     if !caps.targets.contains(&target.kind()) {
         return Err(Error::unsupported(
             Layer::Capability,

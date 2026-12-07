@@ -6,8 +6,11 @@ use hwmedia_core::{
     RateControl,
 };
 
+use crate::dump::{annotate, CodecInfo};
 use crate::ffi::{api, Codec, Format};
 use crate::formats::{implementation_of, mime, COLOR_SEMI_PLANAR};
+use crate::names::{dolby_vision, is_software_name, probe_profiles};
+use crate::tunnel::output_modes;
 
 pub const SIZE_LADDER: [(u32, u32); 9] = [
     (7680, 4320),
@@ -37,6 +40,37 @@ pub struct Candidate {
     pub implementation: Implementation,
     pub max_instances: u32,
     pub size: Option<(u32, u32, u32)>,
+    pub tunneled: bool,
+    pub secure: bool,
+    pub profiles: Vec<u32>,
+}
+
+fn feature(info: *const c_void, name: &str) -> bool {
+    let Some(supported) = api().info_feature else {
+        return false;
+    };
+    let Ok(key) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    unsafe { supported(info, key.as_ptr()) == 1 }
+}
+
+fn supported_profiles(info: *const c_void, mime: &str) -> Vec<u32> {
+    let Some(supported) = api().info_format else {
+        return Vec::new();
+    };
+    probe_profiles(mime)
+        .iter()
+        .copied()
+        .filter(|id| {
+            let Ok(mut format) = Format::new() else {
+                return false;
+            };
+            format.set_str("mime", mime);
+            format.set_i32("profile", *id as i32);
+            unsafe { supported(info, format.as_ptr()) == 1 }
+        })
+        .collect()
 }
 
 fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> {
@@ -64,18 +98,24 @@ fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> 
             .to_string_lossy()
             .into_owned();
         let implementation = match unsafe { type_of(info) } {
-            2 => Implementation::Hardware,
+            2 if !is_software_name(&name) => Implementation::Hardware,
             _ => Implementation::NotHardware,
         };
         let max_instances = a
             .info_max_instances
             .map_or(0, |f| unsafe { f(info) }.max(0) as u32);
         let size = video_ranges(info);
+        let tunneled = feature(info, "tunneled-playback");
+        let secure = feature(info, "secure-playback") || name.ends_with(".secure");
+        let profiles = supported_profiles(info, mime);
         found.push(Candidate {
             name,
             implementation,
             max_instances,
             size,
+            tunneled,
+            secure,
+            profiles,
         });
     }
     Some(found)
@@ -111,6 +151,9 @@ fn default_candidate(mime: &str, direction: Direction) -> Option<Candidate> {
         name,
         max_instances: 0,
         size: None,
+        tunneled: false,
+        secure: false,
+        profiles: Vec::new(),
     })
 }
 
@@ -180,6 +223,21 @@ fn video_entry(
     entry.max_instances = candidate.max_instances;
     entry.bit_depths = vec![8];
     entry.chroma_formats = vec![ChromaFormat::Yuv420];
+    let info = CodecInfo {
+        mime: mime.to_string(),
+        tunneled: candidate.tunneled,
+        secure: candidate.secure,
+        profiles: candidate
+            .profiles
+            .iter()
+            .map(|id| (String::new(), *id, 0))
+            .collect(),
+        ..CodecInfo::default()
+    };
+    annotate(&mut entry, &info);
+    if !encode {
+        entry.output = output_modes(candidate.tunneled);
+    }
     if encode {
         entry.rate_control = vec![RateControl::Cbr, RateControl::Vbr];
         entry.max_temporal_layers = 1;
@@ -256,7 +314,10 @@ fn decoder_trial(trial: &mut Codec, codec: &MediaCodec, rate: u32) -> bool {
 pub fn probe() -> Capabilities {
     let mut caps = Capabilities::empty("android");
     for direction in [Direction::Decode, Direction::Encode] {
-        for codec in VIDEO_CODECS {
+        let video_codecs = VIDEO_CODECS
+            .into_iter()
+            .chain((direction == Direction::Decode).then(dolby_vision));
+        for codec in video_codecs {
             let Some(mime) = mime(&codec) else { continue };
             for candidate in candidates(mime, direction) {
                 if let Some(entry) = video_entry(&codec, mime, direction, &candidate) {

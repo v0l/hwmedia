@@ -15,23 +15,24 @@ Which operating systems hwmedia reaches, and through which backend.
 
 ## Google TV and Android TV
 
-Sony Bravia and most TCL televisions run Google TV or Android TV. Both are Android, so they use the Android backend and need no new crate. A TV differs from a phone only in what its codec list holds. The capability probe reads these from `MediaCodecInfo` and, on the host, from a `dumpsys media.codec` text:
+Sony Bravia and most TCL televisions run Google TV or Android TV. Both are Android, so they use the Android backend and need no new crate. A TV differs from a phone in what its codec list holds and in one playback mode. The capability table shows these columns for every entry:
 
-| Field in `CodecCaps` | Source | Meaning |
+| Column or field in `CodecCaps` | Source on a device | Meaning |
 | --- | --- | --- |
-| `tunneled` | `FEATURE_TunneledPlayback` | The decoder can present picture itself, synchronised to an audio session. |
-| `secure` | `FEATURE_SecurePlayback`, `.secure` decoder name | A decoder for protected content exists. |
-| `hdr` | profile names | `Hdr10`, `Hdr10Plus`, `DolbyVision` decode profiles. |
-| `bit_depths` | profile names | 10 bit shows when a Main10 style profile exists. |
-| `max_width`, `max_height`, `max_frame_rate` | `size-range`, `frame-rate-range` | Largest size and rate over the decoders of the entry, for example 7680x4320 at 60 on an 8K SoC. |
+| `output` | derived from `tunneled` | `both` when a decoder tunnels (frames and a tunnel), `frames` otherwise |
+| `tunneled` | `AMediaCodecInfo_isFeatureSupported("tunneled-playback")` | A decoder can present the picture itself, in step with an audio session. |
+| `secure` | `"secure-playback"` feature or a `.secure` decoder name | A decoder for protected content exists. |
+| `hdr` | `AMediaCodecInfo_isFormatSupported` with the HDR profile ids | `Hdr10`, `Hdr10Plus` (and `DolbyVision` from the `video/dolby-vision` decoder). |
+| `bit_depths` | the same profile probe | 10 shows when a 10 bit profile is accepted. |
+| `max_width`, `max_height`, `max_frame_rate` | `ACodecVideoCapabilities` ranges and trial configures | Largest size and rate over the decoders of the entry, for example 7680x4320 at 60 on an 8K SoC. |
 
-Dolby Vision decoders appear as the codec `Other("dolby-vision")`. A secure decoder is merged into the entry of its codec, so `secure` says one exists, not that every decoder is secure. Entries stay split by hardware and not hardware, and a software decoder is never reported as hardware.
+Feature and profile queries are API 36 calls, resolved at run time, so on an older device the flags stay false and the table never claims more than the device said. Dolby Vision decoders appear as the codec `Other("dolby-vision")`. A secure decoder is merged into the entry of its codec, so `secure` says one exists, not that every decoder is secure. Entries stay split by hardware and not hardware, and a software decoder is never reported as hardware, including the emulator's goldfish codecs that the OS itself labels hardware accelerated.
 
-The parser lives in `crates/hwmedia-android/src/probe.rs` and is tested on two recorded style fixtures in `crates/hwmedia-android/tests/fixtures`: a TV with tunneled, secure, HDR10, HDR10 plus, Dolby Vision and AV1 decoders, and a phone without them.
+The same flags can be read on a host from a `dumpsys media.player` text (`dumpsys media.codec` on some builds) with `hwmedia_android::dump::capabilities_from_dump`. The parser reads both the one line layout of older builds and the multi line layout of Android 16. It is tested on three fixtures in `crates/hwmedia-android/tests/fixtures`: a hand written TV with tunneled, secure, HDR10, HDR10 plus, Dolby Vision and AV1 decoders, a hand written phone without them, and a dump recorded from the Google TV emulator image.
 
 ### Tunneled playback
 
-A tunneled decoder is fed an audio session id and the platform shows frames in step with audio, so the application never receives the pictures. That is a presented output, not a frame the caller polls. The option is not added to the open config here: the common API has no presented output kind on this branch, so only the capability flag is reported. When the presented kind lands in the core, a `tunneled` option on the Android video config opens a presented instance and is refused unless `CodecCaps::tunneled` is true.
+A tunneled decoder is fed an audio session id and a surface, and the platform shows frames in step with audio, so the application never receives the pictures. In the common API that is a presented instance (design D21): `Backend::open_presented_video_decoder` with `PresentTarget::Tunnel { audio_session_id, window }`, where `window` is an `ANativeWindow` pointer as a number. The clock is `ClockOwner::Platform`. The open is refused with `Unsupported` from the capability layer when no decoder of the codec offers tunneled playback, when the target is not a tunnel, or when a frame request is made on a codec that has no frames. The Android instance sets `feature-tunneled-playback` and `audio-session-id` on the `MediaFormat`, opens only a decoder that supports the feature, and reports `Started` and `FirstFramePresented` when the first chunk is accepted and `Ended` before `Flushed`. A tunnel is bound to its session and surface at open, so `set_target` accepts only the same target.
 
 ### HDR output
 
@@ -47,13 +48,17 @@ Roku OS has no native decode API for third parties. Applications are written in 
 
 ## What was tested
 
-The parser is tested on the host against fixtures that follow the `dumpsys media.codec` layout. No Sony, TCL or Fire TV hardware was used, and no Android TV emulator was run: this machine has no Android SDK, `adb`, `emulator` or `sdkmanager`, and the Android backend still has no device code to run the conformance script against.
+No Sony, TCL or Fire TV hardware was used.
+
+Host tests (`cargo test --workspace --all-features`): the dump parser on the three fixtures, the profile id classification, the presented tunnel logic, and the tunneled path of `conformance::run_presented` against the fake backend (`crates/hwmedia/tests/tunneled.rs`), which covers events, back pressure, reset, close, target validation and the refusal of a tunnel open on an entry that does not tunnel.
+
+Emulator: the Google TV image `system-images;android-36;google-tv;x86_64` (8.2 GB) was booted headless (`-no-window -no-audio -gpu swiftshader_indirect`), reporting `google/sdk_google_atv64_amati_x86_64`, API 36, with the `android.hardware.type.television` and `android.software.leanback` features. `scripts/android-test.sh` ran on it. The device probe lists no tunneled, secure or HDR decoder on this image, and `android_probe_agrees_with_dumpsys` checks that the on device flags equal the ones the host parser reads from `dumpsys media.player` on the same device (both false for every codec). The image's hardware labelled goldfish codecs are classified `NotHardware`, which fixed the existing `android_refuses_not_hardware_without_the_flag` test on this image. The shared video suite still fails on the goldfish decoders of this image (`android_h264_conformance`, `android_hevc_conformance`, `android_vp9_conformance`), exactly as on the unchanged main branch on the same image, so that is not caused by this slice. The presented tunnel path itself was not exercised on a device: the emulator has no tunneling decoder.
 
 ## Only real devices can confirm
 
-1. The real `dumpsys media.codec` layout on Bravia and TCL firmware matches the parser, including vendor profile names.
-2. Tunneled playback needs an audio session and a working audio path, and behaves differently per vendor.
+1. The real `dumpsys` layout on Bravia and TCL firmware matches the parser, including vendor profile names, and that the API 36 feature calls agree with it.
+2. Tunneled playback needs an audio session, an `AudioTrack` with a hardware sync id, a surface and a working audio path, and behaves differently per vendor. `FirstFramePresented` here means the platform accepted the first chunk, not that a picture is on screen.
 3. Secure decoders need a DRM session, so only a licensed player run proves them.
 4. Size and frame rate limits are per profile and level on TV SoCs. The probe takes the largest, so a combination such as 8K at 60 in AV1 is unconfirmed.
-5. HDR10 plus and Dolby Vision metadata reaching the output format.
+5. HDR10 plus and Dolby Vision metadata reaching the output format, and which profile ids a vendor decoder accepts.
 6. Fire OS codec quirks.

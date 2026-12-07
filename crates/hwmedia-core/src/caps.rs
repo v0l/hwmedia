@@ -183,13 +183,31 @@ impl Capabilities {
         }
         let _ = writeln!(
             out,
-            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9} output",
-            "media", "dir", "codec", "implementation", "max size", "fps", "instances"
+            "{:<6} {:<7} {:<8} {:<13} {:>11} {:>4} {:>9} {:<7} {:<6} {:<6} hdr",
+            "media",
+            "dir",
+            "codec",
+            "implementation",
+            "max size",
+            "fps",
+            "instances",
+            "output",
+            "tunnel",
+            "secure"
         );
         for e in &self.entries {
+            let hdr: Vec<&str> = e
+                .hdr
+                .iter()
+                .map(|h| match h {
+                    HdrFormat::Hdr10 => "hdr10",
+                    HdrFormat::Hdr10Plus => "hdr10plus",
+                    HdrFormat::DolbyVision => "dv",
+                })
+                .collect();
             let _ = writeln!(
                 out,
-                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9} {}",
+                "{:<6} {:<7} {:<8} {:<13} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
                 format!("{:?}", e.media),
                 format!("{:?}", e.direction),
                 e.codec.name(),
@@ -198,7 +216,14 @@ impl Capabilities {
                 e.max_height,
                 e.max_frame_rate,
                 e.max_instances,
-                e.output.label()
+                e.output.label(),
+                if e.tunneled { "yes" } else { "no" },
+                if e.secure { "yes" } else { "no" },
+                if hdr.is_empty() {
+                    "-".to_string()
+                } else {
+                    hdr.join(",")
+                }
             );
         }
         out

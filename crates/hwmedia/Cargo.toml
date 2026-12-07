@@ -41,6 +41,10 @@ name = "presented"
 required-features = ["conformance"]
 
 [[test]]
+name = "tunneled"
+required-features = ["conformance"]
+
+[[test]]
 name = "apple_images"
 required-features = ["conformance"]
 

@@ -51,6 +51,18 @@ pub(crate) trait Adapter: Send + 'static {
     fn wants_data(&self) -> bool {
         true
     }
+
+    fn pending(&mut self) -> Vec<Self::Out> {
+        Vec::new()
+    }
+
+    fn finishing(&mut self) -> Vec<Self::Out> {
+        Vec::new()
+    }
+
+    fn flush_wait(&self) -> Option<Duration> {
+        None
+    }
 }
 
 struct State<A: Adapter> {
@@ -221,9 +233,14 @@ impl<A: Adapter> State<A> {
             };
             codec.queue_input(index, 0, 0, FLAG_EOS)?;
             self.eos_seen = false;
+            let started = std::time::Instant::now();
+            let limit = self.adapter.flush_wait();
             while !self.eos_seen && !self.failed {
                 if !link.current(generation) {
                     return Ok(());
+                }
+                if limit.is_some_and(|limit| started.elapsed() > limit) {
+                    break;
                 }
                 self.drain(codec, link, generation);
                 if !self.eos_seen {
@@ -232,6 +249,9 @@ impl<A: Adapter> State<A> {
             }
             if self.failed {
                 return Ok(());
+            }
+            for out in self.adapter.finishing() {
+                link.emit(generation, Event::Output(out));
             }
             self.restart(codec)?;
         }
@@ -324,6 +344,9 @@ pub(crate) fn run<A: Adapter>(
                     Ok(true) => {
                         state.submitted += 1;
                         pending = true;
+                        for out in state.adapter.pending() {
+                            link.emit(generation, Event::Output(out));
+                        }
                     }
                     Ok(false) => {}
                     Err(e) => state.fail(&link, generation, e),

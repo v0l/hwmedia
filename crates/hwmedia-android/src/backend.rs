@@ -3,8 +3,9 @@ use std::sync::{Arc, OnceLock};
 use hwmedia_core::{
     AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, Backend, Capabilities,
     ConfigInfo, Direction, Error, ImageDecoder, ImageDecoderConfig, ImageEncoder,
-    ImageEncoderConfig, Implementation, Layer, Media, Result, VideoDecoder, VideoDecoderConfig,
-    VideoEncoder, VideoEncoderConfig,
+    ImageEncoderConfig, Implementation, Layer, Media, PresentedVideoDecoder,
+    PresentedVideoDecoderConfig, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder,
+    VideoEncoderConfig,
 };
 
 use crate::audio::{AudioDecoderAdapter, AudioEncoderAdapter};
@@ -14,6 +15,8 @@ use crate::formats::mime;
 use crate::instance::{always_key, chunk_is_key, open, McInstance};
 use crate::probe::{candidates, probe};
 use crate::slots::{Slots, Slotted};
+use crate::tunnel::tunnel_of;
+use crate::tunneled::{tunnel_format, TunnelAdapter, TunneledInstance};
 use crate::video::{VideoDecoderAdapter, VideoEncoderAdapter};
 
 static PROBED: OnceLock<Capabilities> = OnceLock::new();
@@ -44,6 +47,7 @@ impl AndroidBackend {
             .unwrap_or(0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start<A: Adapter>(
         &self,
         direction: Direction,
@@ -52,6 +56,7 @@ impl AndroidBackend {
         adapter: A,
         keyed: bool,
         is_key: fn(&A::In) -> bool,
+        tunneled_only: bool,
     ) -> Result<Slotted<McInstance<A>>> {
         let codec = config.codec();
         let media = codec.media().unwrap_or(Media::Video);
@@ -65,6 +70,13 @@ impl AndroidBackend {
         list.sort_by_key(|c| c.implementation != Implementation::Hardware);
         let mut last = Error::unsupported(Layer::Os, format!("no MediaCodec for {mime}"));
         for candidate in list {
+            if tunneled_only && !candidate.tunneled {
+                last = Error::unsupported(
+                    Layer::Capability,
+                    format!("{} does not offer tunneled playback", candidate.name),
+                );
+                continue;
+            }
             if candidate.implementation == Implementation::NotHardware
                 && !config.allow_not_hardware()
             {
@@ -109,7 +121,28 @@ impl Backend for AndroidBackend {
             adapter,
             true,
             chunk_is_key,
+            false,
         )?))
+    }
+
+    fn open_presented_video_decoder(
+        &self,
+        config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        self.caps.check(Media::Video, Direction::Decode, &config)?;
+        let (audio_session_id, window) = tunnel_of(&config)?;
+        let format = tunnel_format(&config.decoder, audio_session_id)?;
+        let adapter = TunnelAdapter::new(&config, window)?;
+        let inner = self.start(
+            Direction::Decode,
+            &config,
+            &format,
+            adapter,
+            true,
+            chunk_is_key,
+            true,
+        )?;
+        Ok(Box::new(TunneledInstance::new(inner, config.target)))
     }
 
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
@@ -123,6 +156,7 @@ impl Backend for AndroidBackend {
             adapter,
             false,
             always_key,
+            false,
         )?))
     }
 
@@ -137,6 +171,7 @@ impl Backend for AndroidBackend {
             adapter,
             false,
             chunk_is_key,
+            false,
         )?))
     }
 
@@ -151,6 +186,7 @@ impl Backend for AndroidBackend {
             adapter,
             false,
             always_key,
+            false,
         )?))
     }
 

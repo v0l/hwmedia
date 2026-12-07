@@ -251,6 +251,10 @@ fn target_validation(subject: &PresentedSubject) -> Check {
         },
         PresentTarget::HtmlElement(_) => PresentTarget::HtmlElement(String::new()),
         PresentTarget::GlTexture(_) => PresentTarget::GlTexture(0),
+        PresentTarget::Tunnel { window, .. } => PresentTarget::Tunnel {
+            audio_session_id: 0,
+            window: *window,
+        },
         PresentTarget::Default => PresentTarget::GlTexture(0),
     };
     match backend.open_presented_video_decoder(bad) {

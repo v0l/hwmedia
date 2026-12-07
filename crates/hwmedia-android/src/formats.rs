@@ -1,43 +1,11 @@
-use hwmedia_core::{
-    Codec, ColorSpace, Implementation, Matrix, Primaries, Range, SampleFormat, Samples, Transfer,
-};
+use hwmedia_core::{ColorSpace, Matrix, Primaries, Range, SampleFormat, Samples, Transfer};
 
 use crate::ffi::Format;
+pub use crate::names::{implementation_of, mime};
 
 pub const COLOR_PLANAR: i32 = 19;
 pub const COLOR_SEMI_PLANAR: i32 = 21;
 pub const PCM_16: i32 = 2;
-
-pub fn mime(codec: &Codec) -> Option<&'static str> {
-    Some(match codec {
-        Codec::H264 => "video/avc",
-        Codec::Hevc => "video/hevc",
-        Codec::Vp8 => "video/x-vnd.on2.vp8",
-        Codec::Vp9 => "video/x-vnd.on2.vp9",
-        Codec::Av1 => "video/av01",
-        Codec::Aac => "audio/mp4a-latm",
-        Codec::Opus => "audio/opus",
-        _ => return None,
-    })
-}
-
-pub fn is_software_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("omx.google.")
-        || lower.starts_with("c2.android.")
-        || lower.starts_with("c2.google.")
-        || lower.contains("goldfish")
-        || lower.contains(".sw.")
-        || lower.ends_with(".sw")
-}
-
-pub fn implementation_of(name: &str) -> Implementation {
-    if is_software_name(name) {
-        Implementation::NotHardware
-    } else {
-        Implementation::Hardware
-    }
-}
 
 const AAC_RATES: [u32; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
@@ -164,15 +132,6 @@ mod tests {
     #[test]
     fn asc_for_44100_stereo() {
         assert_eq!(aac_asc(44100, 2), vec![0x12, 0x10]);
-    }
-
-    #[test]
-    fn google_codecs_are_software() {
-        assert!(is_software_name("c2.android.avc.decoder"));
-        assert!(is_software_name("OMX.google.aac.decoder"));
-        assert!(is_software_name("c2.goldfish.h264.decoder"));
-        assert!(!is_software_name("c2.qti.avc.decoder"));
-        assert!(!is_software_name("OMX.qcom.video.decoder.avc"));
     }
 
     #[test]

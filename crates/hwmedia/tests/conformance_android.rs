@@ -368,3 +368,83 @@ fn android_jpeg_image_conformance() {
 fn android_png_image_conformance() {
     check_image(Codec::Png);
 }
+
+fn tunnel_config(codec: Codec) -> hwmedia::PresentedVideoDecoderConfig {
+    hwmedia::PresentedVideoDecoderConfig {
+        decoder: VideoDecoderConfig {
+            codec,
+            width: 640,
+            height: 360,
+            allow_not_hardware: true,
+            ..Default::default()
+        },
+        target: hwmedia::PresentTarget::Tunnel {
+            audio_session_id: 1,
+            window: 1,
+        },
+        clock: hwmedia::ClockOwner::Platform,
+    }
+}
+
+#[test]
+fn android_tunnel_open_follows_the_tunneled_capability() {
+    print_caps();
+    let backend = hwmedia_android::backend();
+    let caps = backend.capabilities();
+    for entry in &caps.entries {
+        if entry.media != Media::Video || entry.direction != Direction::Decode {
+            continue;
+        }
+        assert_eq!(
+            entry.output.present.is_some(),
+            entry.tunneled,
+            "{} presents exactly when it tunnels",
+            entry.codec
+        );
+        if !entry.tunneled {
+            let err = backend
+                .open_presented_video_decoder(tunnel_config(entry.codec.clone()))
+                .err()
+                .expect("refused");
+            assert_eq!(err.kind, hwmedia::ErrorKind::Unsupported);
+        }
+    }
+}
+
+#[test]
+fn android_probe_agrees_with_dumpsys() {
+    let Ok(out) = std::process::Command::new("dumpsys")
+        .arg("media.player")
+        .output()
+    else {
+        println!("dumpsys is not available, skipped");
+        return;
+    };
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let infos = hwmedia_android::dump::parse_media_codec_dump(&text);
+    assert!(!infos.is_empty(), "dumpsys media.player listed no codec");
+    let from_dump = hwmedia_android::dump::capabilities_from_infos(&infos);
+    let device = hwmedia_android::backend().capabilities();
+    println!("device probe\n{}", device.table());
+    println!("dumpsys\n{}", from_dump.table());
+    for entry in device
+        .entries
+        .iter()
+        .filter(|e| e.media == Media::Video && e.direction == Direction::Decode)
+    {
+        let dumped = from_dump.find(Media::Video, Direction::Decode, &entry.codec);
+        assert!(!dumped.is_empty(), "{} missing from dumpsys", entry.codec);
+        assert_eq!(
+            entry.tunneled,
+            dumped.iter().any(|d| d.tunneled),
+            "tunneled for {}",
+            entry.codec
+        );
+        assert_eq!(
+            entry.secure,
+            dumped.iter().any(|d| d.secure),
+            "secure for {}",
+            entry.codec
+        );
+    }
+}

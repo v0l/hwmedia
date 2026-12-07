@@ -1,9 +1,8 @@
 use hwmedia_core::{
-    Capabilities, ChromaFormat, Codec, CodecCaps, Direction, HdrFormat, Implementation, Media,
-    ProfileCaps,
+    Capabilities, ChromaFormat, CodecCaps, Direction, Implementation, Media, ProfileCaps,
 };
 
-pub const DOLBY_VISION_MIME: &str = "video/dolby-vision";
+use crate::names::{codec_for_mime, hdr_of_profile, is_software_name, is_ten_bit_profile};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodecInfo {
@@ -20,47 +19,45 @@ pub struct CodecInfo {
     pub profiles: Vec<(String, u32, u32)>,
 }
 
-pub fn codec_for_mime(mime: &str) -> Option<Codec> {
-    Some(match mime {
-        "video/avc" => Codec::H264,
-        "video/hevc" => Codec::Hevc,
-        "video/av01" => Codec::Av1,
-        "video/x-vnd.on2.vp8" => Codec::Vp8,
-        "video/x-vnd.on2.vp9" => Codec::Vp9,
-        DOLBY_VISION_MIME => Codec::Other("dolby-vision".into()),
-        "audio/mp4a-latm" => Codec::Aac,
-        "audio/opus" => Codec::Opus,
-        "audio/flac" => Codec::Flac,
-        "audio/mpeg" => Codec::Mp3,
-        _ => return None,
-    })
-}
-
-fn hdr_of_profile(mime: &str, profile: &str) -> Option<HdrFormat> {
-    if mime == DOLBY_VISION_MIME {
-        return Some(HdrFormat::DolbyVision);
-    }
-    if profile.contains("HDR10Plus") {
-        Some(HdrFormat::Hdr10Plus)
-    } else if profile.contains("HDR") {
-        Some(HdrFormat::Hdr10)
-    } else {
-        None
-    }
-}
-
-fn is_ten_bit(mime: &str, profile: &str) -> bool {
-    mime == DOLBY_VISION_MIME
-        || profile.contains("10")
-        || profile.contains("HDR")
-        || profile.contains("Profile2")
-        || profile.contains("Profile3")
-}
-
 fn parse_hex(text: &str) -> Option<u32> {
     let start = text.find("(0x")? + 3;
     let end = text[start..].find(')')? + start;
     u32::from_str_radix(&text[start..end], 16).ok()
+}
+
+fn leading_number(text: &str) -> Option<u32> {
+    let digits: String = text
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+fn parse_profile_line(line: &str) -> Option<(String, u32, u32)> {
+    let entry = line
+        .trim()
+        .trim_start_matches('[')
+        .trim()
+        .trim_end_matches([',', ']']);
+    if entry.is_empty() {
+        return None;
+    }
+    if entry.contains("(0x") {
+        let (profile, level) = entry.split_once('/')?;
+        let name = profile.split_whitespace().next()?.to_string();
+        return Some((name, parse_hex(profile)?, parse_hex(level)?));
+    }
+    let (profile, rest) = entry.split_once('/')?;
+    let id = leading_number(profile)?;
+    let level = leading_number(rest).unwrap_or(0);
+    let name = rest
+        .split_once('(')
+        .and_then(|(_, inner)| inner.split('/').next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some((name, id, level))
 }
 
 fn parse_range_max(value: &str) -> Option<(u32, u32)> {
@@ -71,32 +68,41 @@ fn parse_range_max(value: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn parse_details(info: &mut CodecInfo, details: &str) {
+fn apply_detail(info: &mut CodecInfo, key: &str, value: &str) {
+    let value = value.trim().trim_matches('"');
+    match key.trim() {
+        "feature-tunneled-playback" => info.tunneled = value == "1",
+        "feature-secure-playback" => info.secure |= value == "1",
+        "size-range" => {
+            if let Some((w, h)) = parse_range_max(value) {
+                info.max_width = w;
+                info.max_height = h;
+            }
+        }
+        "frame-rate-range" => {
+            if let Some((fps, _)) = parse_range_max(value) {
+                info.max_frame_rate = fps;
+            }
+        }
+        "max-concurrent-instances" => info.max_instances = value.parse().unwrap_or(0),
+        _ => {}
+    }
+}
+
+fn parse_inline_details(info: &mut CodecInfo, details: &str) {
     for pair in details.split(',') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim() {
-            "feature-tunneled-playback" => info.tunneled = value == "1",
-            "feature-secure-playback" => info.secure = value == "1",
-            "size-range" => {
-                if let Some((w, h)) = parse_range_max(value) {
-                    info.max_width = w;
-                    info.max_height = h;
-                }
-            }
-            "frame-rate-range" => {
-                if let Some((fps, _)) = parse_range_max(value) {
-                    info.max_frame_rate = fps;
-                }
-            }
-            "max-concurrent-instances" => {
-                info.max_instances = value.parse().unwrap_or(0);
-            }
-            _ => {}
+        if let Some((key, value)) = pair.split_once('=') {
+            apply_detail(info, key, value);
         }
     }
+}
+
+fn parse_message_detail(info: &mut CodecInfo, line: &str) {
+    let Some((left, value)) = line.split_once('=') else {
+        return;
+    };
+    let key = left.split_whitespace().last().unwrap_or("");
+    apply_detail(info, key, value);
 }
 
 fn quoted(line: &str) -> Option<&str> {
@@ -105,16 +111,32 @@ fn quoted(line: &str) -> Option<&str> {
     Some(&line[start..end])
 }
 
+fn hardware_of(attributes: &str) -> bool {
+    let yes = |key: &str| {
+        attributes.contains(&format!("{key}: yes")) || attributes.contains(&format!("{key}: 1"))
+    };
+    let no = |key: &str| {
+        attributes.contains(&format!("{key}: no")) || attributes.contains(&format!("{key}: 0"))
+    };
+    yes("hw-accelerated")
+        || yes("hardware-accelerated")
+        || (no("software-only") && !no("hw-accelerated"))
+}
+
+#[derive(PartialEq)]
+enum Section {
+    None,
+    Attributes,
+    Profiles,
+    Details,
+}
+
 pub fn parse_media_codec_dump(dump: &str) -> Vec<CodecInfo> {
-    #[derive(PartialEq)]
-    enum Section {
-        None,
-        Profiles,
-    }
     let mut out: Vec<CodecInfo> = Vec::new();
     let mut mime = String::new();
     let mut encoder = false;
     let mut section = Section::None;
+    let mut attributes = String::new();
     for raw in dump.lines() {
         let line = raw.trim();
         if line.starts_with("Decoder infos by media types") {
@@ -130,7 +152,7 @@ pub fn parse_media_codec_dump(dump: &str) -> Vec<CodecInfo> {
             section = Section::None;
             continue;
         }
-        if line.starts_with("Decoder ") || line.starts_with("Encoder ") {
+        if line.starts_with("Decoder \"") || line.starts_with("Encoder \"") {
             let name = quoted(line).unwrap_or_default().to_string();
             let secure = name.ends_with(".secure");
             out.push(CodecInfo {
@@ -146,27 +168,72 @@ pub fn parse_media_codec_dump(dump: &str) -> Vec<CodecInfo> {
         let Some(current) = out.last_mut() else {
             continue;
         };
+        if section == Section::Attributes {
+            attributes.push(' ');
+            attributes.push_str(line);
+            if line.contains(']') {
+                current.hardware = hardware_of(&attributes);
+                section = Section::None;
+            }
+            continue;
+        }
+        if section == Section::Profiles {
+            if let Some(entry) = parse_profile_line(line) {
+                current.profiles.push(entry);
+            }
+            if line.contains(']') || line.starts_with("colors:") {
+                section = Section::None;
+            }
+            continue;
+        }
+        if section == Section::Details {
+            if line == "}" {
+                section = Section::None;
+            } else {
+                parse_message_detail(current, line);
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("attributes:") {
-            current.hardware = rest.contains("hw-accelerated: yes")
-                || rest.contains("hardware-accelerated: yes")
-                || (rest.contains("software-only: no") && !rest.contains("hw-accelerated: no"));
-            section = Section::None;
-        } else if line.starts_with("profile/levels:") {
-            section = Section::Profiles;
+            attributes = rest.to_string();
+            if rest.contains(']') {
+                current.hardware = hardware_of(&attributes);
+            } else {
+                section = Section::Attributes;
+            }
+        } else if let Some(rest) = line.strip_prefix("profile/levels:") {
+            if let Some(entry) = parse_profile_line(rest) {
+                current.profiles.push(entry);
+            }
+            if !rest.contains(']') {
+                section = Section::Profiles;
+            }
         } else if let Some(rest) = line.strip_prefix("details:") {
-            parse_details(current, rest);
-            section = Section::None;
-        } else if line.starts_with("colors:") || line.starts_with("owner:") || line.starts_with("rank:") || line.starts_with("aliases:") {
-            section = Section::None;
-        } else if section == Section::Profiles && line.contains('/') && line.contains("(0x") {
-            let (profile, level) = line.split_once('/').unwrap_or((line, ""));
-            let name = profile.split_whitespace().next().unwrap_or_default().to_string();
-            let profile_id = parse_hex(profile).unwrap_or(0);
-            let level_id = parse_hex(level).unwrap_or(0);
-            current.profiles.push((name, profile_id, level_id));
+            if rest.contains("AMessage") {
+                section = Section::Details;
+            } else {
+                parse_inline_details(current, rest);
+            }
         }
     }
     out
+}
+
+pub fn annotate(entry: &mut CodecCaps, info: &CodecInfo) {
+    entry.tunneled |= info.tunneled;
+    entry.secure |= info.secure;
+    for (name, profile, _) in &info.profiles {
+        if entry.media == Media::Video && is_ten_bit_profile(&info.mime, name, *profile) {
+            entry.bit_depths.push(10);
+        }
+        if let Some(hdr) = hdr_of_profile(&info.mime, name, *profile) {
+            if !entry.hdr.contains(&hdr) {
+                entry.hdr.push(hdr);
+            }
+        }
+    }
+    entry.bit_depths.sort_unstable();
+    entry.bit_depths.dedup();
 }
 
 pub fn capabilities_from_infos(infos: &[CodecInfo]) -> Capabilities {
@@ -185,7 +252,7 @@ pub fn capabilities_from_infos(infos: &[CodecInfo]) -> Capabilities {
         } else {
             Direction::Decode
         };
-        let implementation = if info.hardware {
+        let implementation = if info.hardware && !is_software_name(&info.name) {
             Implementation::Hardware
         } else {
             Implementation::NotHardware
@@ -209,9 +276,10 @@ pub fn capabilities_from_infos(infos: &[CodecInfo]) -> Capabilities {
         entry.max_height = entry.max_height.max(info.max_height);
         entry.max_frame_rate = entry.max_frame_rate.max(info.max_frame_rate);
         entry.max_instances = entry.max_instances.max(info.max_instances);
-        entry.tunneled |= info.tunneled;
-        entry.secure |= info.secure;
-        for (name, profile, level) in &info.profiles {
+        if media == Media::Video && !entry.bit_depths.contains(&8) {
+            entry.bit_depths.push(8);
+        }
+        for (_, profile, level) in &info.profiles {
             match entry.profiles.iter_mut().find(|p| p.profile == *profile) {
                 Some(p) => p.max_level = p.max_level.max(*level),
                 None => entry.profiles.push(ProfileCaps {
@@ -219,19 +287,8 @@ pub fn capabilities_from_infos(infos: &[CodecInfo]) -> Capabilities {
                     max_level: *level,
                 }),
             }
-            if media == Media::Video {
-                let depth = if is_ten_bit(&info.mime, name) { 10 } else { 8 };
-                if !entry.bit_depths.contains(&depth) {
-                    entry.bit_depths.push(depth);
-                }
-            }
-            if let Some(hdr) = hdr_of_profile(&info.mime, name) {
-                if !entry.hdr.contains(&hdr) {
-                    entry.hdr.push(hdr);
-                }
-            }
         }
-        entry.bit_depths.sort_unstable();
+        annotate(entry, info);
     }
     caps
 }
@@ -242,12 +299,16 @@ pub fn capabilities_from_dump(dump: &str) -> Capabilities {
 
 #[cfg(test)]
 mod tests {
+    use hwmedia_core::{Codec, HdrFormat};
+
     use super::*;
+    use crate::names::dolby_vision;
 
     const PHONE: &str = include_str!("../tests/fixtures/phone_media_codec.txt");
     const TV: &str = include_str!("../tests/fixtures/tv_media_codec.txt");
+    const EMULATOR: &str = include_str!("../tests/fixtures/google_tv_emulator_media_codec.txt");
 
-    fn entry<'a>(caps: &'a Capabilities, codec: Codec, imp: Implementation) -> &'a CodecCaps {
+    fn entry(caps: &Capabilities, codec: Codec, imp: Implementation) -> &CodecCaps {
         caps.find(Media::Video, Direction::Decode, &codec)
             .into_iter()
             .find(|e| e.implementation == imp)
@@ -273,7 +334,7 @@ mod tests {
         assert_eq!(hevc.bit_depths, vec![8, 10]);
         let av1 = entry(&caps, Codec::Av1, Implementation::Hardware);
         assert!(av1.hdr.contains(&HdrFormat::Hdr10));
-        let dv = entry(&caps, Codec::Other("dolby-vision".into()), Implementation::Hardware);
+        let dv = entry(&caps, dolby_vision(), Implementation::Hardware);
         assert_eq!(dv.hdr, vec![HdrFormat::DolbyVision]);
     }
 
@@ -320,5 +381,41 @@ mod tests {
     #[test]
     fn empty_dump_gives_no_entries() {
         assert!(capabilities_from_dump("").entries.is_empty());
+    }
+
+    #[test]
+    fn recorded_google_tv_dump_parses_multi_line_layout() {
+        let infos = parse_media_codec_dump(EMULATOR);
+        let hevc: Vec<_> = infos
+            .iter()
+            .filter(|i| i.mime == "video/hevc" && !i.encoder)
+            .collect();
+        assert_eq!(hevc.len(), 2);
+        assert_eq!(hevc[0].name, "c2.goldfish.hevc.decoder");
+        assert!(hevc[0].hardware);
+        assert_eq!((hevc[0].max_width, hevc[0].max_height), (4096, 4096));
+        assert_eq!(hevc[0].max_frame_rate, 480);
+        assert_eq!(hevc[0].profiles[0], ("Main".to_string(), 1, 524288));
+        assert!(!hevc[1].hardware);
+        assert!(!hevc[0].tunneled);
+        assert!(!hevc[0].secure);
+    }
+
+    #[test]
+    fn recorded_google_tv_dump_never_calls_goldfish_hardware() {
+        let caps = capabilities_from_dump(EMULATOR);
+        assert!(!caps.entries.is_empty());
+        assert!(caps
+            .entries
+            .iter()
+            .all(|e| e.implementation == Implementation::NotHardware));
+    }
+
+    #[test]
+    fn recorded_google_tv_dump_reads_ten_bit_av1() {
+        let caps = capabilities_from_dump(EMULATOR);
+        let av1 = entry(&caps, Codec::Av1, Implementation::NotHardware);
+        assert_eq!(av1.bit_depths, vec![8, 10]);
+        assert!(av1.hdr.is_empty());
     }
 }

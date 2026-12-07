@@ -301,6 +301,8 @@ type ReleaseName = unsafe extern "C" fn(*mut AMediaCodec, *mut c_char);
 type StoreNext = unsafe extern "C" fn(*const AMediaFormat, *mut *const c_void) -> i32;
 type InfoName = unsafe extern "C" fn(*const c_void) -> *const c_char;
 type InfoInt = unsafe extern "C" fn(*const c_void) -> i32;
+type InfoFeature = unsafe extern "C" fn(*const c_void, *const c_char) -> i32;
+type InfoFormat = unsafe extern "C" fn(*const c_void, *const AMediaFormat) -> i32;
 type InfoWidths = unsafe extern "C" fn(*const c_void, *mut *const c_void) -> i32;
 type VideoRange = unsafe extern "C" fn(*const c_void, *mut [i32; 2]) -> i32;
 type DecoderCreate = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> c_int;
@@ -338,6 +340,8 @@ pub struct Api {
     pub info_name: Option<InfoName>,
     pub info_type: Option<InfoInt>,
     pub info_max_instances: Option<InfoInt>,
+    pub info_feature: Option<InfoFeature>,
+    pub info_format: Option<InfoFormat>,
     pub info_video_caps: Option<InfoWidths>,
     pub caps_widths: Option<VideoRange>,
     pub caps_heights: Option<VideoRange>,
@@ -373,6 +377,8 @@ pub fn api() -> &'static Api {
             info_name: load(&media, "AMediaCodecInfo_getCanonicalName"),
             info_type: load(&media, "AMediaCodecInfo_getMediaCodecInfoType"),
             info_max_instances: load(&media, "AMediaCodecInfo_getMaxSupportedInstances"),
+            info_feature: load(&media, "AMediaCodecInfo_isFeatureSupported"),
+            info_format: load(&media, "AMediaCodecInfo_isFormatSupported"),
             info_video_caps: load(&media, "AMediaCodecInfo_getVideoCapabilities"),
             caps_widths: load(&media, "ACodecVideoCapabilities_getSupportedWidths"),
             caps_heights: load(&media, "ACodecVideoCapabilities_getSupportedHeights"),
