@@ -35,6 +35,108 @@ const VIDEO_EXTENSIONS: [&CStr; 7] = [
     c"VK_KHR_sampler_ycbcr_conversion",
 ];
 
+fn report_capabilities(entry: &ash::Entry, instance: &ash::Instance, physical: vk::PhysicalDevice) {
+    let queue = ash::khr::video_queue::Instance::new(entry, instance);
+    let h264_profile = vk::VideoDecodeH264ProfileInfoKHR::default()
+        .std_profile_idc(vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH)
+        .picture_layout(vk::VideoDecodeH264PictureLayoutFlagsKHR::PROGRESSIVE);
+    let h265_profile = vk::VideoDecodeH265ProfileInfoKHR::default()
+        .std_profile_idc(vk::native::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN);
+    let av1_profile = vk::VideoDecodeAV1ProfileInfoKHR::default()
+        .std_profile(vk::native::StdVideoAV1Profile_STD_VIDEO_AV1_PROFILE_MAIN);
+    let cases: [(&str, vk::VideoCodecOperationFlagsKHR, *const std::ffi::c_void); 3] = [
+        (
+            "h264",
+            vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+            &h264_profile as *const _ as *const _,
+        ),
+        (
+            "hevc",
+            vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+            &h265_profile as *const _ as *const _,
+        ),
+        (
+            "av1",
+            vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
+            &av1_profile as *const _ as *const _,
+        ),
+    ];
+    for (name, operation, next) in cases {
+        let mut profile = vk::VideoProfileInfoKHR::default()
+            .video_codec_operation(operation)
+            .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
+            .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8);
+        profile.p_next = next;
+        let mut decode = vk::VideoDecodeCapabilitiesKHR::default();
+        let mut h264 = vk::VideoDecodeH264CapabilitiesKHR::default();
+        let mut h265 = vk::VideoDecodeH265CapabilitiesKHR::default();
+        let mut av1 = vk::VideoDecodeAV1CapabilitiesKHR::default();
+        let mut caps = vk::VideoCapabilitiesKHR::default().push_next(&mut decode);
+        caps = match name {
+            "h264" => caps.push_next(&mut h264),
+            "hevc" => caps.push_next(&mut h265),
+            _ => caps.push_next(&mut av1),
+        };
+        let result = unsafe {
+            (queue.fp().get_physical_device_video_capabilities_khr)(physical, &profile, &mut caps)
+        };
+        if result != vk::Result::SUCCESS {
+            println!("{name}: capabilities query answered {result:?}");
+            continue;
+        }
+        let summary = format!(
+            "flags {:?} coded {}x{} to {}x{} dpb slots {} active refs {} granularity {}x{} std header {:?}",
+            caps.flags,
+            caps.min_coded_extent.width,
+            caps.min_coded_extent.height,
+            caps.max_coded_extent.width,
+            caps.max_coded_extent.height,
+            caps.max_dpb_slots,
+            caps.max_active_reference_pictures,
+            caps.picture_access_granularity.width,
+            caps.picture_access_granularity.height,
+            caps.std_header_version.spec_version,
+        );
+        println!("{name}: {summary} decode flags {:?}", decode.flags);
+        let profiles = [profile];
+        let mut list = vk::VideoProfileListInfoKHR::default().profiles(&profiles);
+        for usage in [
+            vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR,
+            vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR,
+            vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR | vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR,
+        ] {
+            let info = vk::PhysicalDeviceVideoFormatInfoKHR::default()
+                .image_usage(usage)
+                .push_next(&mut list);
+            let mut count = 0u32;
+            let _ = unsafe {
+                (queue.fp().get_physical_device_video_format_properties_khr)(
+                    physical,
+                    &info,
+                    &mut count,
+                    std::ptr::null_mut(),
+                )
+            };
+            let mut formats = vec![vk::VideoFormatPropertiesKHR::default(); count as usize];
+            let _ = unsafe {
+                (queue.fp().get_physical_device_video_format_properties_khr)(
+                    physical,
+                    &info,
+                    &mut count,
+                    formats.as_mut_ptr(),
+                )
+            };
+            for f in &formats {
+                println!(
+                    "{name} {usage:?}: {:?} tiling {:?} flags {:?} usage {:?}",
+                    f.format, f.image_tiling, f.image_create_flags, f.image_usage_flags
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn print_vulkan_video_decode_support_and_wgpu_device_route() {
     if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
@@ -78,6 +180,8 @@ fn print_vulkan_video_decode_support_and_wgpu_device_route() {
     println!("video decode queue family {decode_family}");
 
     let enabled: Vec<&'static CStr> = VIDEO_EXTENSIONS.to_vec();
+    let entry = hal.shared_instance().entry();
+    report_capabilities(entry, instance, physical);
     let features = wgpu::Features::TEXTURE_FORMAT_NV12
         | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
         | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD;
