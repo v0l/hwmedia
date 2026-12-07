@@ -80,8 +80,9 @@ impl V4l2Backend {
                 Media::Video,
                 Direction::Decode,
                 codec,
-                Implementation::Hardware,
+                Implementation::Unverified,
             );
+            entry.provider = "v4l2".into();
             entry.max_width = w;
             entry.max_height = h;
             entry.max_instances = 1;

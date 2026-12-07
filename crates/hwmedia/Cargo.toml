@@ -7,9 +7,13 @@ rust-version.workspace = true
 description = "Hardware media encode and decode behind one small API"
 
 [features]
-default = []
+default = ["nvidia", "vaapi", "v4l2", "webos"]
+nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
+vaapi = ["dep:libloading"]
+v4l2 = []
+webos = ["dep:libloading"]
 conformance = []
-wgpu = ["dep:wgpu", "dep:ash", "dep:objc2", "dep:objc2-metal"]
+wgpu = ["dep:wgpu", "dep:ash", "dep:libc", "dep:objc2", "dep:objc2-metal"]
 
 [dependencies]
 wgpu = { version = "30", optional = true }
@@ -108,10 +112,10 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = { version = "0.38", optional = true }
-libc = "0.2"
-kodecs-nvenc = "0.3"
-libloading = "0.9"
-cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+libc = { version = "0.2", optional = true }
+kodecs-nvenc = { version = "0.3", optional = true }
+libloading = { version = "0.9", optional = true }
+cudarc = { version = "0.19", optional = true, default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
@@ -145,12 +149,79 @@ pollster = "1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster = "1"
+libc = "0.2"
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 pollster = "1"
 
 [[example]]
 name = "webos_tv_check"
+required-features = ["webos"]
+
+[[example]]
+name = "v4l2_decode"
+required-features = ["v4l2"]
+
+[[example]]
+name = "v4l2_probe"
+required-features = ["v4l2"]
+
+[[example]]
+name = "linux_probe"
+required-features = ["vaapi"]
+
+[[test]]
+name = "linux"
+required-features = ["vaapi"]
+
+[[test]]
+name = "no_driver"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia_native"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia_native_encode"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia_streams"
+required-features = ["nvidia"]
+
+[[test]]
+name = "vp9"
+required-features = ["nvidia"]
+
+[[test]]
+name = "vaapi_contract"
+required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_hevc"
+required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_round_trip"
+required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_vp9"
+required-features = ["vaapi"]
+
+[[test]]
+name = "cuda_vulkan_routes"
+required-features = ["wgpu", "nvidia"]
+
+[[test]]
+name = "cuda_frame"
+required-features = ["nvidia"]
 
 [[test]]
 name = "wgpu_import_web"
@@ -162,11 +233,11 @@ required-features = ["wgpu"]
 
 [[test]]
 name = "wgpu_import_cuda"
-required-features = ["wgpu"]
+required-features = ["wgpu", "nvidia"]
 
 [[test]]
 name = "wgpu_import_linux"
-required-features = ["wgpu"]
+required-features = ["wgpu", "nvidia", "vaapi"]
 
 [[test]]
 name = "wgpu_import_windows"
@@ -174,7 +245,7 @@ required-features = ["wgpu"]
 
 [[test]]
 name = "webos_ndl"
-required-features = ["conformance"]
+required-features = ["conformance", "webos"]
 
 [[test]]
 name = "conformance_apple"
@@ -198,11 +269,11 @@ required-features = ["conformance"]
 
 [[test]]
 name = "conformance_nvidia"
-required-features = ["conformance"]
+required-features = ["conformance", "nvidia"]
 
 [[test]]
 name = "conformance_vaapi"
-required-features = ["conformance"]
+required-features = ["conformance", "vaapi"]
 
 [[test]]
 name = "conformance_android"

@@ -113,6 +113,10 @@ fn implemented(entries: Vec<crate::CodecCaps>) -> Vec<crate::CodecCaps> {
         .collect()
 }
 
+pub fn backend() -> Arc<dyn Backend> {
+    Arc::new(VaapiBackend::probe())
+}
+
 impl VaapiBackend {
     pub fn probe() -> Self {
         Self::probe_nodes(probe::render_nodes())
@@ -141,7 +145,7 @@ impl VaapiBackend {
                     }
                     return Self {
                         capabilities: Capabilities {
-                            backend: "linux".into(),
+                            backend: "vaapi".into(),
                             entries,
                         },
                         status: format!("{node}: {}", device.vendor),
@@ -157,7 +161,7 @@ impl VaapiBackend {
 
     fn without_hardware(status: String) -> Self {
         Self {
-            capabilities: Capabilities::empty("linux"),
+            capabilities: Capabilities::empty("vaapi"),
             status,
             device: None,
             live: Arc::new(AtomicU32::new(0)),
@@ -177,7 +181,7 @@ impl VaapiBackend {
 
 impl Backend for VaapiBackend {
     fn name(&self) -> &str {
-        "linux"
+        "vaapi"
     }
 
     fn capabilities(&self) -> Capabilities {

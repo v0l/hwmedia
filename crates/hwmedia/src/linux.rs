@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
-use crate::nvidia::NvidiaBackend;
-use crate::vaapi::VaapiBackend;
 use crate::{
-    Backend, Capabilities, Direction, Error, Media, Result, VideoDecoder, VideoDecoderConfig,
-    VideoEncoder, VideoEncoderConfig,
+    Backend, Capabilities, ConfigInfo, Direction, Error, Media, PresentedAudioDecoder,
+    PresentedAudioDecoderConfig, PresentedVideoDecoder, PresentedVideoDecoderConfig, Result,
+    VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
 };
 
 pub struct LinuxBackend {
@@ -14,17 +13,33 @@ pub struct LinuxBackend {
 
 impl LinuxBackend {
     pub fn probe() -> Self {
+        #[allow(unused_mut)]
         let mut parts: Vec<Arc<dyn Backend>> = Vec::new();
+        #[allow(unused_mut)]
         let mut absent = Vec::new();
-        match NvidiaBackend::probe() {
+        #[cfg(feature = "nvidia")]
+        match crate::nvidia::NvidiaBackend::probe() {
             Ok(backend) => parts.push(Arc::new(backend)),
             Err(e) => absent.push(e),
         }
-        let vaapi = VaapiBackend::probe();
-        if vaapi.capabilities().entries.is_empty() {
-            absent.push(Error::no_hardware(vaapi.status().to_string()));
-        } else {
-            parts.push(Arc::new(vaapi));
+        #[cfg(feature = "vaapi")]
+        {
+            let vaapi = crate::vaapi::VaapiBackend::probe();
+            if vaapi.capabilities().entries.is_empty() {
+                absent.push(Error::no_hardware(vaapi.status().to_string()));
+            } else {
+                parts.push(Arc::new(vaapi));
+            }
+        }
+        #[cfg(feature = "v4l2")]
+        match crate::v4l2::V4l2Backend::probe() {
+            Ok(backend) => parts.push(Arc::new(backend)),
+            Err(e) => absent.push(e),
+        }
+        #[cfg(feature = "webos")]
+        match crate::webos::WebosBackend::probe() {
+            Ok(backend) => parts.push(Arc::new(backend)),
+            Err(e) => absent.push(e),
         }
         Self { parts, absent }
     }
@@ -41,11 +56,33 @@ impl LinuxBackend {
     }
 
     fn no_hardware(&self) -> Error {
+        if self.absent.is_empty() {
+            return Error::no_hardware("no hardware backend is built into this binary");
+        }
         let reasons: Vec<&str> = self.absent.iter().map(|e| e.message.as_str()).collect();
         Error::no_hardware(format!(
             "no hardware media path on this machine: {}",
             reasons.join("; ")
         ))
+    }
+
+    fn pick(
+        &self,
+        media: Media,
+        direction: Direction,
+        config: &impl ConfigInfo,
+    ) -> Result<&Arc<dyn Backend>> {
+        if self.parts.is_empty() {
+            return Err(self.no_hardware());
+        }
+        let mut last = None;
+        for part in &self.parts {
+            match part.capabilities().check(media, direction, config) {
+                Ok(()) => return Ok(part),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.expect("parts is not empty"))
     }
 }
 
@@ -57,12 +94,16 @@ impl Backend for LinuxBackend {
     fn capabilities(&self) -> Capabilities {
         let mut caps = Capabilities::empty("linux");
         for part in &self.parts {
-            for entry in part.capabilities().entries {
+            for mut entry in part.capabilities().entries {
+                if entry.provider.is_empty() {
+                    entry.provider = part.name().to_string();
+                }
                 let duplicate = caps.entries.iter().any(|e| {
                     e.media == entry.media
                         && e.direction == entry.direction
                         && e.codec == entry.codec
                         && e.implementation == entry.implementation
+                        && e.provider == entry.provider
                 });
                 if !duplicate {
                     caps.entries.push(entry);
@@ -73,33 +114,29 @@ impl Backend for LinuxBackend {
     }
 
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
-        if self.parts.is_empty() {
-            return Err(self.no_hardware());
-        }
-        let mut last = None;
-        for part in &self.parts {
-            let caps = part.capabilities();
-            match caps.check(Media::Video, Direction::Decode, &config) {
-                Ok(()) => return part.open_video_decoder(config),
-                Err(e) => last = Some(e),
-            }
-        }
-        Err(last.expect("parts is not empty"))
+        self.pick(Media::Video, Direction::Decode, &config)?
+            .open_video_decoder(config)
     }
 
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
-        if self.parts.is_empty() {
-            return Err(self.no_hardware());
-        }
-        let mut last = None;
-        for part in &self.parts {
-            let caps = part.capabilities();
-            match caps.check(Media::Video, Direction::Encode, &config) {
-                Ok(()) => return part.open_video_encoder(config),
-                Err(e) => last = Some(e),
-            }
-        }
-        Err(last.expect("parts is not empty"))
+        self.pick(Media::Video, Direction::Encode, &config)?
+            .open_video_encoder(config)
+    }
+
+    fn open_presented_video_decoder(
+        &self,
+        config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        self.pick(Media::Video, Direction::Decode, &config)?
+            .open_presented_video_decoder(config)
+    }
+
+    fn open_presented_audio_decoder(
+        &self,
+        config: PresentedAudioDecoderConfig,
+    ) -> Result<Box<PresentedAudioDecoder>> {
+        self.pick(Media::Audio, Direction::Decode, &config)?
+            .open_presented_audio_decoder(config)
     }
 }
 
