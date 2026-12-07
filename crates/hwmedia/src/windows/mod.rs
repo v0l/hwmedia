@@ -1,0 +1,60 @@
+use std::sync::Arc;
+
+use crate::Backend;
+
+#[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+mod backend;
+#[cfg(windows)]
+mod codec_api;
+#[cfg(windows)]
+mod com;
+#[cfg(windows)]
+mod d3d;
+#[cfg(windows)]
+mod drive;
+#[cfg(windows)]
+mod handle;
+#[cfg(windows)]
+mod mfprobe;
+#[cfg(windows)]
+mod mft;
+#[cfg(windows)]
+mod mftrun;
+#[cfg(any(windows, test))]
+mod nal;
+#[cfg(windows)]
+mod probe;
+#[cfg(windows)]
+mod queue;
+#[cfg(windows)]
+mod samples;
+#[cfg(windows)]
+mod slots;
+#[cfg(windows)]
+mod video_decoder;
+#[cfg(windows)]
+mod video_encoder;
+#[cfg(windows)]
+mod wic;
+
+#[cfg(windows)]
+pub fn backend() -> Arc<dyn Backend> {
+    Arc::new(backend::WindowsBackend::new())
+}
+
+#[cfg(windows)]
+pub fn probe_notes() -> Vec<String> {
+    backend::notes()
+}
+
+#[cfg(not(windows))]
+pub fn backend() -> Arc<dyn Backend> {
+    Arc::new(crate::EmptyBackend::new("windows"))
+}
+
+#[cfg(not(windows))]
+pub fn probe_notes() -> Vec<String> {
+    Vec::new()
+}

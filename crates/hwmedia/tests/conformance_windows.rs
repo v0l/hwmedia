@@ -50,7 +50,7 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
 }
 
 fn key_chunk(codec: Codec) -> Chunk {
-    let mut encoder = hwmedia_windows::backend()
+    let mut encoder = hwmedia::windows::backend()
         .open_video_encoder(encoder_config(codec))
         .expect("open encoder");
     assert!(encoder
@@ -75,7 +75,7 @@ fn key_chunk(codec: Codec) -> Chunk {
 }
 
 fn subject(codec: Codec) -> Option<Subject> {
-    let probe = hwmedia_windows::backend();
+    let probe = hwmedia::windows::backend();
     let caps = probe.capabilities();
     for direction in [hwmedia::Direction::Encode, hwmedia::Direction::Decode] {
         if caps
@@ -89,7 +89,7 @@ fn subject(codec: Codec) -> Option<Subject> {
     let key = key_chunk(codec.clone());
     Some(Subject {
         name: format!("windows {codec}"),
-        factory: Box::new(hwmedia_windows::backend),
+        factory: Box::new(hwmedia::windows::backend),
         video_decoder: VideoDecoderConfig {
             codec: codec.clone(),
             width: W,
@@ -112,7 +112,7 @@ fn subject(codec: Codec) -> Option<Subject> {
 
 fn decode_one(codec: Codec, output: hwmedia::OutputPreference) -> VideoFrame {
     let key = key_chunk(codec.clone());
-    let mut dec = hwmedia_windows::backend()
+    let mut dec = hwmedia::windows::backend()
         .open_video_decoder(VideoDecoderConfig {
             codec,
             width: W,

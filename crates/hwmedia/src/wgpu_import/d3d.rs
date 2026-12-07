@@ -1,4 +1,4 @@
-use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
+use crate::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use wgpu::hal::api::Dx12;
 use wgpu::hal::dx12::Device as HalDevice;
 use windows::Win32::Foundation::HANDLE;

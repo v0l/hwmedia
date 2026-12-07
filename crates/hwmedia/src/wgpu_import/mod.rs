@@ -9,13 +9,13 @@ mod vulkan;
 mod web;
 
 #[cfg_attr(target_os = "android", allow(unused_imports))]
-use hwmedia_core::{Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
+use crate::{Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use readback::{read_frame, read_plane};
 pub use readback::{read_frame_async, read_plane_async};
 
-pub type Result<T> = hwmedia_core::Result<T>;
+pub type Result<T> = crate::Result<T>;
 
 #[derive(Debug)]
 pub struct ImportedPlane {

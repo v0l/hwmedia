@@ -6,7 +6,7 @@ use hwmedia::{Codec, Direction, Implementation, Media};
 fn subject(codec: Codec, verify_pixels: bool) -> ImageSubject {
     ImageSubject {
         name: format!("apple {codec}"),
-        factory: Box::new(|| hwmedia_apple::backend()),
+        factory: Box::new(|| hwmedia::apple::backend()),
         codec,
         allow_not_hardware: true,
         verify_pixels,
@@ -15,7 +15,7 @@ fn subject(codec: Codec, verify_pixels: bool) -> ImageSubject {
 }
 
 fn run_codec(codec: Codec) {
-    let backend = hwmedia_apple::backend();
+    let backend = hwmedia::apple::backend();
     let caps = backend.capabilities();
     let can_encode = !caps
         .find(Media::Image, Direction::Encode, &codec)
@@ -62,7 +62,7 @@ fn apple_avif_conformance() {
 
 #[test]
 fn apple_refuses_non_hardware_without_the_flag() {
-    let backend = hwmedia_apple::backend();
+    let backend = hwmedia::apple::backend();
     let caps = backend.capabilities();
     for entry in &caps.entries {
         if entry.media == Media::Image && entry.implementation == Implementation::NotHardware {
@@ -109,7 +109,7 @@ fn pump<I, O>(inst: &mut dyn hwmedia::Instance<Input = I, Output = O>) -> O {
 }
 
 fn png_round_trip(image: hwmedia::ImageData) -> hwmedia::ImageData {
-    let backend = hwmedia_apple::backend();
+    let backend = hwmedia::apple::backend();
     let mut encoder = backend
         .open_image_encoder(hwmedia::ImageEncoderConfig {
             codec: Codec::Png,

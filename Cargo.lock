@@ -302,87 +302,26 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "cudarc",
- "hwmedia-android",
- "hwmedia-apple",
- "hwmedia-core",
- "hwmedia-linux",
- "hwmedia-web",
- "hwmedia-windows",
+ "js-sys",
+ "kodecs-nvenc",
  "libc",
- "objc2",
- "objc2-io-surface",
- "objc2-metal",
- "pollster",
- "wasm-bindgen-test",
- "web-sys",
- "wgpu",
- "windows",
-]
-
-[[package]]
-name = "hwmedia-android"
-version = "0.1.0"
-dependencies = [
- "hwmedia-core",
  "libloading 0.9.1",
  "ndk-sys",
-]
-
-[[package]]
-name = "hwmedia-apple"
-version = "0.1.0"
-dependencies = [
- "hwmedia-core",
+ "objc2",
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-media",
  "objc2-core-video",
  "objc2-io-surface",
+ "objc2-metal",
  "objc2-video-toolbox",
-]
-
-[[package]]
-name = "hwmedia-core"
-version = "0.1.0"
-
-[[package]]
-name = "hwmedia-linux"
-version = "0.1.0"
-dependencies = [
- "cudarc",
- "hwmedia-core",
- "kodecs-nvenc",
- "libloading 0.9.1",
-]
-
-[[package]]
-name = "hwmedia-web"
-version = "0.1.0"
-dependencies = [
- "hwmedia-core",
- "js-sys",
+ "pollster",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
-]
-
-[[package]]
-name = "hwmedia-webos"
-version = "0.1.0"
-dependencies = [
- "hwmedia",
- "hwmedia-core",
- "libloading 0.9.1",
-]
-
-[[package]]
-name = "hwmedia-windows"
-version = "0.1.0"
-dependencies = [
- "hwmedia",
- "hwmedia-core",
+ "wgpu",
  "windows",
 ]
 

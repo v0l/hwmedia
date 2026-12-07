@@ -1,7 +1,7 @@
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
+use crate::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use ash::vk;
-use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use wgpu::hal::api::Vulkan;
 use wgpu::hal::vulkan::{Device as HalDevice, TextureMemory};
 

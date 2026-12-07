@@ -1,6 +1,6 @@
 use std::ptr::NonNull;
 
-use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
+use crate::{Error, ErrorKind, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_io_surface::IOSurfaceRef;
@@ -56,7 +56,7 @@ fn layouts(code: u32) -> Option<(PixelFormat, [PlaneLayout; 2])> {
 fn surface_of(native: &NativeFrame) -> Result<NonNull<IOSurfaceRef>> {
     let handle = match native.kind {
         NativeKind::IoSurface => Some(native.handle),
-        NativeKind::CvPixelBuffer => hwmedia_apple::io_surface_handle(native),
+        NativeKind::CvPixelBuffer => crate::apple::io_surface_handle(native),
         _ => None,
     };
     handle

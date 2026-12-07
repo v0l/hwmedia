@@ -40,7 +40,7 @@ fn browser_frame(data: &[u8]) -> VideoFrame {
         duration_us: None,
         color: Default::default(),
         hdr: None,
-        data: FrameData::Native(hwmedia_web::native_frame(video)),
+        data: FrameData::Native(hwmedia::web::native_frame(video)),
     }
 }
 

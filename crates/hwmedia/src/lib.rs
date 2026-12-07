@@ -1,4 +1,20 @@
-pub use hwmedia_core::*;
+mod backend;
+mod caps;
+mod codec;
+mod config;
+mod error;
+mod frame;
+mod instance;
+mod present;
+
+pub use backend::*;
+pub use caps::*;
+pub use codec::*;
+pub use config::*;
+pub use error::*;
+pub use frame::*;
+pub use instance::*;
+pub use present::*;
 
 pub mod fake;
 
@@ -11,19 +27,39 @@ pub use wgpu_import::{import_to_wgpu, import_to_wgpu_with_queue};
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
+pub mod android;
+pub mod apple;
+pub mod web;
+pub mod webos;
+pub mod windows;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod nvidia;
+#[cfg(target_os = "linux")]
+mod vaapi;
+
+#[cfg(target_os = "linux")]
+pub use linux::LinuxBackend;
+#[cfg(target_os = "linux")]
+pub use nvidia::NvidiaBackend;
+#[cfg(target_os = "linux")]
+pub use vaapi::{build_entries, ProbedConfig, VaapiBackend};
+
 use std::sync::Arc;
 
 pub fn default_backend() -> Arc<dyn Backend> {
     #[cfg(target_arch = "wasm32")]
-    return hwmedia_web::backend();
+    return web::backend();
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    return hwmedia_apple::backend();
+    return apple::backend();
     #[cfg(target_os = "android")]
-    return hwmedia_android::backend();
+    return android::backend();
     #[cfg(target_os = "windows")]
-    return hwmedia_windows::backend();
+    return windows::backend();
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-    return hwmedia_linux::backend();
+    return linux::backend();
     #[cfg(not(any(
         target_arch = "wasm32",
         target_os = "macos",

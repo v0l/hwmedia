@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hwmedia::conformance::{run, RealStreams, Subject};
+use hwmedia::VaapiBackend;
 use hwmedia::{
     Backend, Chunk, Codec, Direction, Event, FrameData, Media, PixelFormat, Plane, RateControl,
     VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
-use hwmedia_linux::VaapiBackend;
 
 const W: u32 = 640;
 const H: u32 = 360;

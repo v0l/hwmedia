@@ -1,0 +1,240 @@
+use std::sync::Arc;
+
+use crate::{
+    Backend, Capabilities, ClockOwner, Codec, CodecCaps, Direction, Error, Implementation, Layer,
+    Media, OutputModes, PresentCaps, PresentTarget, PresentTargetKind, PresentedAudioDecoder,
+    PresentedAudioDecoderConfig, PresentedVideoDecoder, PresentedVideoDecoderConfig, Result,
+};
+
+use crate::webos::ffi::{Abi, Api};
+use crate::webos::instance::{audio_config_of, Kind, WebosPresented};
+use crate::webos::session::{AudioSetup, Shared, VideoSetup};
+
+pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_NDL";
+pub const APP_ID_ENV: &str = "APPID";
+pub const LIBRARY_NAMES: [&str; 2] = ["libNDL_directmedia.so.1", "libNDL_directmedia.so"];
+
+const V1_SAMPLE_RATES: [u32; 11] = [
+    4000, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000,
+];
+const V2_OPUS_RATES: [u32; 8] = [8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
+
+pub struct WebosBackend {
+    shared: Arc<Shared>,
+    abi: Abi,
+    library: String,
+    release: Option<String>,
+}
+
+pub fn webos_release() -> Option<String> {
+    let text = std::fs::read_to_string("/var/run/nyx/os_info.json").ok()?;
+    let key = "\"webos_release\"";
+    let at = text.find(key)? + key.len();
+    let rest = &text[at..];
+    let open = rest.find('"')? + 1;
+    let close = rest[open..].find('"')?;
+    Some(rest[open..open + close].to_string())
+}
+
+fn candidates() -> Vec<String> {
+    if let Ok(path) = std::env::var(LIBRARY_ENV) {
+        return vec![path];
+    }
+    LIBRARY_NAMES.iter().map(|s| s.to_string()).collect()
+}
+
+impl WebosBackend {
+    pub fn probe() -> Result<Self> {
+        let mut last = None;
+        for name in candidates() {
+            match Self::with_library(&name) {
+                Ok(backend) => return Ok(backend),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| Error::no_hardware("no NDL library candidates")))
+    }
+
+    pub fn with_library(path: &str) -> Result<Self> {
+        let api = Api::load(path)?;
+        let abi = api.abi();
+        let app_id = std::env::var(APP_ID_ENV).unwrap_or_default();
+        Ok(Self {
+            shared: Arc::new(Shared::new(api, app_id)),
+            abi,
+            library: path.to_string(),
+            release: webos_release(),
+        })
+    }
+
+    pub fn abi(&self) -> Abi {
+        self.abi
+    }
+
+    pub fn library(&self) -> &str {
+        &self.library
+    }
+
+    pub fn release(&self) -> Option<&str> {
+        self.release.as_deref()
+    }
+
+    pub fn multichannel_pcm_callback_present(&self) -> bool {
+        self.shared.api.multichannel_pcm_callback
+    }
+
+    fn video_entry(&self, codec: Codec, width: u32, height: u32) -> CodecCaps {
+        let mut entry = CodecCaps::new(
+            Media::Video,
+            Direction::Decode,
+            codec,
+            Implementation::Hardware,
+        );
+        entry.max_width = width;
+        entry.max_height = height;
+        entry.max_instances = 1;
+        entry.bit_depths = vec![8, 10];
+        entry.output = OutputModes::present_only(PresentCaps {
+            targets: vec![PresentTargetKind::Layer],
+            clocks: vec![ClockOwner::Platform],
+        });
+        entry
+    }
+
+    fn audio_entry(&self, codec: Codec, rates: &[u32], channels: u16) -> CodecCaps {
+        let mut entry = CodecCaps::new(
+            Media::Audio,
+            Direction::Decode,
+            codec,
+            Implementation::Hardware,
+        );
+        entry.sample_rates = rates.to_vec();
+        entry.max_channels = channels;
+        entry.max_instances = 1;
+        entry.output = OutputModes::present_only(PresentCaps {
+            targets: vec![PresentTargetKind::Default],
+            clocks: vec![ClockOwner::Platform],
+        });
+        entry
+    }
+}
+
+impl Backend for WebosBackend {
+    fn name(&self) -> &str {
+        "webos"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        let mut caps = Capabilities::empty("webos");
+        match self.abi {
+            Abi::V1 => {
+                let mut h264 = self.video_entry(Codec::H264, 1920, 1080);
+                h264.bit_depths = vec![8];
+                caps.entries.push(h264);
+                caps.entries
+                    .push(self.audio_entry(Codec::Aac, &V1_SAMPLE_RATES, 2));
+            }
+            Abi::V2 => {
+                caps.entries.push(self.video_entry(Codec::H264, 3840, 2160));
+                caps.entries.push(self.video_entry(Codec::Hevc, 3840, 2160));
+                caps.entries.push(self.video_entry(Codec::Vp9, 3840, 2160));
+                caps.entries.push(self.video_entry(Codec::Av1, 3840, 2160));
+                caps.entries
+                    .push(self.audio_entry(Codec::Opus, &V2_OPUS_RATES, 6));
+            }
+        }
+        caps
+    }
+
+    fn open_presented_video_decoder(
+        &self,
+        config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        self.capabilities()
+            .check(Media::Video, Direction::Decode, &config)?;
+        let PresentTarget::Layer { window, .. } = &config.target else {
+            return Err(Error::unsupported(
+                Layer::Capability,
+                "the webos video decoder takes a layer target",
+            ));
+        };
+        self.shared.open_video(
+            VideoSetup {
+                codec: config.decoder.codec.clone(),
+                width: config.decoder.width,
+                height: config.decoder.height,
+            },
+            window.as_deref(),
+        )?;
+        if let Err(e) = self.shared.place(&config.target) {
+            self.shared.close_video();
+            return Err(e);
+        }
+        Ok(Box::new(WebosPresented::new(
+            self.shared.clone(),
+            Kind::Video,
+            config.target,
+            None,
+        )))
+    }
+
+    fn open_presented_audio_decoder(
+        &self,
+        config: PresentedAudioDecoderConfig,
+    ) -> Result<Box<PresentedAudioDecoder>> {
+        self.capabilities()
+            .check(Media::Audio, Direction::Decode, &config)?;
+        self.shared.open_audio(AudioSetup {
+            codec: config.decoder.codec.clone(),
+            sample_rate: config.decoder.sample_rate,
+            channels: config.decoder.channels,
+        })?;
+        Ok(Box::new(WebosPresented::new(
+            self.shared.clone(),
+            Kind::Audio,
+            config.target,
+            audio_config_of(&config.decoder.side_data),
+        )))
+    }
+}
+
+pub struct AbsentBackend {
+    reason: Error,
+}
+
+impl AbsentBackend {
+    pub fn reason(&self) -> &Error {
+        &self.reason
+    }
+}
+
+impl Backend for AbsentBackend {
+    fn name(&self) -> &str {
+        "webos"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::empty("webos")
+    }
+
+    fn open_presented_video_decoder(
+        &self,
+        _config: PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        Err(self.reason.clone())
+    }
+
+    fn open_presented_audio_decoder(
+        &self,
+        _config: PresentedAudioDecoderConfig,
+    ) -> Result<Box<PresentedAudioDecoder>> {
+        Err(self.reason.clone())
+    }
+}
+
+pub fn backend() -> Arc<dyn Backend> {
+    match WebosBackend::probe() {
+        Ok(backend) => Arc::new(backend),
+        Err(reason) => Arc::new(AbsentBackend { reason }),
+    }
+}

@@ -273,7 +273,7 @@ fn gradient(pts: i64) -> VideoFrame {
 }
 
 fn key_chunk() -> Chunk {
-    let mut encoder = hwmedia_windows::backend()
+    let mut encoder = hwmedia::windows::backend()
         .open_video_encoder(VideoEncoderConfig {
             codec: Codec::H264,
             width: 640,
@@ -307,7 +307,7 @@ fn key_chunk() -> Chunk {
 }
 
 fn decode_one(chunk: Chunk, output: OutputPreference) -> VideoFrame {
-    let mut decoder = hwmedia_windows::backend()
+    let mut decoder = hwmedia::windows::backend()
         .open_video_decoder(VideoDecoderConfig {
             codec: Codec::H264,
             width: 640,

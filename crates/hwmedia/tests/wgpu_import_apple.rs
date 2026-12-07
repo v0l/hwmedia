@@ -85,7 +85,7 @@ fn assert_planes_match(planes: &[Plane]) {
 fn io_surface_backed_frame_imports_into_metal_and_reads_back_the_pattern() {
     let (device, queue) = metal_device();
     let native =
-        hwmedia_apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
+        hwmedia::apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
             .expect("native frame");
     assert_eq!(native.kind, NativeKind::CvPixelBuffer);
     let imported = import_to_wgpu(&device, &frame_of(native)).expect("import");
@@ -98,7 +98,7 @@ fn io_surface_backed_frame_imports_into_metal_and_reads_back_the_pattern() {
 fn imported_metal_texture_outlives_its_frame() {
     let (device, queue) = metal_device();
     let native =
-        hwmedia_apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
+        hwmedia::apple::native_frame_from_cpu(W as u32, H as u32, PixelFormat::Nv12, &nv12())
             .expect("native frame");
     let frame = frame_of(native);
     let imported = import_to_wgpu(&device, &frame).expect("import");

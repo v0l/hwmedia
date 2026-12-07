@@ -17,7 +17,7 @@ const W: u32 = 640;
 const H: u32 = 360;
 
 fn dims(codec: &Codec) -> (u32, u32) {
-    let caps = hwmedia_android::backend().capabilities();
+    let caps = hwmedia::android::backend().capabilities();
     let limit = caps
         .find(Media::Video, Direction::Encode, codec)
         .iter()
@@ -89,7 +89,7 @@ fn drain_until_flushed<T>(
 
 fn key_chunk(codec: Codec) -> Chunk {
     let (w, h) = dims(&codec);
-    let mut encoder = hwmedia_android::backend()
+    let mut encoder = hwmedia::android::backend()
         .open_video_encoder(encoder_config(codec))
         .expect("open encoder");
     assert!(encoder
@@ -108,7 +108,7 @@ fn key_chunk(codec: Codec) -> Chunk {
 }
 
 fn print_caps() {
-    println!("{}", hwmedia_android::backend().capabilities().table());
+    println!("{}", hwmedia::android::backend().capabilities().table());
 }
 
 fn video_subject(codec: Codec) -> Subject {
@@ -117,7 +117,7 @@ fn video_subject(codec: Codec) -> Subject {
     let (w, h) = dims(&codec);
     Subject {
         name: format!("android {codec}"),
-        factory: Box::new(hwmedia_android::backend),
+        factory: Box::new(hwmedia::android::backend),
         video_decoder: VideoDecoderConfig {
             codec: codec.clone(),
             width: w,
@@ -140,7 +140,7 @@ fn video_subject(codec: Codec) -> Subject {
 }
 
 fn emulator_skips(codec: &Codec) -> Vec<(&'static str, &'static str)> {
-    let caps = hwmedia_android::backend().capabilities();
+    let caps = hwmedia::android::backend().capabilities();
     let hardware = caps
         .find(Media::Video, Direction::Decode, codec)
         .iter()
@@ -173,7 +173,7 @@ fn check_video(codec: Codec) {
 #[test]
 fn android_native_output_is_a_hardware_buffer() {
     let key = key_chunk(Codec::H264);
-    let mut decoder = hwmedia_android::backend()
+    let mut decoder = hwmedia::android::backend()
         .open_video_decoder(VideoDecoderConfig {
             codec: Codec::H264,
             width: W,
@@ -204,7 +204,7 @@ fn android_encoder_flush_counts() {
     let mut config = encoder_config(Codec::H264);
     config.rate_control = RateControl::Vbr;
     config.bitrate_bps = 20_000_000;
-    let mut enc = hwmedia_android::backend()
+    let mut enc = hwmedia::android::backend()
         .open_video_encoder(config)
         .unwrap();
     for round in 0..3i64 {
@@ -245,7 +245,7 @@ fn android_h264_conformance() {
 
 #[test]
 fn android_software_codecs_are_never_reported_as_hardware() {
-    let caps = hwmedia_android::backend().capabilities();
+    let caps = hwmedia::android::backend().capabilities();
     for entry in &caps.entries {
         if entry.media == Media::Image {
             assert_eq!(entry.implementation, Implementation::NotHardware);
@@ -262,7 +262,7 @@ fn android_software_codecs_are_never_reported_as_hardware() {
 
 #[test]
 fn android_refuses_not_hardware_without_the_flag() {
-    let backend = hwmedia_android::backend();
+    let backend = hwmedia::android::backend();
     let caps = backend.capabilities();
     for entry in &caps.entries {
         if entry.implementation == Implementation::NotHardware
@@ -315,7 +315,7 @@ fn audio_encoder_config(codec: Codec) -> AudioEncoderConfig {
 }
 
 fn encoded_chunks(codec: Codec) -> Vec<Chunk> {
-    let mut encoder = hwmedia_android::backend()
+    let mut encoder = hwmedia::android::backend()
         .open_audio_encoder(audio_encoder_config(codec))
         .expect("open audio encoder");
     for n in 0..12i64 {
@@ -342,7 +342,7 @@ fn audio_subject(codec: Codec) -> AudioSubject {
     let template = chunks[2].clone();
     AudioSubject {
         name: format!("android {codec}"),
-        factory: Box::new(hwmedia_android::backend),
+        factory: Box::new(hwmedia::android::backend),
         decoder: AudioDecoderConfig {
             codec: codec.clone(),
             sample_rate: AUDIO_RATE,
@@ -385,7 +385,7 @@ fn android_aac_conformance() {
 fn image_subject(codec: Codec) -> ImageSubject {
     ImageSubject {
         name: format!("android {codec}"),
-        factory: Box::new(hwmedia_android::backend),
+        factory: Box::new(hwmedia::android::backend),
         codec,
         allow_not_hardware: true,
         verify_pixels: true,
@@ -431,7 +431,7 @@ fn tunnel_config(codec: Codec) -> hwmedia::PresentedVideoDecoderConfig {
 #[test]
 fn android_tunnel_open_follows_the_tunneled_capability() {
     print_caps();
-    let backend = hwmedia_android::backend();
+    let backend = hwmedia::android::backend();
     let caps = backend.capabilities();
     for entry in &caps.entries {
         if entry.media != Media::Video || entry.direction != Direction::Decode {
@@ -463,10 +463,10 @@ fn android_probe_agrees_with_dumpsys() {
         return;
     };
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let infos = hwmedia_android::dump::parse_media_codec_dump(&text);
+    let infos = hwmedia::android::dump::parse_media_codec_dump(&text);
     assert!(!infos.is_empty(), "dumpsys media.player listed no codec");
-    let from_dump = hwmedia_android::dump::capabilities_from_infos(&infos);
-    let device = hwmedia_android::backend().capabilities();
+    let from_dump = hwmedia::android::dump::capabilities_from_infos(&infos);
+    let device = hwmedia::android::backend().capabilities();
     println!("device probe\n{}", device.table());
     println!("dumpsys\n{}", from_dump.table());
     for entry in device

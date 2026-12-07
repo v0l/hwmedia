@@ -1,9 +1,0 @@
-[package]
-name = "hwmedia-core"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-description = "Types, errors, capability query and backend traits for hwmedia"
-
-[dependencies]
