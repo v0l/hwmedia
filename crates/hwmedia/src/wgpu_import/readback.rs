@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use hwmedia_core::{Error, ErrorKind, Layer, Plane};
+use crate::{Error, ErrorKind, Layer, Plane};
 
 use super::{ImportedFrame, ImportedPlane, Result};
 

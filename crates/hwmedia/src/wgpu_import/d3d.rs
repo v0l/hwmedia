@@ -1,4 +1,4 @@
-use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
+use crate::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use wgpu::hal::api::Dx12;
 use wgpu::hal::dx12::Device as HalDevice;
 use windows::Win32::Foundation::HANDLE;
@@ -7,10 +7,10 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010}
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
 
-pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIdentity> {
+pub(crate) fn identity(device: &wgpu::Device) -> Option<crate::DeviceIdentity> {
     let hal = unsafe { device.as_hal::<Dx12>() }?;
     let luid = unsafe { hal.raw_device().GetAdapterLuid() };
-    Some(hwmedia_core::DeviceIdentity {
+    Some(crate::DeviceIdentity {
         luid: Some((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)),
         ..Default::default()
     })

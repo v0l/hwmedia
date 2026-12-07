@@ -51,9 +51,9 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
 }
 
 fn key_chunk(codec: Codec) -> Chunk {
-    let mut encoder = hwmedia_apple::open_encoder_with_options(
+    let mut encoder = hwmedia::apple::open_encoder_with_options(
         encoder_config(codec),
-        hwmedia_apple::EncoderOptions {
+        hwmedia::apple::EncoderOptions {
             frame_reordering: true,
         },
     )
@@ -80,7 +80,7 @@ fn key_chunk(codec: Codec) -> Chunk {
 }
 
 fn subject(codec: Codec) -> Option<Subject> {
-    let probe = hwmedia_apple::backend();
+    let probe = hwmedia::apple::backend();
     if probe
         .capabilities()
         .find(hwmedia::Media::Video, hwmedia::Direction::Encode, &codec)
@@ -92,7 +92,7 @@ fn subject(codec: Codec) -> Option<Subject> {
     let key = key_chunk(codec.clone());
     Some(Subject {
         name: format!("apple {codec}"),
-        factory: Box::new(hwmedia_apple::backend),
+        factory: Box::new(hwmedia::apple::backend),
         video_decoder: VideoDecoderConfig {
             codec: codec.clone(),
             width: W,
@@ -168,7 +168,7 @@ fn audio_encoder_config(codec: Codec) -> AudioEncoderConfig {
 }
 
 fn encoded_chunks(codec: Codec) -> Vec<Chunk> {
-    let mut encoder = hwmedia_apple::backend()
+    let mut encoder = hwmedia::apple::backend()
         .open_audio_encoder(audio_encoder_config(codec))
         .expect("open audio encoder");
     for n in 0..12i64 {
@@ -196,7 +196,7 @@ fn audio_subject(codec: Codec) -> AudioSubject {
     let template = chunks[2].clone();
     AudioSubject {
         name: format!("apple {codec}"),
-        factory: Box::new(hwmedia_apple::backend),
+        factory: Box::new(hwmedia::apple::backend),
         decoder: AudioDecoderConfig {
             codec: codec.clone(),
             sample_rate: AUDIO_RATE,

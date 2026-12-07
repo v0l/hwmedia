@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use cudarc::driver::sys::{cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D};
 use hwmedia::wgpu_import::read_frame;
+use hwmedia::NvidiaBackend;
 use hwmedia::{
     import_to_wgpu, Backend, Chunk, Codec, ErrorKind, Event, FrameData, NativeKind,
     OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoEncoderConfig,
     VideoEncoderInput, VideoFrame,
 };
-use hwmedia_linux::NvidiaBackend;
 
 const W: usize = 320;
 const H: usize = 240;

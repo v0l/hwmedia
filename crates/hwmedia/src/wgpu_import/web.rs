@@ -1,4 +1,4 @@
-use hwmedia_core::{NativeFrame, PixelFormat, VideoFrame};
+use crate::{NativeFrame, PixelFormat, VideoFrame};
 use wgpu::web_sys;
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
@@ -12,7 +12,7 @@ pub(crate) fn import(
     let queue = queue.ok_or_else(|| {
         unsupported("a browser VideoFrame is copied with the queue, use import_to_wgpu_with_queue")
     })?;
-    let video = hwmedia_web::browser_video_frame(native)
+    let video = crate::web::browser_video_frame(native)
         .ok_or_else(|| unsupported("the frame holds no browser VideoFrame"))?;
     let width = video.display_width();
     let height = video.display_height();

@@ -1,7 +1,7 @@
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
+use crate::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use ash::vk;
-use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
 use wgpu::hal::api::Vulkan;
 use wgpu::hal::vulkan::{Device as HalDevice, TextureMemory};
 
@@ -9,7 +9,7 @@ use super::{plane_view, unsupported, ImportedPlane, Result};
 
 const DRM_FORMAT_NV12: u32 = 0x3231_564e;
 
-pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIdentity> {
+pub(crate) fn identity(device: &wgpu::Device) -> Option<crate::DeviceIdentity> {
     let hal = unsafe { device.as_hal::<Vulkan>() }?;
     let instance = hal.shared_instance().raw_instance();
     let physical = hal.raw_physical_device();
@@ -26,7 +26,7 @@ pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIden
             e.extension_name_as_c_str()
                 .is_ok_and(|n| n == ash::ext::pci_bus_info::NAME)
         });
-    Some(hwmedia_core::DeviceIdentity {
+    Some(crate::DeviceIdentity {
         uuid: Some(id.device_uuid),
         pci_bus_id: has_pci.then(|| {
             format!(

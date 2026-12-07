@@ -3,16 +3,16 @@
 use std::sync::Arc;
 
 use hwmedia::conformance::{run, RealStreams, Subject};
+use hwmedia::NvidiaBackend;
 use hwmedia::{
     Chunk, Codec, FrameData, PixelFormat, Plane, RateControl, VideoDecoderConfig,
     VideoEncoderConfig, VideoFrame,
 };
-use hwmedia_linux::NvidiaBackend;
 
 const W: u32 = 320;
 const H: u32 = 240;
 
-#[path = "../../hwmedia-linux/tests/support/streams.rs"]
+#[path = "support/streams.rs"]
 mod streams;
 
 fn frame(pts: i64) -> VideoFrame {

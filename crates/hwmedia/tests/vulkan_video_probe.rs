@@ -44,7 +44,11 @@ fn report_capabilities(entry: &ash::Entry, instance: &ash::Instance, physical: v
         .std_profile_idc(vk::native::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN);
     let av1_profile = vk::VideoDecodeAV1ProfileInfoKHR::default()
         .std_profile(vk::native::StdVideoAV1Profile_STD_VIDEO_AV1_PROFILE_MAIN);
-    let cases: [(&str, vk::VideoCodecOperationFlagsKHR, *const std::ffi::c_void); 3] = [
+    let cases: [(
+        &str,
+        vk::VideoCodecOperationFlagsKHR,
+        *const std::ffi::c_void,
+    ); 3] = [
         (
             "h264",
             vk::VideoCodecOperationFlagsKHR::DECODE_H264,
@@ -171,7 +175,10 @@ fn print_vulkan_video_decode_support_and_wgpu_device_route() {
             "queue family {index}: flags {:?} count {}",
             family.queue_flags, family.queue_count
         );
-        if family.queue_flags.contains(vk::QueueFlags::VIDEO_DECODE_KHR) && decode_family.is_none()
+        if family
+            .queue_flags
+            .contains(vk::QueueFlags::VIDEO_DECODE_KHR)
+            && decode_family.is_none()
         {
             decode_family = Some(index as u32);
         }

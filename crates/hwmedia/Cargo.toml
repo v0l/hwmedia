@@ -9,40 +9,172 @@ description = "Hardware media encode and decode behind one small API"
 [features]
 default = []
 conformance = []
-wgpu = ["dep:wgpu", "dep:ash", "dep:objc2", "dep:objc2-metal", "dep:objc2-io-surface", "dep:windows"]
+wgpu = ["dep:wgpu", "dep:ash", "dep:objc2", "dep:objc2-metal"]
 
 [dependencies]
-hwmedia-core.workspace = true
 wgpu = { version = "30", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-hwmedia-apple.workspace = true
 objc2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true, default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLResource", "MTLPixelFormat", "MTLAllocation", "objc2-io-surface"] }
-objc2-io-surface = { version = "0.3.2", optional = true, default-features = false, features = ["std", "objc2", "IOSurfaceRef", "IOSurfaceBase", "objc2-core-foundation"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "IOSurfaceRef",
+    "IOSurfaceBase",
+    "objc2-core-foundation",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CFArray",
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "AudioCodec",
+    "AudioConverter",
+    "AudioFormat",
+    "bitflags",
+    "objc2-core-audio-types",
+] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CoreAudioBaseTypes",
+    "bitflags",
+] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CMBase",
+    "CMBlockBuffer",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferIOSurface",
+    "CVReturn",
+    "objc2-io-surface",
+] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "VTBase",
+    "VTCompressionProperties",
+    "VTCompressionSession",
+    "VTDecompressionProperties",
+    "VTDecompressionSession",
+    "VTErrors",
+    "VTSession",
+    "bitflags",
+    "objc2-core-media",
+    "objc2-core-video",
+] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-hwmedia-android.workspace = true
+ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
+libloading = "0.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-hwmedia-windows.workspace = true
-windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_DirectShow",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-hwmedia-linux.workspace = true
 ash = { version = "0.38", optional = true }
 libc = "0.2"
+kodecs-nvenc = "0.3"
+libloading = "0.9"
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-hwmedia-web.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+  "console", "Window", "WorkerGlobalScope", "DomException",
+  "VideoDecoder", "VideoDecoderConfig", "VideoDecoderInit", "VideoDecoderSupport",
+  "VideoEncoder", "VideoEncoderConfig", "VideoEncoderInit", "VideoEncoderSupport", "VideoEncoderEncodeOptions",
+  "EncodedVideoChunk", "EncodedVideoChunkInit", "EncodedVideoChunkType", "EncodedVideoChunkMetadata",
+  "VideoFrame", "VideoFrameInit", "VideoFrameBufferInit", "VideoFrameCopyToOptions", "VideoPixelFormat", "PlaneLayout",
+  "AudioDecoder", "AudioDecoderConfig", "AudioDecoderInit", "AudioDecoderSupport",
+  "AudioEncoder", "AudioEncoderConfig", "AudioEncoderInit", "AudioEncoderSupport",
+  "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType", "EncodedAudioChunkMetadata",
+  "AudioData", "AudioDataInit", "AudioDataCopyToOptions", "AudioSampleFormat",
+  "ImageDecoder", "ImageDecoderInit", "ImageDecodeResult", "ImageDecodeOptions",
+  "HardwareAcceleration", "CodecState", "BitrateMode", "LatencyMode",
+  "VideoColorSpace", "VideoColorSpaceInit", "VideoColorPrimaries", "VideoTransferCharacteristics",
+  "VideoMatrixCoefficients", "VideoEncoderBitrateMode", "DomRectReadOnly", "DomRectInit",
+  "ImageDecodeOptions", "VideoFrameMetadata",
+]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
-web-sys = { version = "0.3", features = ["VideoFrame", "VideoFrameBufferInit", "VideoPixelFormat", "console"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+pollster = "1"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+pollster = "1"
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+pollster = "1"
+
+[[example]]
+name = "webos_tv_check"
 
 [[test]]
 name = "wgpu_import_web"
 required-features = ["wgpu"]
+
+[[test]]
+name = "wgpu_import_apple"
+required-features = ["wgpu"]
+
+[[test]]
+name = "wgpu_import_cuda"
+required-features = ["wgpu"]
+
+[[test]]
+name = "wgpu_import_linux"
+required-features = ["wgpu"]
+
+[[test]]
+name = "wgpu_import_windows"
+required-features = ["wgpu"]
+
+[[test]]
+name = "webos_ndl"
+required-features = ["conformance"]
 
 [[test]]
 name = "conformance_apple"
@@ -72,42 +204,9 @@ required-features = ["conformance"]
 name = "conformance_vaapi"
 required-features = ["conformance"]
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
-pollster = "1"
-
-[[test]]
-name = "wgpu_import_apple"
-required-features = ["wgpu"]
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-hwmedia-linux.workspace = true
-pollster = "1"
-libc = "0.2"
-cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
-
-[[test]]
-name = "wgpu_import_cuda"
-required-features = ["wgpu"]
-
-[[test]]
-name = "wgpu_import_linux"
-required-features = ["wgpu"]
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-hwmedia-android.workspace = true
-
 [[test]]
 name = "conformance_android"
 required-features = ["conformance"]
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-hwmedia-windows.workspace = true
-pollster = "1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
-
-[[test]]
-name = "wgpu_import_windows"
-required-features = ["wgpu"]
 
 [[test]]
 name = "conformance_windows"

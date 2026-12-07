@@ -44,7 +44,7 @@ export WASM_BINDGEN_TEST_WEBDRIVER_JSON="$json"
 export WASM_BINDGEN_TEST_TIMEOUT=240
 
 cd "$root"
-package=${HWMEDIA_WEB_PACKAGE:-hwmedia-web}
+package=${HWMEDIA_WEB_PACKAGE:-hwmedia}
 if [ -n "${HWMEDIA_WEB_NO_SYSTEMD:-}" ] || ! command -v systemd-run >/dev/null; then
   exec cargo test -p "$package" --target wasm32-unknown-unknown "$@"
 fi

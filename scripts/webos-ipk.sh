@@ -14,12 +14,12 @@ linker=$sdk/bin/arm-webos-linux-gnueabi-gcc
 rustup target add "$target"
 env_target=$(echo "$target" | tr 'a-z-' 'A-Z_')
 export "CARGO_TARGET_${env_target}_LINKER=$linker"
-cargo build --release --target "$target" -p hwmedia-webos --example tv_check
+cargo build --release --target "$target" -p hwmedia --example webos_tv_check
 
 pkg=$out/pkg
 rm -rf "$pkg"
 mkdir -p "$pkg"
-cp "target/$target/release/examples/tv_check" "$pkg/tv_check"
+cp "target/$target/release/examples/webos_tv_check" "$pkg/tv_check"
 cat > "$pkg/run.sh" <<'RUN'
 #!/bin/sh
 cd "$(dirname "$0")"

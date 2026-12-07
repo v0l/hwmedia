@@ -65,7 +65,7 @@ jobs:
         id: chrome
         with:
           chrome-version: stable
-      - run: cargo clippy -p hwmedia-web --target wasm32-unknown-unknown --all-targets -- -D warnings
+      - run: cargo clippy -p hwmedia --target wasm32-unknown-unknown --all-targets -- -D warnings
       - run: scripts/web-test.sh
         env:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}

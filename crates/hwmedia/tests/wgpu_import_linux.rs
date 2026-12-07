@@ -8,7 +8,7 @@ use hwmedia::{
     OutputPreference, PixelFormat, Plane, VideoDecoderConfig, VideoEncoderConfig,
     VideoEncoderInput, VideoFrame,
 };
-use hwmedia_linux::{NvidiaBackend, VaapiBackend};
+use hwmedia::{NvidiaBackend, VaapiBackend};
 
 const W: usize = 320;
 const H: usize = 240;
