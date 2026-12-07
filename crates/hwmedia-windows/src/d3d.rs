@@ -1,4 +1,4 @@
-use hwmedia_core::Error;
+use hwmedia_core::{DeviceIdentity, DeviceTarget, Error};
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
@@ -20,6 +20,26 @@ pub(crate) struct Gpu {
     pub context: ID3D11DeviceContext,
     pub manager: IMFDXGIDeviceManager,
     pub name: String,
+    pub luid: u64,
+}
+
+impl Gpu {
+    pub fn identity(&self) -> Option<DeviceIdentity> {
+        Some(DeviceIdentity {
+            luid: Some(self.luid),
+            ..DeviceIdentity::default()
+        })
+    }
+}
+
+fn luid_of(adapter: &IDXGIAdapter1) -> u64 {
+    match unsafe { adapter.GetDesc1() } {
+        Ok(desc) => {
+            (u64::from(desc.AdapterLuid.HighPart as u32) << 32)
+                | u64::from(desc.AdapterLuid.LowPart)
+        }
+        Err(_) => 0,
+    }
 }
 
 unsafe impl Send for Gpu {}
@@ -50,7 +70,7 @@ pub(crate) fn adapters() -> Vec<(IDXGIAdapter1, String)> {
     out
 }
 
-pub(crate) fn open_gpu() -> Result<Gpu, Error> {
+pub(crate) fn open_gpu(target: Option<&DeviceTarget>) -> Result<Gpu, Error> {
     let wanted = std::env::var("HWMEDIA_WINDOWS_ADAPTER")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -59,8 +79,20 @@ pub(crate) fn open_gpu() -> Result<Gpu, Error> {
     if list.is_empty() {
         return Err(Error::no_hardware("no hardware display adapter"));
     }
-    let index = wanted.min(list.len() - 1);
+    let index = match target.filter(|t| t.luid.is_some()) {
+        Some(target) => list
+            .iter()
+            .position(|(a, _)| Some(luid_of(a)) == target.luid)
+            .ok_or_else(|| {
+                Error::unsupported(
+                    hwmedia_core::Layer::Backend,
+                    format!("no hardware adapter matches {target}"),
+                )
+            })?,
+        None => wanted.min(list.len() - 1),
+    };
     let (adapter, name) = list.swap_remove(index);
+    let luid = luid_of(&adapter);
     let mut device = None;
     let mut context = None;
     unsafe {
@@ -101,5 +133,6 @@ pub(crate) fn open_gpu() -> Result<Gpu, Error> {
         context,
         manager,
         name,
+        luid,
     })
 }

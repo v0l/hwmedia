@@ -40,10 +40,15 @@ pub(crate) fn probe() -> Probed {
     }
     let names: Vec<String> = adapters().into_iter().map(|(_, n)| n).collect();
     notes.push(format!("hardware adapters: {}", names.join(", ")));
-    match open_gpu() {
+    match open_gpu(None) {
         Ok(gpu) => {
+            let identity = gpu.identity();
+            let first = entries.len();
             for codec in VIDEO_CODECS {
                 decode_entry(&gpu, &codec, &mut entries, &mut notes);
+            }
+            for entry in &mut entries[first..] {
+                entry.device = identity.clone();
             }
         }
         Err(e) => notes.push(format!("no D3D11 device: {e}")),

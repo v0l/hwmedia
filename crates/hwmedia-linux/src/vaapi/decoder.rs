@@ -928,6 +928,7 @@ pub fn export_dma(dev: &Arc<Device>, surface: &Arc<Surface>) -> Result<NativeFra
         handle: surface.id as usize,
         drm_fourcc: desc.fourcc,
         drm_modifier: modifier,
+        device: Some(dev.identity.clone()),
         dma_planes: planes,
         owner: Some(Arc::new(DmaOwner {
             _surface: surface.clone(),

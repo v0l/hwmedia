@@ -6,6 +6,7 @@ use cudarc::driver::sys::{
     cuCtxPopCurrent_v2, cuCtxPushCurrent_v2, cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D,
 };
 use cudarc::driver::CudaContext;
+use hwmedia_core::DeviceIdentity;
 use hwmedia_core::{
     ChromaFormat, Chunk, ColorSpace, CudaDeviceFrame, CudaPlane, Error, Event, FlushId, FrameData,
     Instance, Layer, NativeFrame, OutputFormat, OutputPreference, Packaging, PixelFormat, Plane,
@@ -179,6 +180,7 @@ struct Ctx {
     generation: u64,
     decoder: CUvideodecoder,
     frame: Option<Frame>,
+    identity: DeviceIdentity,
     surface_height: u32,
     color: ColorSpace,
     emitted: u64,
@@ -377,7 +379,9 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, E
             duration_us: None,
             color: ctx.color,
             hdr: None,
-            data: FrameData::Native(NativeFrame::cuda_device(device_frame)),
+            data: FrameData::Native(
+                NativeFrame::cuda_device(device_frame).on_device(ctx.identity.clone()),
+            ),
         });
     }
     let mut luma = vec![0u8; row_bytes * height as usize];
@@ -482,6 +486,7 @@ impl Pipeline {
             generation: 0,
             decoder: std::ptr::null_mut(),
             frame: None,
+            identity: super::identity::identity_of(context),
             surface_height: 0,
             color,
             emitted: 0,

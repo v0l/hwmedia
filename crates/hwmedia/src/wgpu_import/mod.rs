@@ -9,7 +9,9 @@ mod vulkan;
 mod web;
 
 #[cfg_attr(target_os = "android", allow(unused_imports))]
-use hwmedia_core::{Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
+use hwmedia_core::{
+    DeviceIdentity, Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use readback::{read_frame, read_plane};
@@ -37,6 +39,35 @@ pub struct ImportedFrame {
 
 pub(crate) fn unsupported(message: impl Into<String>) -> Error {
     Error::unsupported(Layer::Backend, message)
+}
+
+pub fn ensure_same_device(frame: &DeviceIdentity, wgpu_device: &DeviceIdentity) -> Result<()> {
+    if frame.conflicts_with(wgpu_device) {
+        return Err(unsupported(format!(
+            "the frame lives on {frame} but the wgpu device is {wgpu_device}, so it is not imported without a copy"
+        )));
+    }
+    Ok(())
+}
+
+pub fn device_identity(device: &wgpu::Device) -> Option<DeviceIdentity> {
+    #[cfg(target_os = "linux")]
+    {
+        vulkan::identity(device)
+    }
+    #[cfg(windows)]
+    {
+        d3d::identity(device)
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        metal::identity(device)
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos", target_os = "ios")))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -75,6 +106,11 @@ fn import(
             "only native frames are imported, upload CPU frames with a texture write",
         ));
     };
+    if let Some(frame_device) = &native.device {
+        if let Some(target) = device_identity(device) {
+            ensure_same_device(frame_device, &target)?;
+        }
+    }
     let (format, planes) = route(device, queue, frame, native)?;
     Ok(ImportedFrame {
         format,

@@ -7,6 +7,15 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010}
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
 
+pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIdentity> {
+    let hal = unsafe { device.as_hal::<Dx12>() }?;
+    let luid = unsafe { hal.raw_device().GetAdapterLuid() };
+    Some(hwmedia_core::DeviceIdentity {
+        luid: Some((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)),
+        ..Default::default()
+    })
+}
+
 pub(crate) fn import(
     device: &wgpu::Device,
     frame: &VideoFrame,

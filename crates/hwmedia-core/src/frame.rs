@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::codec::{ColorSpace, HdrMetadata, SideData};
+use crate::device::DeviceIdentity;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {
@@ -118,6 +119,7 @@ pub struct NativeFrame {
     pub drm_fourcc: u32,
     pub drm_modifier: u64,
     pub dma_planes: Vec<DmaBufPlane>,
+    pub device: Option<DeviceIdentity>,
     pub owner: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -129,8 +131,14 @@ impl NativeFrame {
             drm_fourcc: 0,
             drm_modifier: 0,
             dma_planes: Vec::new(),
+            device: None,
             owner: Some(Arc::new(device)),
         }
+    }
+
+    pub fn on_device(mut self, device: DeviceIdentity) -> Self {
+        self.device = Some(device);
+        self
     }
 
     pub fn cuda(&self) -> Option<&CudaDeviceFrame> {
@@ -149,6 +157,7 @@ impl fmt::Debug for NativeFrame {
             .field("drm_fourcc", &self.drm_fourcc)
             .field("drm_modifier", &self.drm_modifier)
             .field("dma_planes", &self.dma_planes)
+            .field("device", &self.device)
             .finish()
     }
 }

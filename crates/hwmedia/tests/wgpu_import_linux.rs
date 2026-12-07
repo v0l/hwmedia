@@ -374,6 +374,7 @@ fn refusals_are_unsupported_errors() {
         handle: 0,
         drm_fourcc: 0x3231_564e,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: None,
     };
@@ -476,6 +477,7 @@ fn a_device_without_the_import_features_is_refused() {
             handle: 0,
             drm_fourcc: 0x3231_564e,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         }),

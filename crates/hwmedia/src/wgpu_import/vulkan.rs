@@ -9,6 +9,36 @@ use super::{plane_view, unsupported, ImportedPlane, Result};
 
 const DRM_FORMAT_NV12: u32 = 0x3231_564e;
 
+pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIdentity> {
+    let hal = unsafe { device.as_hal::<Vulkan>() }?;
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut pci = vk::PhysicalDevicePCIBusInfoPropertiesEXT::default();
+    let mut props = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut id)
+        .push_next(&mut pci);
+    unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+    let has_pci = unsafe { instance.enumerate_device_extension_properties(physical) }
+        .unwrap_or_default()
+        .iter()
+        .any(|e| {
+            e.extension_name_as_c_str()
+                .is_ok_and(|n| n == ash::ext::pci_bus_info::NAME)
+        });
+    Some(hwmedia_core::DeviceIdentity {
+        uuid: Some(id.device_uuid),
+        pci_bus_id: has_pci.then(|| {
+            format!(
+                "{:04x}:{:02x}:{:02x}.{}",
+                pci.pci_domain, pci.pci_bus, pci.pci_device, pci.pci_function
+            )
+        }),
+        luid: None,
+        registry_id: None,
+    })
+}
+
 fn os(code: vk::Result, what: &str) -> Error {
     Error::new(
         Layer::Os,

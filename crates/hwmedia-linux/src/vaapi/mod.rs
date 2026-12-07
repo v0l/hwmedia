@@ -122,6 +122,14 @@ impl VaapiBackend {
         Self::probe_nodes(vec![node.to_string()])
     }
 
+    pub fn probe_device(target: &hwmedia_core::DeviceTarget) -> Self {
+        let nodes = probe::render_nodes()
+            .into_iter()
+            .filter(|node| target.names(&probe::node_identity(node)))
+            .collect();
+        Self::probe_nodes(nodes)
+    }
+
     fn probe_nodes(nodes: Vec<String>) -> Self {
         let va = match ffi::Va::load() {
             Ok(va) => va,
@@ -134,7 +142,10 @@ impl VaapiBackend {
         for node in nodes {
             match probe::Device::shared(&va, &node) {
                 Ok(device) => {
-                    let entries = implemented(build_entries(&device.probe()));
+                    let mut entries = implemented(build_entries(&device.probe()));
+                    for entry in &mut entries {
+                        entry.device = Some(device.identity.clone());
+                    }
                     if entries.is_empty() {
                         failures.push(format!("{node}: no usable VA-API entrypoint"));
                         continue;

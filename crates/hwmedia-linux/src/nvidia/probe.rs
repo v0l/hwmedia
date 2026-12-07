@@ -114,6 +114,10 @@ impl Nvidia {
         if let Some(api) = encode {
             capabilities.entries.extend(probe_encode(api, &context));
         }
+        let identity = super::identity::identity_of(&context);
+        for entry in &mut capabilities.entries {
+            entry.device = Some(identity.clone());
+        }
         Ok(Self {
             context,
             encode,

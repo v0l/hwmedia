@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use crate::codec::{ChromaFormat, Codec, Direction, Media, RateControl};
 use crate::config::ConfigInfo;
+use crate::device::DeviceIdentity;
 use crate::error::{Error, Layer, Result};
 use crate::present::OutputModes;
 
@@ -46,6 +47,7 @@ pub struct CodecCaps {
     pub tunneled: bool,
     pub secure: bool,
     pub hdr: Vec<HdrFormat>,
+    pub device: Option<DeviceIdentity>,
 }
 
 impl CodecCaps {
@@ -76,6 +78,7 @@ impl CodecCaps {
             tunneled: false,
             secure: false,
             hdr: Vec::new(),
+            device: None,
         }
     }
 }
@@ -158,6 +161,20 @@ impl Capabilities {
                     ),
                 ));
                 continue;
+            }
+            if let (Some(target), Some(device)) = (config.device(), entry.device.as_ref()) {
+                if !target.names(device) {
+                    last = Some(Error::unsupported(
+                        Layer::Capability,
+                        format!(
+                            "{} {:?} {:?} was asked on {target} but this entry is on {device}",
+                            config.codec(),
+                            media,
+                            direction
+                        ),
+                    ));
+                    continue;
+                }
             }
             if entry.implementation == Implementation::NotHardware && !config.allow_not_hardware() {
                 last = Some(Error::no_hardware(format!(

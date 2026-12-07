@@ -171,6 +171,7 @@ pub(crate) fn native_of(buffer: &PixelBuffer) -> NativeFrame {
         handle,
         drm_fourcc: 0,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: Some(Arc::new(PixelBuffer(buffer.0.clone()))),
     }

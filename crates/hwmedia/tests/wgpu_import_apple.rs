@@ -120,6 +120,7 @@ fn frames_that_cannot_be_imported_are_refused() {
             handle: 0,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         })
@@ -141,6 +142,7 @@ fn frames_that_cannot_be_imported_are_refused() {
             handle: 0,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         });

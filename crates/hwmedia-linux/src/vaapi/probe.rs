@@ -3,6 +3,8 @@ use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, Weak};
 
+use hwmedia_core::{normalize_pci_bus_id, DeviceIdentity};
+
 use super::caps::{codec_of, direction_of, ProbedConfig};
 use super::ffi::{
     ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
@@ -14,6 +16,7 @@ pub struct Device {
     pub va: Arc<Va>,
     pub display: VaDisplay,
     pub vendor: String,
+    pub identity: DeviceIdentity,
     _file: File,
 }
 
@@ -25,6 +28,19 @@ static SHARED: Mutex<Vec<(String, Weak<Device>)>> = Mutex::new(Vec::new());
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe { (self.va.terminate)(self.display) };
+    }
+}
+
+pub fn node_identity(node: &str) -> DeviceIdentity {
+    let name = node.rsplit('/').next().unwrap_or(node);
+    let pci = fs::read_link(format!("/sys/class/drm/{name}/device"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .filter(|n| n.matches(':').count() == 2)
+        .map(|n| normalize_pci_bus_id(&n));
+    DeviceIdentity {
+        pci_bus_id: pci,
+        ..DeviceIdentity::default()
     }
 }
 
@@ -78,6 +94,7 @@ impl Device {
             va: va.clone(),
             display,
             vendor,
+            identity: node_identity(node),
             _file: file,
         })
     }

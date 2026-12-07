@@ -28,6 +28,7 @@ pub fn native_frame(frame: VideoFrame) -> NativeFrame {
         handle: 0,
         drm_fourcc: 0,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: Some(Arc::new(Local(BrowserFrame(frame)))),
     }

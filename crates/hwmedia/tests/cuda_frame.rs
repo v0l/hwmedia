@@ -78,6 +78,7 @@ fn other_native_kinds_have_no_cuda_view() {
         handle: 0,
         drm_fourcc: 0,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: None,
     };

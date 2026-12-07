@@ -55,7 +55,7 @@ impl VideoDecodeStep {
                 )))
             }
         }
-        let gpu = open_gpu()?;
+        let gpu = open_gpu(config.device.as_ref())?;
         let found = find_decoder(&config.codec, &gpu)?
             .ok_or_else(|| Error::no_hardware(format!("no hardware {} decoder", config.codec)))?;
         let subtype = video_subtype(&config.codec).ok_or_else(|| unsupported("codec"))?;
@@ -223,6 +223,7 @@ impl VideoDecodeStep {
             handle: handle.0 as usize,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: self.gpu.identity(),
             dma_planes: Vec::new(),
             owner: Some(Arc::new(SharedTexture {
                 _texture: copy,

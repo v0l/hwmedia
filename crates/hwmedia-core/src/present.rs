@@ -217,6 +217,9 @@ impl ConfigInfo for PresentedVideoDecoderConfig {
     fn delivery(&self) -> Delivery {
         Delivery::Present
     }
+    fn device(&self) -> Option<&crate::DeviceTarget> {
+        self.decoder.device.as_ref()
+    }
     fn validate(&self) -> Result<()> {
         if self.decoder.output != OutputPreference::Any {
             return Err(Error::invalid_config(

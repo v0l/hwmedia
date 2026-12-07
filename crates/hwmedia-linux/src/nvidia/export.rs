@@ -108,6 +108,7 @@ pub(crate) fn export_dma_buf(
             handle: base as usize,
             drm_fourcc: DRM_FORMAT_NV12,
             drm_modifier: DRM_FORMAT_MOD_LINEAR,
+            device: native.device.clone(),
             dma_planes: planes,
             owner: Some(Arc::new(Owner {
                 _fd: fd,

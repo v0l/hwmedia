@@ -370,6 +370,7 @@ fn other_native_kinds_are_unsupported_by_the_encoder() {
             handle: 0,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         }),

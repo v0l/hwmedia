@@ -126,6 +126,7 @@ fn hardware_buffer_frame(image: *mut AImage) -> hwmedia_core::Result<FrameData> 
         handle: buffer as usize,
         drm_fourcc: 0,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: Some(Arc::new(Owned(buffer))),
     }))

@@ -195,6 +195,23 @@ fn cuda_frame_dmabuf_is_exported_and_vulkan_import_is_decided_by_the_driver() {
     let native = decode(&backend, &chunks, OutputPreference::Native);
     assert_eq!(native.len(), 3);
     let (device, queue) = device(&bus);
+    let wgpu_identity = hwmedia::wgpu_import::device_identity(&device).expect("Vulkan identity");
+    println!("wgpu device {wgpu_identity}");
+    for entry in &backend.capabilities().entries {
+        let id = entry.device.as_ref().expect("entry names its device");
+        assert!(id.same_device(&wgpu_identity), "{id} vs {wgpu_identity}");
+    }
+    for frame in &native {
+        let FrameData::Native(n) = &frame.data else {
+            panic!("native frame expected");
+        };
+        let id = n.device.as_ref().expect("frame names its device");
+        assert!(id.same_device(&wgpu_identity), "{id} vs {wgpu_identity}");
+    }
+    let target = hwmedia::DeviceTarget::from_pci_bus_id(&bus);
+    assert!(NvidiaBackend::probe_device(&target).is_ok());
+    let other = hwmedia::DeviceTarget::from_uuid([9; 16]);
+    assert!(NvidiaBackend::probe_device(&other).is_err());
     for frame in &native {
         let device_bytes = copy_back(frame);
         let exported = backend

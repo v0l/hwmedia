@@ -131,6 +131,7 @@ fn shared_nv12(device: &ID3D11Device, data: &[u8], nt: bool) -> NativeFrame {
         handle: handle.0 as usize,
         drm_fourcc: 0,
         drm_modifier: 0,
+        device: None,
         dma_planes: Vec::new(),
         owner: Some(Arc::new(NtHandle {
             _texture: texture,
@@ -221,6 +222,7 @@ fn frames_that_cannot_be_imported_are_refused() {
             handle: 0,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         })
@@ -242,6 +244,7 @@ fn frames_that_cannot_be_imported_are_refused() {
             handle: 0,
             drm_fourcc: 0,
             drm_modifier: 0,
+            device: None,
             dma_planes: Vec::new(),
             owner: None,
         });

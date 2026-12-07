@@ -99,6 +99,7 @@ async fn browser_frames_without_a_queue_and_foreign_frames_are_refused() {
                 handle: 0,
                 drm_fourcc: 0,
                 drm_modifier: 0,
+                device: None,
                 dma_planes: Vec::new(),
                 owner: None,
             }),

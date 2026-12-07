@@ -35,6 +35,22 @@ impl LinuxBackend {
         Self { parts, absent }
     }
 
+    pub fn probe_on(target: &hwmedia_core::DeviceTarget) -> Self {
+        let mut parts: Vec<Arc<dyn Backend>> = Vec::new();
+        let mut absent = Vec::new();
+        match NvidiaBackend::probe_device(target) {
+            Ok(backend) => parts.push(Arc::new(backend)),
+            Err(e) => absent.push(e),
+        }
+        let vaapi = VaapiBackend::probe_device(target);
+        if vaapi.capabilities().entries.is_empty() {
+            absent.push(Error::no_hardware(vaapi.status().to_string()));
+        } else {
+            parts.push(Arc::new(vaapi));
+        }
+        Self { parts, absent }
+    }
+
     pub fn from_parts(parts: Vec<Arc<dyn Backend>>) -> Self {
         Self {
             parts,

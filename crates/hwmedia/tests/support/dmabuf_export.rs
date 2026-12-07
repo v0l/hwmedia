@@ -179,6 +179,7 @@ impl Exporter {
             handle: 0,
             drm_fourcc: DRM_FORMAT_NV12,
             drm_modifier: modifier,
+            device: None,
             dma_planes,
             owner: Some(Arc::new(Exported {
                 exporter: self.clone(),

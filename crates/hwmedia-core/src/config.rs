@@ -1,5 +1,6 @@
 use crate::caps::CodecCaps;
 use crate::codec::{ChromaFormat, Codec, ColorSpace, Packaging, RateControl, SideData};
+use crate::device::DeviceTarget;
 use crate::error::{Error, Result};
 use crate::frame::{PixelFormat, SampleFormat};
 use crate::present::Delivery;
@@ -26,6 +27,7 @@ pub struct VideoDecoderConfig {
     pub side_data: Vec<SideData>,
     pub low_latency: bool,
     pub output: OutputPreference,
+    pub device: Option<DeviceTarget>,
     pub allow_not_hardware: bool,
 }
 
@@ -90,6 +92,9 @@ pub trait ConfigInfo {
     fn allow_not_hardware(&self) -> bool;
     fn delivery(&self) -> Delivery {
         Delivery::Frames
+    }
+    fn device(&self) -> Option<&DeviceTarget> {
+        None
     }
     fn validate(&self) -> Result<()>;
     fn fits(&self, entry: &CodecCaps) -> Result<()>;
@@ -159,6 +164,9 @@ fn depth_chroma_fit(bit_depth: u8, chroma: ChromaFormat, entry: &CodecCaps) -> R
 impl ConfigInfo for VideoDecoderConfig {
     fn codec(&self) -> &Codec {
         &self.codec
+    }
+    fn device(&self) -> Option<&DeviceTarget> {
+        self.device.as_ref()
     }
     fn allow_not_hardware(&self) -> bool {
         self.allow_not_hardware

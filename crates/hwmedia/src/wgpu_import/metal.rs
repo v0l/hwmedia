@@ -12,6 +12,15 @@ use wgpu::hal::metal::Device as HalDevice;
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
 
+pub(crate) fn identity(device: &wgpu::Device) -> Option<hwmedia_core::DeviceIdentity> {
+    let hal = unsafe { device.as_hal::<Metal>() }?;
+    let id = hal.raw_device().registryID();
+    Some(hwmedia_core::DeviceIdentity {
+        registry_id: Some(id),
+        ..Default::default()
+    })
+}
+
 const NV12_VIDEO: u32 = 0x3432_3076;
 const NV12_FULL: u32 = 0x3432_3066;
 const P010_VIDEO: u32 = 0x7834_3230;
