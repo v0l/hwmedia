@@ -1,0 +1,74 @@
+mod readback;
+#[cfg(target_os = "linux")]
+mod vulkan;
+
+use hwmedia_core::{Error, FrameData, Layer, NativeFrame, NativeKind, PixelFormat, VideoFrame};
+
+pub use readback::{read_frame, read_plane};
+
+pub type Result<T> = hwmedia_core::Result<T>;
+
+#[derive(Debug)]
+pub struct ImportedPlane {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub aspect: wgpu::TextureAspect,
+    pub format: wgpu::TextureFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug)]
+pub struct ImportedFrame {
+    pub format: PixelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub planes: Vec<ImportedPlane>,
+}
+
+pub(crate) fn unsupported(message: impl Into<String>) -> Error {
+    Error::unsupported(Layer::Backend, message)
+}
+
+pub(crate) fn plane_view(
+    texture: &wgpu::Texture,
+    aspect: wgpu::TextureAspect,
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("hwmedia plane"),
+        format: Some(format),
+        aspect,
+        ..Default::default()
+    })
+}
+
+pub fn import_to_wgpu(device: &wgpu::Device, frame: &VideoFrame) -> Result<ImportedFrame> {
+    let FrameData::Native(native) = &frame.data else {
+        return Err(unsupported(
+            "only native frames are imported, upload CPU frames with a texture write",
+        ));
+    };
+    let (format, planes) = route(device, frame, native)?;
+    Ok(ImportedFrame {
+        format,
+        width: frame.width,
+        height: frame.height,
+        planes,
+    })
+}
+
+fn route(
+    device: &wgpu::Device,
+    frame: &VideoFrame,
+    native: &NativeFrame,
+) -> Result<(PixelFormat, Vec<ImportedPlane>)> {
+    let _ = (device, frame);
+    match native.kind {
+        #[cfg(target_os = "linux")]
+        NativeKind::DmaBuf => vulkan::import(device, frame, native),
+        kind => Err(unsupported(format!(
+            "{kind:?} frames cannot be imported on this platform"
+        ))),
+    }
+}

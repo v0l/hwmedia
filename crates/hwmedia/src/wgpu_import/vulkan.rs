@@ -1,0 +1,334 @@
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+
+use ash::vk;
+use hwmedia_core::{Error, ErrorKind, Layer, NativeFrame, PixelFormat, VideoFrame};
+use wgpu::hal::api::Vulkan;
+use wgpu::hal::vulkan::{Device as HalDevice, TextureMemory};
+
+use super::{plane_view, unsupported, ImportedPlane, Result};
+
+const DRM_FORMAT_NV12: u32 = 0x3231_564e;
+
+fn os(code: vk::Result, what: &str) -> Error {
+    Error::new(
+        Layer::Os,
+        ErrorKind::Platform(i64::from(code.as_raw())),
+        format!("{what}: {code}"),
+    )
+}
+
+fn duplicate(fd: i32) -> Result<OwnedFd> {
+    let raw = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if raw < 0 {
+        return Err(Error::platform(
+            i64::from(raw),
+            "the DMABuf descriptor cannot be duplicated",
+        ));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn acquire_from_foreign(hal: &HalDevice, image: vk::Image) -> Result<()> {
+    let raw = hal.raw_device();
+    let family = hal.queue_family_index();
+    let pool_info = vk::CommandPoolCreateInfo::default()
+        .queue_family_index(family)
+        .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+    let pool = unsafe { raw.create_command_pool(&pool_info, None) }
+        .map_err(|e| os(e, "vkCreateCommandPool"))?;
+    let result = record_acquire(hal, pool, image);
+    unsafe { raw.destroy_command_pool(pool, None) };
+    result
+}
+
+fn record_acquire(hal: &HalDevice, pool: vk::CommandPool, image: vk::Image) -> Result<()> {
+    let raw = hal.raw_device();
+    let allocate = vk::CommandBufferAllocateInfo::default()
+        .command_pool(pool)
+        .level(vk::CommandBufferLevel::PRIMARY)
+        .command_buffer_count(1);
+    let buffer = unsafe { raw.allocate_command_buffers(&allocate) }
+        .map_err(|e| os(e, "vkAllocateCommandBuffers"))?[0];
+    let barrier = vk::ImageMemoryBarrier::default()
+        .src_access_mask(vk::AccessFlags::empty())
+        .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::TRANSFER_READ)
+        .old_layout(vk::ImageLayout::GENERAL)
+        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+        .dst_queue_family_index(hal.queue_family_index())
+        .image(image)
+        .subresource_range(vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        });
+    unsafe {
+        raw.begin_command_buffer(
+            buffer,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )
+        .map_err(|e| os(e, "vkBeginCommandBuffer"))?;
+        raw.cmd_pipeline_barrier(
+            buffer,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[barrier],
+        );
+        raw.end_command_buffer(buffer)
+            .map_err(|e| os(e, "vkEndCommandBuffer"))?;
+    }
+    let fence = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) }
+        .map_err(|e| os(e, "vkCreateFence"))?;
+    let buffers = [buffer];
+    let submit = vk::SubmitInfo::default().command_buffers(&buffers);
+    let waited = unsafe {
+        raw.queue_submit(hal.raw_queue(), &[submit], fence)
+            .and_then(|_| raw.wait_for_fences(&[fence], true, u64::MAX))
+    };
+    unsafe { raw.destroy_fence(fence, None) };
+    waited.map_err(|e| os(e, "acquire from foreign queue"))
+}
+
+fn modifier_supported(hal: &HalDevice, format: vk::Format, modifier: u64) -> bool {
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    let mut count = vk::DrmFormatModifierPropertiesListEXT::default();
+    let mut props = vk::FormatProperties2::default().push_next(&mut count);
+    unsafe { instance.get_physical_device_format_properties2(physical, format, &mut props) };
+    let total = count.drm_format_modifier_count as usize;
+    let mut listed = vec![vk::DrmFormatModifierPropertiesEXT::default(); total];
+    let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
+        .drm_format_modifier_properties(&mut listed);
+    let mut props = vk::FormatProperties2::default().push_next(&mut list);
+    unsafe { instance.get_physical_device_format_properties2(physical, format, &mut props) };
+    listed.iter().any(|m| {
+        m.drm_format_modifier == modifier
+            && m.drm_format_modifier_plane_count == 1
+            && m.drm_format_modifier_tiling_features
+                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+    })
+}
+
+struct PlaneSpec {
+    fd: i32,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+    vk_format: vk::Format,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+}
+
+pub(crate) fn import(
+    device: &wgpu::Device,
+    frame: &VideoFrame,
+    native: &NativeFrame,
+) -> Result<(PixelFormat, Vec<ImportedPlane>)> {
+    if native.drm_fourcc != DRM_FORMAT_NV12 {
+        return Err(unsupported(format!(
+            "DMABuf format {:#x} has no Vulkan import route, only NV12 does",
+            native.drm_fourcc
+        )));
+    }
+    let needed =
+        wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD;
+    if !device.features().contains(needed) {
+        return Err(unsupported(
+            "the wgpu device was created without the Vulkan DMABuf import features",
+        ));
+    }
+    if native.dma_planes.len() != 2 {
+        return Err(unsupported("NV12 DMABuf needs exactly two planes"));
+    }
+    let hal = unsafe { device.as_hal::<Vulkan>() }
+        .ok_or_else(|| unsupported("the wgpu device is not a Vulkan device"))?;
+    let specs = [
+        (vk::Format::R8_UNORM, wgpu::TextureFormat::R8Unorm, 1),
+        (vk::Format::R8G8_UNORM, wgpu::TextureFormat::Rg8Unorm, 2),
+    ];
+    let mut planes = Vec::new();
+    for (index, (vk_format, format, shrink)) in specs.into_iter().enumerate() {
+        if !modifier_supported(&hal, vk_format, native.drm_modifier) {
+            return Err(unsupported(format!(
+                "Vulkan on this device cannot sample DRM modifier {:#x} for {vk_format:?}, so this DMABuf is not imported",
+                native.drm_modifier
+            )));
+        }
+        let source = &native.dma_planes[index];
+        let spec = PlaneSpec {
+            fd: source.fd,
+            offset: source.offset,
+            stride: source.stride,
+            modifier: native.drm_modifier,
+            vk_format,
+            format,
+            width: frame.width.div_ceil(shrink),
+            height: frame.height.div_ceil(shrink),
+        };
+        let texture = import_plane(device, &hal, &spec, native)?;
+        planes.push(ImportedPlane {
+            view: plane_view(&texture, wgpu::TextureAspect::All, format),
+            texture,
+            aspect: wgpu::TextureAspect::All,
+            format,
+            width: spec.width,
+            height: spec.height,
+        });
+    }
+    Ok((PixelFormat::Nv12, planes))
+}
+
+fn import_plane(
+    device: &wgpu::Device,
+    hal: &HalDevice,
+    spec: &PlaneSpec,
+    native: &NativeFrame,
+) -> Result<wgpu::Texture> {
+    let raw = hal.raw_device().clone();
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    let memory_fd = ash::khr::external_memory_fd::Device::new(instance, &raw);
+
+    let layout = [vk::SubresourceLayout {
+        offset: u64::from(spec.offset),
+        row_pitch: u64::from(spec.stride),
+        size: 0,
+        array_pitch: 0,
+        depth_pitch: 0,
+    }];
+    let mut modifier = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
+        .drm_format_modifier(spec.modifier)
+        .plane_layouts(&layout);
+    let mut external = vk::ExternalMemoryImageCreateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let info = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(spec.vk_format)
+        .extent(vk::Extent3D {
+            width: spec.width,
+            height: spec.height,
+            depth: 1,
+        })
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+        .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+        .push_next(&mut external)
+        .push_next(&mut modifier);
+    let image = unsafe { raw.create_image(&info, None) }.map_err(|e| {
+        Error::unsupported(
+            Layer::Os,
+            format!(
+                "Vulkan refused a {:?} image with DRM modifier {:#x}: {e}",
+                spec.vk_format, spec.modifier
+            ),
+        )
+    })?;
+    let destroy_image = || unsafe { raw.destroy_image(image, None) };
+    let requirements = unsafe { raw.get_image_memory_requirements(image) };
+    let fd = duplicate(spec.fd).inspect_err(|_| destroy_image())?;
+    let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
+    unsafe {
+        memory_fd.get_memory_fd_properties(
+            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+            fd.as_raw_fd(),
+            &mut fd_properties,
+        )
+    }
+    .map_err(|e| {
+        destroy_image();
+        os(e, "vkGetMemoryFdPropertiesKHR")
+    })?;
+    let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
+    let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+    let candidates = || (0..properties.memory_type_count).filter(|i| types & (1 << i) != 0);
+    let Some(type_index) = candidates()
+        .find(|i| {
+            properties.memory_types[*i as usize]
+                .property_flags
+                .contains(local)
+        })
+        .or_else(|| candidates().next())
+    else {
+        destroy_image();
+        return Err(unsupported(
+            "no Vulkan memory type accepts this DMABuf for the image",
+        ));
+    };
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+    let raw_fd = fd.into_raw_fd();
+    let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+        .fd(raw_fd);
+    let allocate = vk::MemoryAllocateInfo::default()
+        .allocation_size(requirements.size)
+        .memory_type_index(type_index)
+        .push_next(&mut import_fd)
+        .push_next(&mut dedicated);
+    let memory = unsafe { raw.allocate_memory(&allocate, None) }.map_err(|e| {
+        unsafe { libc::close(raw_fd) };
+        destroy_image();
+        os(e, "vkAllocateMemory import")
+    })?;
+    unsafe { raw.bind_image_memory(image, memory, 0) }.map_err(|e| {
+        unsafe { raw.free_memory(memory, None) };
+        destroy_image();
+        os(e, "vkBindImageMemory")
+    })?;
+
+    let size = wgpu::Extent3d {
+        width: spec.width,
+        height: spec.height,
+        depth_or_array_layers: 1,
+    };
+    let hal_desc = wgpu::hal::TextureDescriptor {
+        label: Some("hwmedia dmabuf plane"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: spec.format,
+        usage: wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
+        memory_flags: wgpu::hal::MemoryFlags::empty(),
+        view_formats: Vec::new(),
+    };
+    let owner = native.owner.clone();
+    let cleanup_device = raw.clone();
+    let cleanup: wgpu::hal::DropCallback = Box::new(move || {
+        unsafe {
+            cleanup_device.destroy_image(image, None);
+            cleanup_device.free_memory(memory, None);
+        }
+        drop(owner);
+    });
+    let hal_texture =
+        unsafe { hal.texture_from_raw(image, &hal_desc, Some(cleanup), TextureMemory::External) };
+    acquire_from_foreign(hal, image)?;
+    Ok(unsafe {
+        device.create_texture_from_hal::<Vulkan>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("hwmedia dmabuf plane"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: spec.format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::RESOURCE,
+        )
+    })
+}

@@ -2,6 +2,12 @@ pub use hwmedia_core::*;
 
 pub mod fake;
 
+#[cfg(feature = "wgpu")]
+pub mod wgpu_import;
+
+#[cfg(feature = "wgpu")]
+pub use wgpu_import::import_to_wgpu;
+
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
