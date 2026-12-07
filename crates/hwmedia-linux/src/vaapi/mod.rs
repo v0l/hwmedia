@@ -115,11 +115,18 @@ fn implemented(entries: Vec<hwmedia_core::CodecCaps>) -> Vec<hwmedia_core::Codec
 
 impl VaapiBackend {
     pub fn probe() -> Self {
+        Self::probe_nodes(probe::render_nodes())
+    }
+
+    pub fn probe_node(node: &str) -> Self {
+        Self::probe_nodes(vec![node.to_string()])
+    }
+
+    fn probe_nodes(nodes: Vec<String>) -> Self {
         let va = match ffi::Va::load() {
             Ok(va) => va,
             Err(e) => return Self::without_hardware(format!("libva is not loadable: {e}")),
         };
-        let nodes = probe::render_nodes();
         if nodes.is_empty() {
             return Self::without_hardware("no DRM render node".into());
         }

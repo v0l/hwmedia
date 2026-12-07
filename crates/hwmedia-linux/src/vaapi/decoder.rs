@@ -900,24 +900,24 @@ fn decode_profile(profile: Option<u32>) -> i32 {
 
 pub fn export_dma(dev: &Arc<Device>, surface: &Arc<Surface>) -> Result<NativeFrame> {
     let mut desc: DrmPrimeDescriptor = unsafe { std::mem::zeroed() };
-    let status = unsafe {
-        (dev.va.export_surface)(
-            dev.display,
-            surface.id,
-            EXPORT_MEM_TYPE_DRM_PRIME_2,
-            EXPORT_READ_ONLY | EXPORT_COMPOSED_LAYERS,
-            &mut desc as *mut DrmPrimeDescriptor as *mut std::ffi::c_void,
-        )
-    };
+    let mut status = export_surface(dev, surface, EXPORT_COMPOSED_LAYERS, &mut desc);
+    if status != VA_STATUS_SUCCESS {
+        desc = unsafe { std::mem::zeroed() };
+        status = export_surface(dev, surface, EXPORT_SEPARATE_LAYERS, &mut desc);
+    }
     check(dev, status, "vaExportSurfaceHandle")?;
     let objects = desc.num_objects as usize;
     let fds: Vec<OwnedFd> = (0..objects)
         .map(|i| unsafe { OwnedFd::from_raw_fd(desc.objects[i].fd) })
         .collect();
-    let layer = desc.layers[0];
-    let modifier = desc.objects[layer.object_index[0] as usize].modifier;
-    let planes = (0..layer.num_planes as usize)
-        .map(|p| DmaBufPlane {
+    let first = desc.layers[0];
+    let modifier = desc.objects[first.object_index[0] as usize].modifier;
+    let planes = (0..desc.num_layers as usize)
+        .flat_map(|l| {
+            let layer = desc.layers[l];
+            (0..layer.num_planes as usize).map(move |p| (layer, p))
+        })
+        .map(|(layer, p)| DmaBufPlane {
             fd: raw_fd(&fds[layer.object_index[p] as usize]),
             offset: layer.offset[p],
             stride: layer.pitch[p],
@@ -926,7 +926,7 @@ pub fn export_dma(dev: &Arc<Device>, surface: &Arc<Surface>) -> Result<NativeFra
     Ok(NativeFrame {
         kind: NativeKind::DmaBuf,
         handle: surface.id as usize,
-        drm_fourcc: layer.drm_format,
+        drm_fourcc: desc.fourcc,
         drm_modifier: modifier,
         dma_planes: planes,
         owner: Some(Arc::new(DmaOwner {
@@ -934,6 +934,23 @@ pub fn export_dma(dev: &Arc<Device>, surface: &Arc<Surface>) -> Result<NativeFra
             _fds: fds,
         })),
     })
+}
+
+fn export_surface(
+    dev: &Arc<Device>,
+    surface: &Arc<Surface>,
+    layout: u32,
+    desc: &mut DrmPrimeDescriptor,
+) -> i32 {
+    unsafe {
+        (dev.va.export_surface)(
+            dev.display,
+            surface.id,
+            EXPORT_MEM_TYPE_DRM_PRIME_2,
+            EXPORT_READ_ONLY | layout,
+            desc as *mut DrmPrimeDescriptor as *mut std::ffi::c_void,
+        )
+    }
 }
 
 fn raw_fd(fd: &OwnedFd) -> i32 {
