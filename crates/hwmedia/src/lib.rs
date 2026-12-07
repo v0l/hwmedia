@@ -32,7 +32,7 @@ pub mod apple;
 pub mod web;
 pub mod windows;
 
-#[cfg(all(target_os = "linux", feature = "nvidia"))]
+#[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
 pub mod nvidia;
 #[cfg(all(target_os = "linux", feature = "v4l2"))]
 pub mod v4l2;
@@ -46,7 +46,7 @@ mod linux;
 
 #[cfg(target_os = "linux")]
 pub use linux::LinuxBackend;
-#[cfg(all(target_os = "linux", feature = "nvidia"))]
+#[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
 pub use nvidia::NvidiaBackend;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
 pub use vaapi::{build_entries, ProbedConfig, VaapiBackend};

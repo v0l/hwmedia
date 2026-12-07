@@ -17,7 +17,7 @@ impl LinuxBackend {
         let mut parts: Vec<Arc<dyn Backend>> = Vec::new();
         #[allow(unused_mut)]
         let mut absent = Vec::new();
-        #[cfg(feature = "nvidia")]
+        #[cfg(all(feature = "nvidia", target_pointer_width = "64"))]
         match crate::nvidia::NvidiaBackend::probe() {
             Ok(backend) => parts.push(Arc::new(backend)),
             Err(e) => absent.push(e),

@@ -8,7 +8,7 @@ use crate::{
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HardwareAcceleration;
 
-use crate::{audio, image, strings, video};
+use crate::web::{audio, image, strings, video};
 
 const VIDEO_CODECS: [Codec; 5] = [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp8, Codec::Vp9];
 const AUDIO_CODECS: [Codec; 5] = [
