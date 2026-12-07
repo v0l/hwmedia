@@ -45,18 +45,26 @@ impl LinuxBackend {
     }
 
     pub fn probe_on(target: &crate::DeviceTarget) -> Self {
+        #[allow(unused_mut)]
         let mut parts: Vec<Arc<dyn Backend>> = Vec::new();
+        #[allow(unused_mut)]
         let mut absent = Vec::new();
-        match NvidiaBackend::probe_device(target) {
+        #[cfg(all(feature = "nvidia", target_pointer_width = "64"))]
+        match crate::nvidia::NvidiaBackend::probe_device(target) {
             Ok(backend) => parts.push(Arc::new(backend)),
             Err(e) => absent.push(e),
         }
-        let vaapi = VaapiBackend::probe_device(target);
-        if vaapi.capabilities().entries.is_empty() {
-            absent.push(Error::no_hardware(vaapi.status().to_string()));
-        } else {
-            parts.push(Arc::new(vaapi));
+        #[cfg(feature = "vaapi")]
+        {
+            let vaapi = crate::vaapi::VaapiBackend::probe_device(target);
+            if vaapi.capabilities().entries.is_empty() {
+                absent.push(Error::no_hardware(vaapi.status().to_string()));
+            } else {
+                parts.push(Arc::new(vaapi));
+            }
         }
+        #[cfg(not(any(feature = "nvidia", feature = "vaapi")))]
+        let _ = target;
         Self { parts, absent }
     }
 
