@@ -119,7 +119,23 @@ sample: 60 access units
 decoder open ok
 ```
 
-Run 9 stopped at `height 360 is above the largest supported 16`, a bug in reading the stepwise frame size range, fixed with a regression test. Run 10 opened the decoder (S_FMT on both queues, REQBUFS, event subscription, STREAMON on the output queue) and the telnet session dropped while feeding the first access unit. The TV stayed up (uptime 15412 s afterwards, ping fine), no process of the test was left and the output file was empty. No frame was decoded, so the V4L2 decode path is UNVERIFIED. The probable cause is that the decoder only starts its capture queue on the `SOURCE_CHANGE` event and a blocking step was in the poll loop, but this is a guess until a run logs the point of the stall.
+Run 9 stopped at `height 360 is above the largest supported 16`, a bug in reading the stepwise frame size range, fixed with a regression test. Run 10 opened the decoder (S_FMT on both queues, REQBUFS, event subscription, STREAMON on the output queue) and the telnet session dropped while feeding the first access unit. The TV stayed up (uptime 15412 s afterwards, ping fine), no process of the test was left and the output file was empty. No frame was decoded.
+
+Run 11 (same sample, a trace build, `HWMEDIA_V4L2_TRACE=1` prints every ioctl): the decoder never raised `SOURCE_CHANGE` before it got data, the capture queue stayed unconfigured and `VIDIOC_DQBUF (capture)` spun, 5720 polls in 12 s with 0 frames. The kernel log showed a clean release, the TV stayed up. Run 12 set up the capture queue (G_FMT, S_FMT NV12, REQBUFS, QBUF, STREAMON) right after the output queue:
+
+```
+decoder open ok
+format changed Video { width: 640, height: 360 ... }
+first frame 640x360 after 12 ms
+submitted all units
+flush requested FlushId(1)
+flushed FlushId(1)
+summary: frames 60 bytes 20736000 pts_ascending true total 158 ms
+```
+
+Ran on the TV, 60 frames of NV12 out in 158 ms, no picture or sound involved. Compared with `ffmpeg -pix_fmt nv12` on this desktop: all 60 luma planes are bit exact, the chroma planes differ (PSNR u 18 dB, v 15 dB), so the chroma copy or the TV's chroma layout is not right yet. After the last frame `VIDIOC_DQBUF (capture)` gave EPIPE, which is now treated as the end of the flush. A frame from the output decodes to the right test pattern with wrong chroma blocks.
+
+The backend now sets up the capture queue at open and keeps the old source change path as the fallback. Three TV runs on this path, all under `timeout`, nothing left on the TV (`/tmp/hwmedia` removed, no process left). Status: V4L2 H.264 decode on TV 4 ran and produced frames, chroma UNVERIFIED and wrong against the reference.
 
 ## Build the ipk
 

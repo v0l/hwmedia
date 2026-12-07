@@ -6,7 +6,7 @@ use crate::{
     VideoFrame,
 };
 
-use crate::v4l2::device::{Device, Mapped, EAGAIN};
+use crate::v4l2::device::{Device, Mapped, EAGAIN, EPIPE};
 use crate::v4l2::sys::*;
 
 const OUTPUT_BUFFERS: u32 = 4;
@@ -41,6 +41,7 @@ pub struct V4l2Decoder {
     next_flush: u64,
     flushing: Option<FlushId>,
     need_key: bool,
+    need_more_sent: bool,
     queued: usize,
     failed: Option<Error>,
     closed: bool,
@@ -96,6 +97,7 @@ impl V4l2Decoder {
             next_flush: 1,
             flushing: None,
             need_key: true,
+            need_more_sent: false,
             queued: 0,
             failed: None,
             closed: false,
@@ -103,6 +105,12 @@ impl V4l2Decoder {
             output_on: false,
         };
         me.setup_output(cfg.width, cfg.height)?;
+        if me.setup_capture().is_err() {
+            me.captures.clear();
+            me.capture_on = false;
+            me.layout = None;
+            me.events.clear();
+        }
         Ok(me)
     }
 
@@ -181,6 +189,16 @@ impl V4l2Decoder {
         }
         let width = pix.width;
         let height = pix.height;
+        if std::env::var_os("HWMEDIA_V4L2_TRACE").is_some() {
+            eprintln!(
+                "capture layout format {:?} planes {planes} {width}x{height} bpl0 {} size0 {} bpl1 {} size1 {}",
+                format.to_le_bytes().map(|b| b as char),
+                pix.plane_fmt[0].bytesperline,
+                pix.plane_fmt[0].sizeimage,
+                pix.plane_fmt[1].bytesperline,
+                pix.plane_fmt[1].sizeimage
+            );
+        }
         let stride = [pix.plane_fmt[0].bytesperline, pix.plane_fmt[1].bytesperline];
         let sizeimage0 = pix.plane_fmt[0].sizeimage;
         let padded_height = if planes == 2 {
@@ -332,6 +350,10 @@ impl V4l2Decoder {
         match self.dev.call(VIDIOC_DQBUF, &mut buf) {
             Ok(()) => {}
             Err(e) if e == EAGAIN => return false,
+            Err(e) if e == EPIPE && self.flushing.is_some() => {
+                self.finish_flush();
+                return false;
+            }
             Err(e) => {
                 let err = self.dev.fail("VIDIOC_DQBUF (capture)", e);
                 self.fail(err);
@@ -484,6 +506,7 @@ impl Instance for V4l2Decoder {
         self.outputs[index].free = false;
         self.queued += 1;
         self.need_key = false;
+        self.need_more_sent = false;
         Ok(())
     }
 
@@ -498,8 +521,10 @@ impl Instance for V4l2Decoder {
             if self.events.is_empty()
                 && self.failed.is_none()
                 && self.flushing.is_none()
+                && !self.need_more_sent
                 && self.queued < self.outputs.len()
             {
+                self.need_more_sent = true;
                 self.events.push_back(Event::NeedMoreInput);
             }
         }
@@ -538,6 +563,7 @@ impl Instance for V4l2Decoder {
         self.failed = None;
         self.queued = 0;
         self.need_key = true;
+        self.need_more_sent = false;
         for o in &mut self.outputs {
             o.free = true;
         }
