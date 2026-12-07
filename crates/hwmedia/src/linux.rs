@@ -94,9 +94,10 @@ impl Backend for LinuxBackend {
     fn capabilities(&self) -> Capabilities {
         let mut caps = Capabilities::empty("linux");
         for part in &self.parts {
-            for mut entry in part.capabilities().entries {
+            let part_caps = part.capabilities();
+            for mut entry in part_caps.entries {
                 if entry.provider.is_empty() {
-                    entry.provider = part.name().to_string();
+                    entry.provider = part_caps.backend.clone();
                 }
                 let duplicate = caps.entries.iter().any(|e| {
                     e.media == entry.media
