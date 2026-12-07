@@ -82,6 +82,12 @@ required-features = ["wgpu"]
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 hwmedia-linux.workspace = true
 pollster = "1"
+libc = "0.2"
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+
+[[test]]
+name = "wgpu_import_cuda"
+required-features = ["wgpu"]
 
 [[test]]
 name = "wgpu_import_linux"

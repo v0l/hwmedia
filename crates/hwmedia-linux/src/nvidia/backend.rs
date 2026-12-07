@@ -1,6 +1,6 @@
 use hwmedia_core::{
     Backend, Capabilities, Direction, Error, Media, VideoDecoder, VideoDecoderConfig, VideoEncoder,
-    VideoEncoderConfig,
+    VideoEncoderConfig, VideoFrame,
 };
 
 use super::probe::{Libraries, Nvidia};
@@ -33,6 +33,10 @@ impl NvidiaBackend {
                 },
             )?,
         })
+    }
+
+    pub fn export_dma_buf(&self, frame: &VideoFrame) -> Result<VideoFrame, Error> {
+        super::export::export_dma_buf(&self.nvidia.context, frame)
     }
 
     pub fn probe_ordinal(ordinal: usize) -> Result<Self, Error> {

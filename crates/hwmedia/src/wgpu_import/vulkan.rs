@@ -250,6 +250,13 @@ fn import_plane(
         os(e, "vkGetMemoryFdPropertiesKHR")
     })?;
     let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
+    if fd_properties.memory_type_bits == 0 {
+        destroy_image();
+        return Err(unsupported(format!(
+            "Vulkan lists no memory type for this DMABuf descriptor (vkGetMemoryFdPropertiesKHR memoryTypeBits is 0), so the {:?} plane cannot be imported",
+            spec.vk_format
+        )));
+    }
     let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
     let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
     let candidates = || (0..properties.memory_type_count).filter(|i| types & (1 << i) != 0);
