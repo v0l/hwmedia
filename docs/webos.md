@@ -135,7 +135,11 @@ summary: frames 60 bytes 20736000 pts_ascending true total 158 ms
 
 Ran on the TV, 60 frames of NV12 out in 158 ms, no picture or sound involved. Compared with `ffmpeg -pix_fmt nv12` on this desktop: all 60 luma planes are bit exact, the chroma planes differ (PSNR u 18 dB, v 15 dB), so the chroma copy or the TV's chroma layout is not right yet. Run 13 added the EPIPE handling (`VIDIOC_DQBUF (capture)` returns EPIPE after the last frame, now read as the end of the stream) and ended `exit 0`, `frames 60 clean true flushed true total 206 ms`. The capture format the TV picked is NV12 in one plane, 640 bytes per line, 353280 bytes (368 padded rows). A frame decoded from the output shows the right test pattern with wrong chroma blocks.
 
-The backend now sets up the capture queue at open and keeps the old source change path as the fallback. Three TV runs on this path, all under `timeout`, nothing left on the TV (`/tmp/hwmedia` removed, no process left). Status: V4L2 H.264 decode on TV 4 ran and produced frames, chroma UNVERIFIED and wrong against the reference.
+Run 14 read the chroma plane at 360 padded rows instead of 368: chroma rows 8 to 179 then matched ffmpeg exactly (no differences above 6 levels) and only the first 8 chroma rows were wrong (a constant 210). So the chroma data is sound and the start offset or a top crop is what is off by 8 luma rows; the 368 row guess in `decoder.rs` is wrong and the real rule is UNVERIFIED (not fixed in this change).
+
+Backend choice on webOS: the NDL backend is only for a process that runs as a registered webOS app (installed with `appInstallService/dev/install`, launched by the application manager); outside an app, use the V4L2 backend. Inside an app the exported window and SDL init work, and `NDL_DirectMediaLoad` still segfaults, which is the open NDL item.
+
+ and keeps the old source change path as the fallback. Three TV runs on this path, all under `timeout`, nothing left on the TV (`/tmp/hwmedia` removed, no process left). Status: V4L2 H.264 decode on TV 4 ran and produced frames, chroma UNVERIFIED and wrong against the reference.
 
 ## Build the ipk
 
