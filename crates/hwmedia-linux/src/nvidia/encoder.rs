@@ -8,13 +8,16 @@ use hwmedia_core::{
     SubmitError, VideoEncoderConfig, VideoEncoderInput,
 };
 use kodecs_nvenc::sys::nvEncodeAPI::{
-    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID,
-    NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER, NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
-    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_INITIALIZE_PARAMS,
-    NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_BITSTREAM_VER,
-    NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_PARAMS_RC_MODE,
-    NV_ENC_PIC_FLAGS, NV_ENC_PIC_PARAMS, NV_ENC_PIC_PARAMS_VER, NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE,
-    NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO,
+    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE,
+    NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER,
+    NV_ENC_CREATE_BITSTREAM_BUFFER_VER, NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER,
+    NV_ENC_INITIALIZE_PARAMS, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_INPUT_RESOURCE_TYPE,
+    NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_BITSTREAM_VER, NV_ENC_LOCK_INPUT_BUFFER,
+    NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_MAP_INPUT_RESOURCE_VER,
+    NV_ENC_PARAMS_RC_MODE, NV_ENC_PIC_FLAGS, NV_ENC_PIC_PARAMS, NV_ENC_PIC_PARAMS_VER,
+    NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE, NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER,
+    NV_ENC_PRESET_P1_GUID, NV_ENC_REGISTER_RESOURCE, NV_ENC_REGISTER_RESOURCE_VER,
+    NV_ENC_TUNING_INFO,
 };
 
 use super::encode_api::{EncodeApi, Session, NV_ENC_SUCCESS};
@@ -131,11 +134,64 @@ fn check_frame(
             hwmedia_core::Layer::Backend,
             format!("encoder wants {pixel:?} frames, got {format:?}"),
         )),
-        FrameData::Native(_) => Err(Error::unsupported(
-            hwmedia_core::Layer::Backend,
-            "native frames are not accepted by this encoder",
-        )),
+        FrameData::Native(native) => check_native(native, frame.width, frame.height, pixel),
     }
+}
+
+fn check_native(
+    native: &hwmedia_core::NativeFrame,
+    width: u32,
+    height: u32,
+    pixel: PixelFormat,
+) -> Result<(), Error> {
+    let layer = hwmedia_core::Layer::Backend;
+    let Some(cuda) = native.cuda() else {
+        return Err(Error::unsupported(
+            layer,
+            format!(
+                "{:?} frames are not accepted by this encoder, only CUDA device frames",
+                native.kind
+            ),
+        ));
+    };
+    if cuda.format != pixel {
+        return Err(Error::unsupported(
+            layer,
+            format!(
+                "encoder wants {pixel:?} frames, got a {:?} CUDA frame",
+                cuda.format
+            ),
+        ));
+    }
+    cuda_layout(cuda, width, height, pixel).map(|_| ())
+}
+
+fn cuda_layout(
+    cuda: &hwmedia_core::CudaDeviceFrame,
+    width: u32,
+    height: u32,
+    pixel: PixelFormat,
+) -> Result<u32, Error> {
+    let layer = hwmedia_core::Layer::Backend;
+    let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
+    let [luma, chroma] = cuda.planes.as_slice() else {
+        return Err(Error::unsupported(
+            layer,
+            "a CUDA frame needs a luma and a chroma plane",
+        ));
+    };
+    if luma.offset != 0 || cuda.pitch < width as usize * bytes || cuda.pitch == 0 {
+        return Err(Error::invalid_config(
+            "the CUDA frame pitch is smaller than a row",
+        ));
+    }
+    if chroma.offset != cuda.pitch * height as usize {
+        return Err(Error::unsupported(
+            layer,
+            "NVENC reads chroma at pitch times height, and this CUDA frame lays chroma out elsewhere",
+        ));
+    }
+    Ok(height)
 }
 
 struct PlaneView<'a> {
@@ -184,6 +240,22 @@ fn planes_view(
             })
         }
         _ => None,
+    }
+}
+
+struct MappedInput {
+    api: &'static EncodeApi,
+    session: *mut c_void,
+    registered: *mut c_void,
+    input: *mut c_void,
+}
+
+impl Drop for MappedInput {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.unmap_input)(self.session, self.input);
+            (self.api.unregister_resource)(self.session, self.registered);
+        }
     }
 }
 
@@ -410,18 +482,17 @@ impl Engine {
         self.release();
     }
 
-    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk, Error> {
+    fn pixel(&self) -> PixelFormat {
+        if self.bytes == 2 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        }
+    }
+
+    fn copy_in(&self, view: &PlaneView<'_>) -> Result<usize, Error> {
         let api = self.session.api;
         let handle = self.session.handle;
-        let FrameData::Cpu { planes, .. } = &input.frame.data else {
-            return Err(Error::unsupported(
-                hwmedia_core::Layer::Backend,
-                "native frame",
-            ));
-        };
-        let view = planes_view(planes, self.width, self.height, self.bytes)
-            .ok_or_else(|| Error::invalid_config("frame planes are too small"))?;
-
         let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
             version: NV_ENC_LOCK_INPUT_BUFFER_VER,
             inputBuffer: self.input,
@@ -451,6 +522,70 @@ impl Engine {
             }
             (api.unlock_input)(handle, self.input);
         }
+        Ok(pitch)
+    }
+
+    fn map_cuda(
+        &self,
+        cuda: &hwmedia_core::CudaDeviceFrame,
+        rows: u32,
+    ) -> Result<MappedInput, Error> {
+        let api = self.session.api;
+        let handle = self.session.handle;
+        let mut register = NV_ENC_REGISTER_RESOURCE {
+            version: NV_ENC_REGISTER_RESOURCE_VER,
+            resourceType: NV_ENC_INPUT_RESOURCE_TYPE::NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
+            width: self.width,
+            height: rows,
+            pitch: cuda.pitch as u32,
+            resourceToRegister: cuda.device_ptr as usize as *mut c_void,
+            bufferFormat: self.buffer_format,
+            bufferUsage: NV_ENC_BUFFER_USAGE::NV_ENC_INPUT_IMAGE,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let status = unsafe { (api.register_resource)(handle, &mut register) };
+        if status != NV_ENC_SUCCESS {
+            return Err(nv_error("nvEncRegisterResource", status));
+        }
+        let mut map = NV_ENC_MAP_INPUT_RESOURCE {
+            version: NV_ENC_MAP_INPUT_RESOURCE_VER,
+            registeredResource: register.registeredResource,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let status = unsafe { (api.map_input)(handle, &mut map) };
+        if status != NV_ENC_SUCCESS {
+            unsafe { (api.unregister_resource)(handle, register.registeredResource) };
+            return Err(nv_error("nvEncMapInputResource", status));
+        }
+        Ok(MappedInput {
+            api,
+            session: handle,
+            registered: register.registeredResource,
+            input: map.mappedResource,
+        })
+    }
+
+    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk, Error> {
+        let api = self.session.api;
+        let handle = self.session.handle;
+        let pitch;
+        let mut native_input = None;
+        match &input.frame.data {
+            FrameData::Cpu { planes, .. } => {
+                let view = planes_view(planes, self.width, self.height, self.bytes)
+                    .ok_or_else(|| Error::invalid_config("frame planes are too small"))?;
+                pitch = self.copy_in(&view)?;
+            }
+            FrameData::Native(native) => {
+                let cuda = native.cuda().ok_or_else(|| {
+                    Error::unsupported(hwmedia_core::Layer::Backend, "native frame")
+                })?;
+                let rows = cuda_layout(cuda, self.width, self.height, self.pixel())?;
+                let mapped = self.map_cuda(cuda, rows)?;
+                pitch = cuda.pitch;
+                native_input = Some(mapped);
+            }
+        }
 
         let mut flags = 0u32;
         if input.key_frame || self.force_idr {
@@ -464,7 +599,9 @@ impl Engine {
             inputPitch: pitch as u32,
             encodePicFlags: flags,
             inputTimeStamp: input.frame.pts_us as u64,
-            inputBuffer: self.input,
+            inputBuffer: native_input
+                .as_ref()
+                .map_or(self.input, |mapped| mapped.input),
             outputBitstream: self.output,
             bufferFmt: self.buffer_format,
             pictureStruct: NV_ENC_PIC_STRUCT::NV_ENC_PIC_STRUCT_FRAME,

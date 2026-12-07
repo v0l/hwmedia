@@ -6,9 +6,9 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
     NV_ENCODE_API_FUNCTION_LIST, NV_ENCODE_API_FUNCTION_LIST_VER, NV_ENC_BUFFER_FORMAT,
     NV_ENC_CAPS, NV_ENC_CAPS_PARAM, NV_ENC_CAPS_PARAM_VER, NV_ENC_CREATE_BITSTREAM_BUFFER,
     NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_DEVICE_TYPE, NV_ENC_INITIALIZE_PARAMS,
-    NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
-    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_PIC_PARAMS, NV_ENC_PRESET_CONFIG,
-    NV_ENC_TUNING_INFO,
+    NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_MAP_INPUT_RESOURCE,
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
+    NV_ENC_PIC_PARAMS, NV_ENC_PRESET_CONFIG, NV_ENC_REGISTER_RESOURCE, NV_ENC_TUNING_INFO,
 };
 
 type Status = u32;
@@ -38,6 +38,8 @@ type LockInput = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_LOCK_INPUT_BUFFER
 type Encode = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_PIC_PARAMS) -> Status;
 type LockBitstream = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_LOCK_BITSTREAM) -> Status;
 type Destroy = unsafe extern "C" fn(*mut c_void) -> Status;
+type Register = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_REGISTER_RESOURCE) -> Status;
+type MapInput = unsafe extern "C" fn(*mut c_void, *mut NV_ENC_MAP_INPUT_RESOURCE) -> Status;
 type MaxVersion = unsafe extern "C" fn(*mut u32) -> Status;
 type CreateInstance = unsafe extern "C" fn(*mut NV_ENCODE_API_FUNCTION_LIST) -> Status;
 
@@ -72,6 +74,10 @@ pub struct EncodeApi {
     pub lock_bitstream: LockBitstream,
     pub unlock_bitstream: DestroyBuffer,
     pub destroy: Destroy,
+    pub register_resource: Register,
+    pub unregister_resource: DestroyBuffer,
+    pub map_input: MapInput,
+    pub unmap_input: DestroyBuffer,
 }
 
 unsafe fn erase<T: Copy, U>(f: Option<T>) -> Option<U> {
@@ -160,6 +166,10 @@ impl EncodeApi {
             lock_bitstream: pick!(nvEncLockBitstream),
             unlock_bitstream: pick!(nvEncUnlockBitstream),
             destroy: pick!(nvEncDestroyEncoder),
+            register_resource: pick!(nvEncRegisterResource),
+            unregister_resource: pick!(nvEncUnregisterResource),
+            map_input: pick!(nvEncMapInputResource),
+            unmap_input: pick!(nvEncUnmapInputResource),
         })
     }
 }
