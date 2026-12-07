@@ -1054,7 +1054,7 @@ pub fn parse_slice_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vaapi::bits::split_annex_b;
+    use crate::parse::bits::split_annex_b;
     use std::collections::HashMap;
 
     const STREAM: &[u8] = include_bytes!("../../tests/fixtures/hevc_b.h265");
@@ -1073,7 +1073,7 @@ mod tests {
             negative: vec![(-1, true), (-3, true)],
             positive: vec![(2, true)],
         };
-        let mut w = crate::vaapi::bits::BitWriter::new();
+        let mut w = crate::parse::bits::BitWriter::new();
         w.bit(true);
         w.ue(0);
         w.bit(true);
