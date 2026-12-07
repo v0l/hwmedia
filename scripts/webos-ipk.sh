@@ -4,12 +4,16 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-sdk=${WEBOS_SDK:?set WEBOS_SDK to the extracted arm-webos-linux-gnueabi_sdk-buildroot directory}
-target=${WEBOS_RUST_TARGET:-armv7-unknown-linux-gnueabihf}
+sdk=${WEBOS_SDK:-}
+target=${WEBOS_RUST_TARGET:-armv7-unknown-linux-gnueabi}
 app_id=${WEBOS_APP_ID:-org.hwmedia.tvcheck}
 out=${WEBOS_OUT:-$root/target/webos}
-linker=$sdk/bin/arm-webos-linux-gnueabi-gcc
-[ -x "$linker" ] || { echo "no cross gcc at $linker, did you run relocate-sdk.sh?" >&2; exit 1; }
+if [ -n "$sdk" ]; then
+  linker=$sdk/bin/arm-webos-linux-gnueabi-gcc
+  [ -x "$linker" ] || { echo "no cross gcc at $linker, did you run relocate-sdk.sh?" >&2; exit 1; }
+else
+  linker=$(command -v arm-linux-gnueabi-gcc) || { echo "install gcc-arm-linux-gnueabi and libc6-dev-armel-cross or set WEBOS_SDK" >&2; exit 1; }
+fi
 
 rustup target add "$target"
 env_target=$(echo "$target" | tr 'a-z-' 'A-Z_')

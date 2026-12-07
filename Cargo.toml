@@ -9,6 +9,7 @@ members = [
     "crates/hwmedia-linux",
     "crates/hwmedia-web",
     "crates/hwmedia-webos",
+    "crates/hwmedia-v4l2",
 ]
 
 [workspace.package]
