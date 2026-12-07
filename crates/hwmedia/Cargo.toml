@@ -165,6 +165,14 @@ name = "wgpu_import_cuda"
 required-features = ["wgpu"]
 
 [[test]]
+name = "nvidia_wgpu_routes"
+required-features = ["wgpu"]
+
+[[test]]
+name = "vulkan_video_probe"
+required-features = ["wgpu"]
+
+[[test]]
 name = "wgpu_import_linux"
 required-features = ["wgpu"]
 
