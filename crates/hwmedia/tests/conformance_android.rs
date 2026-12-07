@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hwmedia::conformance::{
-    run, run_audio, run_images, AudioStreams, AudioSubject, ImageSubject, RealStreams, Subject,
+    run_audio, run_images, run_skipping, AudioStreams, AudioSubject, ImageSubject, RealStreams,
+    Subject,
 };
 use hwmedia::{
     AudioData, AudioDecoderConfig, AudioEncoderConfig, Chunk, Codec, Direction, Event, FrameData,
@@ -15,16 +16,27 @@ use hwmedia::{
 const W: u32 = 640;
 const H: u32 = 360;
 
-fn frame(pts: i64) -> VideoFrame {
-    let mut data = vec![128u8; (W * H * 3 / 2) as usize];
-    for y in 0..H {
-        for x in 0..W {
-            data[(y * W + x) as usize] = (20 + x * 120 / W + y * 60 / H) as u8;
+fn dims(codec: &Codec) -> (u32, u32) {
+    let caps = hwmedia_android::backend().capabilities();
+    let limit = caps
+        .find(Media::Video, Direction::Encode, codec)
+        .iter()
+        .map(|e| (e.max_width, e.max_height))
+        .max()
+        .unwrap_or((W, H));
+    (W.min(limit.0) & !1, H.min(limit.1) & !1)
+}
+
+fn frame_sized(w: u32, h: u32, pts: i64) -> VideoFrame {
+    let mut data = vec![128u8; (w * h * 3 / 2) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            data[(y * w + x) as usize] = (20 + x * 120 / w + y * 60 / h) as u8;
         }
     }
     VideoFrame {
-        width: W,
-        height: H,
+        width: w,
+        height: h,
         pts_us: pts,
         duration_us: None,
         color: Default::default(),
@@ -33,17 +45,22 @@ fn frame(pts: i64) -> VideoFrame {
             format: PixelFormat::Nv12,
             planes: vec![Plane {
                 data,
-                stride: W as usize,
+                stride: w as usize,
             }],
         },
     }
 }
 
+fn frame(pts: i64) -> VideoFrame {
+    frame_sized(W, H, pts)
+}
+
 fn encoder_config(codec: Codec) -> VideoEncoderConfig {
+    let (width, height) = dims(&codec);
     VideoEncoderConfig {
         codec,
-        width: W,
-        height: H,
+        width,
+        height,
         frame_rate_num: 30,
         frame_rate_den: 1,
         bitrate_bps: 2_000_000,
@@ -71,12 +88,13 @@ fn drain_until_flushed<T>(
 }
 
 fn key_chunk(codec: Codec) -> Chunk {
+    let (w, h) = dims(&codec);
     let mut encoder = hwmedia_android::backend()
         .open_video_encoder(encoder_config(codec))
         .expect("open encoder");
     assert!(encoder
         .submit(VideoEncoderInput {
-            frame: frame(0),
+            frame: frame_sized(w, h, 0),
             key_frame: true
         })
         .is_ok());
@@ -96,13 +114,14 @@ fn print_caps() {
 fn video_subject(codec: Codec) -> Subject {
     print_caps();
     let key = key_chunk(codec.clone());
+    let (w, h) = dims(&codec);
     Subject {
         name: format!("android {codec}"),
         factory: Box::new(hwmedia_android::backend),
         video_decoder: VideoDecoderConfig {
             codec: codec.clone(),
-            width: W,
-            height: H,
+            width: w,
+            height: h,
             allow_not_hardware: true,
             ..Default::default()
         },
@@ -114,32 +133,37 @@ fn video_subject(codec: Codec) -> Subject {
                 c.pts_us = pts;
                 c
             }),
-            frame: Arc::new(frame),
+            frame: Arc::new(move |pts| frame_sized(w, h, pts)),
             decoder_outputs_sorted: false,
         }),
     }
 }
 
-fn skip_reason(codec: &Codec) -> Option<String> {
+fn emulator_skips(codec: &Codec) -> Vec<(&'static str, &'static str)> {
     let caps = hwmedia_android::backend().capabilities();
-    let decoders = caps.find(Media::Video, Direction::Decode, codec);
-    if decoders
+    let hardware = caps
+        .find(Media::Video, Direction::Decode, codec)
         .iter()
-        .any(|e| e.implementation == Implementation::Hardware)
-    {
-        return None;
+        .any(|e| e.implementation == Implementation::Hardware);
+    if hardware {
+        return Vec::new();
     }
-    Some(format!(
-        "the selected {codec} decoder is NotHardware, the emulator goldfish codecs configure and start but the instance limit probe exhausts them (configure or start fails with media status -10000 after about 20 open instances, hevc and vp9 also lose outputs), so this needs a device"
-    ))
+    let mut skips = vec![(
+        "video_decoder_instance_limit_is_enforced",
+        "the selected decoder is NotHardware and the emulator goldfish codec fails configure with media status -10000 after about 18 to 21 open instances, so the limit probe needs a device",
+    )];
+    if *codec == Codec::Vp9 {
+        let lost = "the selected decoder is NotHardware and the emulator goldfish vp9 decoder returns no output for these chunks, so this needs a device";
+        skips.push(("video_decoder_flush_barrier_ordering", lost));
+        skips.push(("video_decoder_reset_drops_pending_work", lost));
+        skips.push(("video_decoder_timestamps_survive_round_trip", lost));
+    }
+    skips
 }
 
 fn check_video(codec: Codec) {
-    if let Some(reason) = skip_reason(&codec) {
-        println!("SKIPPED android {codec} conformance: {reason}");
-        return;
-    }
-    let report = run(&video_subject(codec));
+    let skips = emulator_skips(&codec);
+    let report = run_skipping(&video_subject(codec), &skips);
     for line in report.lines() {
         println!("{line}");
     }

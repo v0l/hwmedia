@@ -310,5 +310,5 @@ pub fn run_images(subject: &ImageSubject) -> Report {
         ),
         ("image_flush_and_close".into(), flush_and_close(subject)),
     ];
-    Report { results }
+    Report::new(results)
 }

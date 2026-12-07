@@ -1,6 +1,6 @@
 #![cfg(feature = "conformance")]
 
-use hwmedia::conformance::{run, run_audio, AudioSubject, Subject};
+use hwmedia::conformance::{run, run_audio, run_skipping, AudioSubject, Subject};
 use hwmedia::fake::{FakeBackend, Script};
 use hwmedia::{
     AudioDecoderConfig, AudioEncoderConfig, Capabilities, Codec, CodecCaps, Direction,
@@ -160,4 +160,43 @@ fn fake_passes_with_latency_and_small_queues() {
     script.input_capacity = 2;
     script.output_capacity = 2;
     assert_passes(script);
+}
+
+fn failing_script() -> Script {
+    let mut script = Script::new(caps());
+    script.fail_at_submit = Some(1);
+    script
+}
+
+#[test]
+fn a_failing_check_that_is_not_skipped_still_fails_the_run() {
+    let baseline = run(&subject(failing_script()));
+    assert!(!baseline.passed());
+    let report = run_skipping(
+        &subject(failing_script()),
+        &[("video_encoder_instance_limit_is_enforced", "needs a device")],
+    );
+    assert!(!report.passed());
+}
+
+#[test]
+fn skipped_checks_are_printed_with_their_reason_and_do_not_fail_the_run() {
+    let failing: Vec<String> = run(&subject(failing_script()))
+        .results
+        .into_iter()
+        .filter(|(_, r)| r.is_err())
+        .map(|(name, _)| name)
+        .collect();
+    assert!(!failing.is_empty());
+    let skips: Vec<(&str, &str)> = failing
+        .iter()
+        .map(|n| (n.as_str(), "needs a device"))
+        .collect();
+    let report = run_skipping(&subject(failing_script()), &skips);
+    assert!(report.passed());
+    let lines = report.lines();
+    for name in &failing {
+        assert!(lines.contains(&format!("SKIPPED {name}: needs a device")));
+        assert!(report.results.iter().all(|(n, _)| n != name));
+    }
 }

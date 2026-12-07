@@ -394,10 +394,10 @@ pub fn run_presented(subject: &PresentedSubject) -> Report {
         ),
         ("presented_audio_presents", audio_presents(subject)),
     ];
-    Report {
-        results: cases
+    Report::new(
+        cases
             .into_iter()
             .map(|(name, result)| (name.to_string(), result))
             .collect(),
-    }
+    )
 }

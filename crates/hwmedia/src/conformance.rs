@@ -34,21 +34,36 @@ pub struct Subject {
 
 pub struct Report {
     pub results: Vec<(String, Check)>,
+    pub skipped: Vec<(String, String)>,
 }
 
 impl Report {
+    pub fn new(results: Vec<(String, Check)>) -> Self {
+        Self {
+            results,
+            skipped: Vec::new(),
+        }
+    }
+
     pub fn passed(&self) -> bool {
         self.results.iter().all(|(_, r)| r.is_ok())
     }
 
     pub fn lines(&self) -> Vec<String> {
-        self.results
+        let mut lines: Vec<String> = self
+            .results
             .iter()
             .map(|(name, r)| match r {
                 Ok(()) => format!("ok   {name}"),
                 Err(e) => format!("FAIL {name}: {e}"),
             })
-            .collect()
+            .collect();
+        lines.extend(
+            self.skipped
+                .iter()
+                .map(|(name, reason)| format!("SKIPPED {name}: {reason}")),
+        );
+        lines
     }
 }
 
@@ -537,20 +552,29 @@ fn rigs(subject: &Subject) -> (Rig<Chunk, VideoFrame>, Rig<VideoEncoderInput, Ch
 }
 
 pub fn run(subject: &Subject) -> Report {
+    run_skipping(subject, &[])
+}
+
+pub fn run_skipping(subject: &Subject, skips: &[(&str, &str)]) -> Report {
     let (decoder, encoder) = rigs(subject);
-    let mut results: Vec<(String, Check)> = Vec::new();
-    results.push((
-        "unsupported_config_is_refused".into(),
-        unsupported_is_refused(subject),
-    ));
-    results.push((
-        "invalid_config_is_refused".into(),
-        invalid_config_is_refused(subject),
-    ));
+    let mut report = Report::new(Vec::new());
+    let mut exec = |name: &str, check: &dyn Fn() -> Check| match skips
+        .iter()
+        .find(|(skipped, _)| *skipped == name)
+    {
+        Some((_, reason)) => report.skipped.push((name.into(), (*reason).into())),
+        None => report.results.push((name.into(), check())),
+    };
+    exec("unsupported_config_is_refused", &|| {
+        unsupported_is_refused(subject)
+    });
+    exec("invalid_config_is_refused", &|| {
+        invalid_config_is_refused(subject)
+    });
     macro_rules! both {
         ($name:literal, $f:ident) => {
-            results.push((concat!("video_decoder_", $name).into(), $f(&decoder)));
-            results.push((concat!("video_encoder_", $name).into(), $f(&encoder)));
+            exec(concat!("video_decoder_", $name), &|| $f(&decoder));
+            exec(concat!("video_encoder_", $name), &|| $f(&encoder));
         };
     }
     both!("submit_after_close_fails", submit_after_close);
@@ -562,13 +586,11 @@ pub fn run(subject: &Subject) -> Report {
     both!("timestamps_survive_round_trip", timestamps_round_trip);
     both!("instance_limit_is_enforced", instance_limit);
     both!("drop_releases_instance_slot", drop_releases_slot);
-    results.push((
-        "video_decoder_delta_first_is_refused".into(),
-        delta_first_is_refused(&decoder),
-    ));
-    results.push((
-        "video_encoder_key_frame_request".into(),
-        key_request(&encoder, |c: &Chunk| c.key),
-    ));
-    Report { results }
+    exec("video_decoder_delta_first_is_refused", &|| {
+        delta_first_is_refused(&decoder)
+    });
+    exec("video_encoder_key_frame_request", &|| {
+        key_request(&encoder, |c: &Chunk| c.key)
+    });
+    report
 }

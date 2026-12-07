@@ -377,5 +377,5 @@ pub fn run_audio(subject: &AudioSubject) -> Report {
         "audio_encoder_timestamps_cover_the_input".into(),
         encoder_timestamps(&encoder),
     ));
-    Report { results }
+    Report::new(results)
 }
