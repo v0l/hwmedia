@@ -24,7 +24,57 @@ fn watchdog() {
     });
 }
 
+fn hevc_selected() -> bool {
+    std::env::var("HWMEDIA_BENCH_CODEC").is_ok_and(|v| v == "hevc")
+}
+
+fn hevc_stream(width: u32, height: u32) -> Vec<Chunk> {
+    let path = format!("/tmp/hwmedia-bench-{width}x{height}.h265");
+    if !std::path::Path::new(&path).exists() {
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size={width}x{height}:rate=30"))
+            .args(["-frames:v", &FRAMES.to_string(), "-pix_fmt", "yuv420p"])
+            .args(["-c:v", "libx265", "-preset", "ultrafast", "-g", "15"])
+            .args(["-x265-params", "aud=1:bframes=0:keyint=15:log-level=error"])
+            .args(["-f", "hevc", &path])
+            .status()
+            .expect("ffmpeg on the host");
+        assert!(status.success());
+    }
+    let data = std::fs::read(&path).unwrap();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at + 4 <= data.len() {
+        if data[at..at + 3] == [0, 0, 1] {
+            if (data[at + 3] >> 1) & 0x3f == 35 {
+                starts.push(if at > 0 && data[at - 1] == 0 {
+                    at - 1
+                } else {
+                    at
+                });
+            }
+            at += 3;
+        } else {
+            at += 1;
+        }
+    }
+    (0..starts.len())
+        .map(|n| {
+            let end = starts.get(n + 1).copied().unwrap_or(data.len());
+            Chunk::new(
+                data[starts[n]..end].to_vec(),
+                n as i64 * 33_333,
+                n % 15 == 0,
+            )
+        })
+        .collect()
+}
+
 fn stream(width: u32, height: u32) -> Vec<Chunk> {
+    if hevc_selected() {
+        return hevc_stream(width, height);
+    }
     let path = format!("/tmp/hwmedia-bench-{width}x{height}.h264");
     if !std::path::Path::new(&path).exists() {
         let status = Command::new("ffmpeg")
@@ -32,7 +82,14 @@ fn stream(width: u32, height: u32) -> Vec<Chunk> {
             .arg(format!("testsrc2=size={width}x{height}:rate=30"))
             .args(["-frames:v", &FRAMES.to_string(), "-pix_fmt", "yuv420p"])
             .args([
-                "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "15",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-bf",
+                "0",
+                "-g",
+                "15",
             ])
             .args(["-x264-params", "aud=1", "-f", "h264", &path])
             .status()
@@ -153,13 +210,18 @@ fn vulkan_video_route_timing_on_gpu1() {
         .expect("Vulkan adapter for HWMEDIA_VULKAN_PCI");
     let (device, queue) = request_device(&adapter, &wgpu::DeviceDescriptor::default()).unwrap();
     let backend = VulkanVideoBackend::new(&device).unwrap();
+    let codec = if hevc_selected() {
+        Codec::Hevc
+    } else {
+        Codec::H264
+    };
     for (width, height) in SIZES {
         let chunks = stream(width, height);
         assert_eq!(chunks.len(), FRAMES);
-        println!("{width}x{height}, {FRAMES} frames per repeat, {REPEATS} repeats, H.264");
+        println!("{width}x{height}, {FRAMES} frames per repeat, {REPEATS} repeats, {codec:?}");
         let mut decoder = backend
             .open_video_decoder(VideoDecoderConfig {
-                codec: Codec::H264,
+                codec: codec.clone(),
                 width,
                 height,
                 output: OutputPreference::Native,

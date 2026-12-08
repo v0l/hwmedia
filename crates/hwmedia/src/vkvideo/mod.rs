@@ -1,3 +1,4 @@
+#[cfg(feature = "vkvideo-av1")]
 mod av1;
 mod context;
 mod engine;
@@ -11,11 +12,11 @@ use ash::vk;
 use wgpu::hal::api::Vulkan;
 
 use crate::wgpu_import::{plane_view, ImportedPlane};
+use crate::ChromaFormat;
 use crate::{
     Backend, Capabilities, Codec, CodecCaps, Direction, Implementation, Media, NativeFrame,
     NativeKind, PixelFormat, ProfileCaps, Result, VideoDecoder, VideoDecoderConfig, VideoFrame,
 };
-use crate::ChromaFormat;
 
 use context::Context;
 
@@ -81,6 +82,27 @@ fn probe(ctx: &Arc<Context>) -> Capabilities {
         entry.device = Some(ctx.identity.clone());
         caps.entries.push(entry);
     }
+    #[cfg(feature = "vkvideo-av1")]
+    if let Ok((_, limits)) = av1::limits_for(ctx) {
+        let mut entry = CodecCaps::new(
+            Media::Video,
+            Direction::Decode,
+            Codec::Av1,
+            Implementation::Hardware,
+        );
+        entry.provider = "vulkan-video".into();
+        entry.max_width = limits.max_extent.width;
+        entry.max_height = limits.max_extent.height;
+        entry.profiles = vec![ProfileCaps {
+            profile: 0,
+            max_level: LEVEL_UNREPORTED,
+        }];
+        entry.bit_depths = vec![8];
+        entry.chroma_formats = vec![ChromaFormat::Yuv420];
+        entry.low_latency = true;
+        entry.device = Some(ctx.identity.clone());
+        caps.entries.push(entry);
+    }
     caps
 }
 
@@ -99,6 +121,7 @@ impl Backend for VulkanVideoBackend {
         match config.codec {
             Codec::H264 => Ok(Box::new(h264::H264Decoder::open(&self.ctx, config)?)),
             Codec::Hevc => Ok(Box::new(hevc::HevcDecoder::open(&self.ctx, config)?)),
+            #[cfg(feature = "vkvideo-av1")]
             Codec::Av1 => Ok(Box::new(av1::Av1Decoder::open(&self.ctx, config)?)),
             ref other => Err(h264::unsupported_codec(other)),
         }

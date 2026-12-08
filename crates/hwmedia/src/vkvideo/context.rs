@@ -43,10 +43,7 @@ pub(crate) struct Context {
 unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
 
-pub(crate) fn decode_family(
-    instance: &ash::Instance,
-    physical: vk::PhysicalDevice,
-) -> Option<u32> {
+pub(crate) fn decode_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u32> {
     unsafe { instance.get_physical_device_queue_family_properties(physical) }
         .iter()
         .position(|f| f.queue_flags.contains(vk::QueueFlags::VIDEO_DECODE_KHR))
@@ -157,7 +154,11 @@ pub fn request_device(
             })),
         )
     }
-    .map_err(|e| unsupported(format!("the Vulkan device was not opened with a decode queue: {e:?}")))?;
+    .map_err(|e| {
+        unsupported(format!(
+            "the Vulkan device was not opened with a decode queue: {e:?}"
+        ))
+    })?;
     drop(hal);
     unsafe { adapter.create_device_from_hal::<Vulkan>(open, &descriptor) }
         .map_err(|e| unsupported(format!("wgpu refused the Vulkan device: {e}")))

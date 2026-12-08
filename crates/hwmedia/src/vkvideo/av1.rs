@@ -252,12 +252,14 @@ impl Av1Decoder {
         std.pColorConfig = &color;
         let timing: vk::native::StdVideoAV1TimingInfo = unsafe { std::mem::zeroed() };
         std.pTimingInfo = &timing;
-        let mut create = vk::VideoDecodeAV1SessionParametersCreateInfoKHR::default();
-        create.p_std_sequence_header = &std;
+        let create = vk::VideoDecodeAV1SessionParametersCreateInfoKHR {
+            p_std_sequence_header: &std,
+            ..Default::default()
+        };
         let active = self.active.as_mut().expect("engine exists");
         active
             .engine
-            .replace_params(&mut create as *mut _ as *const c_void)?;
+            .replace_params(&create as *const _ as *const c_void)?;
         self.params_dirty = false;
         Ok(())
     }
@@ -287,9 +289,14 @@ impl Av1Decoder {
                         Error::invalid_state("an AV1 frame arrived before a sequence header")
                     })?;
                     let states = self.states();
-                    let header =
-                        parse_frame_header(obu.payload, &seq, &states, obu.temporal_id, obu.spatial_id)
-                            .map_err(Error::invalid_state)?;
+                    let header = parse_frame_header(
+                        obu.payload,
+                        &seq,
+                        &states,
+                        obu.temporal_id,
+                        obu.spatial_id,
+                    )
+                    .map_err(Error::invalid_state)?;
                     if header.show_existing_frame {
                         self.show_existing(&header, chunk)?;
                     } else {
@@ -301,12 +308,18 @@ impl Av1Decoder {
                         Error::invalid_state("an AV1 frame arrived before a sequence header")
                     })?;
                     let states = self.states();
-                    let header =
-                        parse_frame_header(obu.payload, &seq, &states, obu.temporal_id, obu.spatial_id)
-                            .map_err(Error::invalid_state)?;
+                    let header = parse_frame_header(
+                        obu.payload,
+                        &seq,
+                        &states,
+                        obu.temporal_id,
+                        obu.spatial_id,
+                    )
+                    .map_err(Error::invalid_state)?;
                     let header_bytes = header.header_bits.div_ceil(8);
-                    let (_, _, tiles) = parse_tile_group(&obu.payload[header_bytes..], &header.tile)
-                        .map_err(Error::invalid_state)?;
+                    let (_, _, tiles) =
+                        parse_tile_group(&obu.payload[header_bytes..], &header.tile)
+                            .map_err(Error::invalid_state)?;
                     let base = obu.payload_offset + header_bytes;
                     let positions: Vec<(usize, usize)> =
                         tiles.iter().map(|(o, s)| (base + o, *s)).collect();
@@ -317,8 +330,8 @@ impl Av1Decoder {
                         continue;
                     };
                     let seq = self.sequence.clone().expect("sequence exists");
-                    let (_, end, tiles) =
-                        parse_tile_group(obu.payload, &header.tile).map_err(Error::invalid_state)?;
+                    let (_, end, tiles) = parse_tile_group(obu.payload, &header.tile)
+                        .map_err(Error::invalid_state)?;
                     let base = raw.len() + obu.payload_offset;
                     raw.extend_from_slice(obu.raw);
                     let positions: Vec<(usize, usize)> =
@@ -406,7 +419,11 @@ impl Av1Decoder {
         let slot = Some(self.free_slot().ok_or_else(|| {
             Error::resource_limit("no free reference slot in the decoded picture buffer")
         })?);
-        let retained = if h.refresh_frame_flags != 0 { slot } else { None };
+        let retained = if h.refresh_frame_flags != 0 {
+            slot
+        } else {
+            None
+        };
         let output = self.active.as_ref().expect("engine exists").pool.take()?;
 
         let mut name_slots = [-1i32; 7];
@@ -433,10 +450,9 @@ impl Av1Decoder {
             .collect();
         let ref_dpb: Vec<vk::VideoDecodeAV1DpbSlotInfoKHR<'_>> = ref_infos
             .iter()
-            .map(|i| {
-                let mut slot = vk::VideoDecodeAV1DpbSlotInfoKHR::default();
-                slot.p_std_reference_info = i;
-                slot
+            .map(|i| vk::VideoDecodeAV1DpbSlotInfoKHR {
+                p_std_reference_info: i,
+                ..Default::default()
             })
             .collect();
         let references: Vec<Reference> = used
@@ -450,8 +466,10 @@ impl Av1Decoder {
 
         let setup_state = h.state_after(seq);
         let setup_info = reference_info(&setup_state);
-        let mut setup_dpb = vk::VideoDecodeAV1DpbSlotInfoKHR::default();
-        setup_dpb.p_std_reference_info = &setup_info;
+        let setup_dpb = vk::VideoDecodeAV1DpbSlotInfoKHR {
+            p_std_reference_info: &setup_info,
+            ..Default::default()
+        };
 
         let mut tile_info_flags: vk::native::StdVideoAV1TileInfoFlags =
             unsafe { std::mem::zeroed() };
@@ -559,7 +577,8 @@ impl Av1Decoder {
         f.set_UsesLr(u32::from(h.uses_lr));
         f.set_usesChromaLr(u32::from(h.uses_chroma_lr));
         f.set_apply_grain(u32::from(h.film_grain.apply_grain));
-        let mut picture_info: vk::native::StdVideoDecodeAV1PictureInfo = unsafe { std::mem::zeroed() };
+        let mut picture_info: vk::native::StdVideoDecodeAV1PictureInfo =
+            unsafe { std::mem::zeroed() };
         picture_info.flags = f;
         picture_info.frame_type = u32::from(h.frame_type);
         picture_info.current_frame_id = h.current_frame_id;
@@ -583,7 +602,10 @@ impl Av1Decoder {
         picture_info.pGlobalMotion = &global_motion;
         let first_tile = tiles.first().map(|(o, _)| *o).unwrap_or(0);
         let bitstream = &bitstream[first_tile..];
-        let offsets: Vec<u32> = tiles.iter().map(|(o, _)| (*o - first_tile) as u32).collect();
+        let offsets: Vec<u32> = tiles
+            .iter()
+            .map(|(o, _)| (*o - first_tile) as u32)
+            .collect();
         let sizes: Vec<u32> = tiles.iter().map(|(_, s)| *s as u32).collect();
         let mut picture = vk::VideoDecodeAV1PictureInfoKHR::default()
             .std_picture_info(&picture_info)
@@ -608,9 +630,9 @@ impl Av1Decoder {
         if h.show_frame {
             self.push_output(output.clone(), chunk, (h.upscaled_width, h.frame_height));
         }
-        for i in 0..8 {
+        for (i, held) in self.refs.iter_mut().enumerate() {
             if h.refresh_frame_flags & (1 << i) != 0 {
-                self.refs[i] = Held {
+                *held = Held {
                     state: setup_state.clone(),
                     slot: retained,
                     output: Some(output.clone()),

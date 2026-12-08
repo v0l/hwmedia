@@ -412,8 +412,7 @@ impl HevcDecoder {
             std.num_short_term_ref_pic_sets = s.st_rps.len() as u8;
             std.num_long_term_ref_pics_sps = s.lt_ref_pics.len() as u8;
             std.pcm_sample_bit_depth_luma_minus1 = s.pcm_bit_depth_luma.saturating_sub(1) as u8;
-            std.pcm_sample_bit_depth_chroma_minus1 =
-                s.pcm_bit_depth_chroma.saturating_sub(1) as u8;
+            std.pcm_sample_bit_depth_chroma_minus1 = s.pcm_bit_depth_chroma.saturating_sub(1) as u8;
             std.log2_min_pcm_luma_coding_block_size_minus3 =
                 s.log2_min_pcm_cb.saturating_sub(3) as u8;
             std.log2_diff_max_min_pcm_luma_coding_block_size = s.log2_diff_max_min_pcm_cb as u8;
@@ -434,9 +433,12 @@ impl HevcDecoder {
             }
             std_sps.push(std);
 
-            if !std_vps.iter().any(
-                |v: &vk::native::StdVideoH265VideoParameterSet| u32::from(v.vps_video_parameter_set_id) == s.vps_id,
-            ) {
+            if !std_vps
+                .iter()
+                .any(|v: &vk::native::StdVideoH265VideoParameterSet| {
+                    u32::from(v.vps_video_parameter_set_id) == s.vps_id
+                })
+            {
                 let mut vps: vk::native::StdVideoH265VideoParameterSet =
                     unsafe { std::mem::zeroed() };
                 vps.vps_video_parameter_set_id = s.vps_id as u8;
@@ -617,12 +619,7 @@ impl HevcDecoder {
 
     fn free_slot(&self) -> Option<usize> {
         let count = self.active.as_ref()?.engine.slot_count();
-        (0..count).find(|s| {
-            !self
-                .dpb
-                .iter()
-                .any(|f| f.slot == Some(*s) && f.reference)
-        })
+        (0..count).find(|s| !self.dpb.iter().any(|f| f.slot == Some(*s) && f.reference))
     }
 
     fn decode_picture(
@@ -738,7 +735,8 @@ impl HevcDecoder {
             flags: unsafe { std::mem::zeroed() },
             PicOrderCntVal: poc,
         };
-        let setup_dpb = vk::VideoDecodeH265DpbSlotInfoKHR::default().std_reference_info(&setup_info);
+        let setup_dpb =
+            vk::VideoDecodeH265DpbSlotInfoKHR::default().std_reference_info(&setup_info);
 
         let mut picture_flags: vk::native::StdVideoDecodeH265PictureInfoFlags =
             unsafe { std::mem::zeroed() };

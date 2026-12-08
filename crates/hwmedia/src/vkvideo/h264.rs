@@ -288,7 +288,8 @@ impl H264Decoder {
         self.bump_all();
         self.dpb.clear();
         self.active = None;
-        let (profile, limits) = limits_for(&self.ctx, profile_of(Some(u32::from(sps.profile_idc))))?;
+        let (profile, limits) =
+            limits_for(&self.ctx, profile_of(Some(u32::from(sps.profile_idc))))?;
         let extent = vk::Extent2D {
             width: w,
             height: h,
@@ -628,11 +629,14 @@ impl H264Decoder {
             reserved: 0,
             PicOrderCnt: [poc, poc],
         };
-        let setup_dpb = vk::VideoDecodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_info);
+        let setup_dpb =
+            vk::VideoDecodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_info);
 
         let mut picture_flags: vk::native::StdVideoDecodeH264PictureInfoFlags =
             unsafe { std::mem::zeroed() };
-        picture_flags.set_is_intra(u32::from(slices.iter().all(|(h, _)| h.slice_type == SLICE_I)));
+        picture_flags.set_is_intra(u32::from(
+            slices.iter().all(|(h, _)| h.slice_type == SLICE_I),
+        ));
         picture_flags.set_IdrPicFlag(u32::from(first.idr));
         picture_flags.set_is_reference(u32::from(is_reference));
         let picture_info = vk::native::StdVideoDecodeH264PictureInfo {

@@ -105,7 +105,10 @@ fn matches_ffmpeg(codec: Codec) {
             panic!("native frame expected");
         };
         assert_eq!(native.kind, NativeKind::VulkanVideo);
-        assert_eq!((frame.width, frame.height), (streams::WIDTH, streams::HEIGHT));
+        assert_eq!(
+            (frame.width, frame.height),
+            (streams::WIDTH, streams::HEIGHT)
+        );
         let imported = import_to_wgpu_with_queue(&device, &queue, frame).expect("import");
         let planes = read_frame(&device, &queue, &imported).expect("readback");
         let mut bytes = Vec::new();
@@ -114,7 +117,33 @@ fn matches_ffmpeg(codec: Codec) {
         }
         got.push(streams::adler32(&bytes));
     }
-    assert_eq!(got, want, "readback differs from the ffmpeg software decode");
+    assert_eq!(
+        got, want,
+        "readback differs from the ffmpeg software decode"
+    );
+}
+
+#[test]
+fn frames_outlive_the_decoder_and_the_backend() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let backend = VulkanVideoBackend::new(&device).expect("backend");
+    let frames = decode(&backend, Codec::H264);
+    drop(backend);
+    let want = streams::reference_adler32(&Codec::H264);
+    let mut got = Vec::new();
+    for frame in &frames {
+        let imported = import_to_wgpu_with_queue(&device, &queue, frame).expect("import");
+        let planes = read_frame(&device, &queue, &imported).expect("readback");
+        let mut bytes = Vec::new();
+        for plane in &planes {
+            bytes.extend_from_slice(&plane.data);
+        }
+        got.push(streams::adler32(&bytes));
+    }
+    assert_eq!(got, want);
+    drop(frames);
 }
 
 #[test]
@@ -127,8 +156,8 @@ fn hevc_decodes_into_the_wgpu_device() {
     matches_ffmpeg(Codec::Hevc);
 }
 
+#[cfg(feature = "vkvideo-av1")]
 #[test]
-#[ignore = "AV1 chroma differs from the reference decode on NVIDIA, see the follow up issue"]
 fn av1_decodes_into_the_wgpu_device() {
     matches_ffmpeg(Codec::Av1);
 }

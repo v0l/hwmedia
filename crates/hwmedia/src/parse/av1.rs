@@ -1,14 +1,12 @@
 use super::bits::BitReader;
 
 pub const OBU_SEQUENCE_HEADER: u8 = 1;
-pub const OBU_TEMPORAL_DELIMITER: u8 = 2;
 pub const OBU_FRAME_HEADER: u8 = 3;
 pub const OBU_TILE_GROUP: u8 = 4;
 pub const OBU_FRAME: u8 = 6;
 pub const OBU_REDUNDANT_FRAME_HEADER: u8 = 7;
 
 pub const KEY_FRAME: u8 = 0;
-pub const INTER_FRAME: u8 = 1;
 pub const INTRA_ONLY_FRAME: u8 = 2;
 pub const SWITCH_FRAME: u8 = 3;
 
@@ -23,7 +21,6 @@ pub struct Obu<'a> {
     pub kind: u8,
     pub temporal_id: u8,
     pub spatial_id: u8,
-    pub has_extension: bool,
     pub payload: &'a [u8],
     pub raw: &'a [u8],
     pub payload_offset: usize,
@@ -73,7 +70,6 @@ pub fn split_obus(data: &[u8]) -> Option<Vec<Obu<'_>>> {
             kind,
             temporal_id,
             spatial_id,
-            has_extension,
             payload,
             raw: &data[at..start + size],
             payload_offset: used,
@@ -261,10 +257,8 @@ pub fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
         if !r.flag()? {
             s.seq_force_screen_content_tools = r.bits(1)? as u8;
         }
-        if s.seq_force_screen_content_tools > 0 {
-            if !r.flag()? {
-                s.seq_force_integer_mv = r.bits(1)? as u8;
-            }
+        if s.seq_force_screen_content_tools > 0 && !r.flag()? {
+            s.seq_force_integer_mv = r.bits(1)? as u8;
         }
         if s.enable_order_hint {
             s.order_hint_bits = r.bits(3)? + 1;
@@ -303,7 +297,9 @@ pub fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
         s.color_range = r.flag()?;
         s.subsampling_x = 1;
         s.subsampling_y = 1;
-    } else if s.color_primaries == 1 && s.transfer_characteristics == 13 && s.matrix_coefficients == 0
+    } else if s.color_primaries == 1
+        && s.transfer_characteristics == 13
+        && s.matrix_coefficients == 0
     {
         s.color_range = true;
     } else {
@@ -339,9 +335,7 @@ pub fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
 #[derive(Clone, Debug, Default)]
 pub struct RefState {
     pub valid: bool,
-    pub frame_id: u32,
     pub upscaled_width: u32,
-    pub frame_width: u32,
     pub frame_height: u32,
     pub render_width: u32,
     pub render_height: u32,
@@ -353,7 +347,6 @@ pub struct RefState {
     pub lf_mode_deltas: [i8; 2],
     pub seg_enabled: [u8; 8],
     pub seg_data: [[i16; 8]; 8],
-    pub showable_frame: bool,
     pub film_grain: FilmGrain,
     pub disable_frame_end_update_cdf: bool,
     pub segmentation_enabled: bool,
@@ -428,21 +421,10 @@ pub struct LoopRestoration {
     pub size: [u16; 3],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FilmGrain {
     pub apply_grain: bool,
     pub grain_seed: u16,
-    pub update_grain: bool,
-}
-
-impl Default for FilmGrain {
-    fn default() -> Self {
-        Self {
-            apply_grain: false,
-            grain_seed: 0,
-            update_grain: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -512,8 +494,7 @@ impl FrameHeader {
     }
 
     pub fn sign_bias(&self, seq: &SequenceHeader, reference: usize) -> bool {
-        seq.enable_order_hint
-            && seq.relative_dist(self.order_hints[reference], self.order_hint) > 0
+        seq.enable_order_hint && seq.relative_dist(self.order_hints[reference], self.order_hint) > 0
     }
 
     pub fn state_after(&self, seq: &SequenceHeader) -> RefState {
@@ -526,9 +507,7 @@ impl FrameHeader {
         RefState {
             sign_bias,
             valid: true,
-            frame_id: self.current_frame_id,
             upscaled_width: self.upscaled_width,
-            frame_width: self.frame_width,
             frame_height: self.frame_height,
             render_width: self.render_width,
             render_height: self.render_height,
@@ -540,7 +519,6 @@ impl FrameHeader {
             lf_mode_deltas: self.lf.mode_deltas,
             seg_enabled: self.seg.feature_enabled,
             seg_data: self.seg.feature_data,
-            showable_frame: self.showable_frame,
             film_grain: self.film_grain.clone(),
             disable_frame_end_update_cdf: self.disable_frame_end_update_cdf,
             segmentation_enabled: self.seg.enabled,
@@ -724,13 +702,12 @@ pub fn parse_frame_header(
         } else {
             r.flag().ok_or_else(bad)?
         };
-        h.error_resilient_mode = if h.frame_type == SWITCH_FRAME
-            || (h.frame_type == KEY_FRAME && h.show_frame)
-        {
-            true
-        } else {
-            r.flag().ok_or_else(bad)?
-        };
+        h.error_resilient_mode =
+            if h.frame_type == SWITCH_FRAME || (h.frame_type == KEY_FRAME && h.show_frame) {
+                true
+            } else {
+                r.flag().ok_or_else(bad)?
+            };
     }
     let intra = h.is_intra();
     let mut reference_state: [RefState; 8] = refs.clone();
@@ -788,13 +765,12 @@ pub fn parse_frame_header(
             }
         }
     }
-    h.refresh_frame_flags = if h.frame_type == SWITCH_FRAME
-        || (h.frame_type == KEY_FRAME && h.show_frame)
-    {
-        all_frames
-    } else {
-        r.bits(8).ok_or_else(bad)? as u8
-    };
+    h.refresh_frame_flags =
+        if h.frame_type == SWITCH_FRAME || (h.frame_type == KEY_FRAME && h.show_frame) {
+            all_frames
+        } else {
+            r.bits(8).ok_or_else(bad)? as u8
+        };
     if (!intra || h.refresh_frame_flags != all_frames)
         && h.error_resilient_mode
         && seq.enable_order_hint
@@ -809,7 +785,7 @@ pub fn parse_frame_header(
     }
 
     let (max_w, max_h) = seq.max_size();
-    let mut frame_size = |h: &mut FrameHeader, r: &mut BitReader| -> Option<()> {
+    let frame_size = |h: &mut FrameHeader, r: &mut BitReader| -> Option<()> {
         if h.frame_size_override_flag {
             h.frame_width = r.bits(seq.frame_width_bits_minus_1 + 1)? + 1;
             h.frame_height = r.bits(seq.frame_height_bits_minus_1 + 1)? + 1;
@@ -856,7 +832,10 @@ pub fn parse_frame_header(
         for i in 0..7 {
             h.ref_frame_idx[i] = r.bits(3).ok_or_else(bad)? as u8;
             if seq.frame_id_numbers_present {
-                let delta = r.bits(seq.delta_frame_id_length_minus_2 + 2).ok_or_else(bad)? + 1;
+                let delta = r
+                    .bits(seq.delta_frame_id_length_minus_2 + 2)
+                    .ok_or_else(bad)?
+                    + 1;
                 let modulus = 1u32 << id_len;
                 h.expected_frame_id[i] = (h.current_frame_id + modulus - delta) % modulus;
             }
@@ -955,8 +934,10 @@ pub fn parse_frame_header(
     let max_log2_tile_cols = tile_log2(1, sb_cols.min(64));
     let max_log2_tile_rows = tile_log2(1, sb_rows.min(64));
     let min_log2_tiles = min_log2_tile_cols.max(tile_log2(max_tile_area_sb, sb_rows * sb_cols));
-    let mut t = TileInfo::default();
-    t.uniform = r.flag().ok_or_else(bad)?;
+    let mut t = TileInfo {
+        uniform: r.flag().ok_or_else(bad)?,
+        ..Default::default()
+    };
     if t.uniform {
         t.cols_log2 = min_log2_tile_cols;
         while t.cols_log2 < max_log2_tile_cols {
@@ -1087,8 +1068,8 @@ pub fn parse_frame_header(
             for i in 0..8 {
                 for j in 0..8 {
                     let enabled = r.flag().ok_or_else(bad)?;
-                    h.seg.feature_enabled[i] = (h.seg.feature_enabled[i] & !(1 << j))
-                        | (u8::from(enabled) << j);
+                    h.seg.feature_enabled[i] =
+                        (h.seg.feature_enabled[i] & !(1 << j)) | (u8::from(enabled) << j);
                     let mut clipped = 0i32;
                     if enabled {
                         let bits = FEATURE_BITS[j];
@@ -1219,11 +1200,12 @@ pub fn parse_frame_header(
             }
             h.lr.size[0] = 256 >> (2 - shift);
             if planes > 1 {
-                let uv_shift = if seq.subsampling_x == 1 && seq.subsampling_y == 1 && h.uses_chroma_lr {
-                    r.bits(1).ok_or_else(bad)?
-                } else {
-                    0
-                };
+                let uv_shift =
+                    if seq.subsampling_x == 1 && seq.subsampling_y == 1 && h.uses_chroma_lr {
+                        r.bits(1).ok_or_else(bad)?
+                    } else {
+                        0
+                    };
                 h.lr.size[1] = h.lr.size[0] >> uv_shift;
                 h.lr.size[2] = h.lr.size[0] >> uv_shift;
             }
@@ -1344,10 +1326,9 @@ pub fn parse_frame_header(
     Ok(h)
 }
 
-pub fn parse_tile_group(
-    data: &[u8],
-    tile: &TileInfo,
-) -> Result<(usize, usize, Vec<(usize, usize)>), String> {
+pub type TileGroup = (usize, usize, Vec<(usize, usize)>);
+
+pub fn parse_tile_group(data: &[u8], tile: &TileInfo) -> Result<TileGroup, String> {
     let bad = || "truncated AV1 tile group".to_string();
     let tiles = tile.cols * tile.rows;
     let mut r = BitReader::new(data);

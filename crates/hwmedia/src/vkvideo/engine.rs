@@ -24,11 +24,9 @@ pub(crate) fn query_limits(
     caps: &mut vk::VideoCapabilitiesKHR<'_>,
 ) -> Result<Limits> {
     let result = unsafe {
-        (ctx.queue_instance.fp().get_physical_device_video_capabilities_khr)(
-            ctx.physical,
-            &profile.info,
-            caps,
-        )
+        (ctx.queue_instance
+            .fp()
+            .get_physical_device_video_capabilities_khr)(ctx.physical, &profile.info, caps)
     };
     if result != vk::Result::SUCCESS {
         return Err(unsupported(format!(
@@ -293,8 +291,7 @@ impl Engine {
         let buffer = unsafe { device.create_buffer(&info, None) }
             .map_err(|e| os(e, "vkCreateBuffer bitstream"))?;
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-        let wanted =
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let wanted = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
         let memory_type = self
             .ctx
             .memory_type(requirements.memory_type_bits, wanted)

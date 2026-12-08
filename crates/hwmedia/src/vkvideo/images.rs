@@ -42,9 +42,8 @@ impl Profile {
     }
 
     pub fn h265(profile_idc: u32) -> Arc<Profile> {
-        let chain = Box::new(
-            vk::VideoDecodeH265ProfileInfoKHR::default().std_profile_idc(profile_idc),
-        );
+        let chain =
+            Box::new(vk::VideoDecodeH265ProfileInfoKHR::default().std_profile_idc(profile_idc));
         let next = &*chain as *const vk::VideoDecodeH265ProfileInfoKHR<'static> as *const c_void;
         Self::build(vk::VideoCodecOperationFlagsKHR::DECODE_H265, chain, next)
     }
@@ -149,7 +148,9 @@ pub(crate) fn create_image(
     unsafe { device.bind_image_memory(image, memory, 0) }
         .map_err(|e| fail(e, "vkBindImageMemory decode image", Some(memory)))?;
     let mut view_usage = vk::ImageViewUsageCreateInfo::default().usage(match kind {
-        Kind::Dpb => vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR,
+        Kind::Dpb => {
+            vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
+        }
         Kind::Output => vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR,
     });
     let view_info = vk::ImageViewCreateInfo::default()
