@@ -26,6 +26,8 @@ jobs:
       - run: cargo test --workspace --all-features
       - run: cargo run -p hwmedia --example caps
       - run: cargo check -p hwmedia --no-default-features --all-targets
+      - if: matrix.os == 'windows-latest'
+        run: cargo check --workspace --examples
 
   cross:
     strategy:
