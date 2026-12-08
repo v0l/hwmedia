@@ -31,6 +31,16 @@ impl Profile {
         })
     }
 
+    pub fn av1() -> Arc<Profile> {
+        let chain = Box::new(
+            vk::VideoDecodeAV1ProfileInfoKHR::default()
+                .std_profile(vk::native::StdVideoAV1Profile_STD_VIDEO_AV1_PROFILE_MAIN)
+                .film_grain_support(false),
+        );
+        let next = &*chain as *const vk::VideoDecodeAV1ProfileInfoKHR<'static> as *const c_void;
+        Self::build(vk::VideoCodecOperationFlagsKHR::DECODE_AV1, chain, next)
+    }
+
     pub fn h265(profile_idc: u32) -> Arc<Profile> {
         let chain = Box::new(
             vk::VideoDecodeH265ProfileInfoKHR::default().std_profile_idc(profile_idc),

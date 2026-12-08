@@ -25,6 +25,8 @@ pub struct Obu<'a> {
     pub spatial_id: u8,
     pub has_extension: bool,
     pub payload: &'a [u8],
+    pub raw: &'a [u8],
+    pub payload_offset: usize,
 }
 
 fn leb128(data: &[u8]) -> Option<(u64, usize)> {
@@ -73,6 +75,8 @@ pub fn split_obus(data: &[u8]) -> Option<Vec<Obu<'_>>> {
             spatial_id,
             has_extension,
             payload,
+            raw: &data[at..start + size],
+            payload_offset: used,
         });
         at = start + size;
     }
@@ -353,6 +357,7 @@ pub struct RefState {
     pub film_grain: FilmGrain,
     pub disable_frame_end_update_cdf: bool,
     pub segmentation_enabled: bool,
+    pub sign_bias: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -512,8 +517,14 @@ impl FrameHeader {
     }
 
     pub fn state_after(&self, seq: &SequenceHeader) -> RefState {
-        let _ = seq;
+        let mut sign_bias = 0u8;
+        for name in 1..8 {
+            if self.sign_bias(seq, name) {
+                sign_bias |= 1 << (name - 1);
+            }
+        }
         RefState {
+            sign_bias,
             valid: true,
             frame_id: self.current_frame_id,
             upscaled_width: self.upscaled_width,

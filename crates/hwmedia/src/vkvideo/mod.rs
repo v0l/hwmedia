@@ -1,3 +1,4 @@
+mod av1;
 mod context;
 mod engine;
 mod h264;
@@ -98,6 +99,7 @@ impl Backend for VulkanVideoBackend {
         match config.codec {
             Codec::H264 => Ok(Box::new(h264::H264Decoder::open(&self.ctx, config)?)),
             Codec::Hevc => Ok(Box::new(hevc::HevcDecoder::open(&self.ctx, config)?)),
+            Codec::Av1 => Ok(Box::new(av1::Av1Decoder::open(&self.ctx, config)?)),
             ref other => Err(h264::unsupported_codec(other)),
         }
     }
