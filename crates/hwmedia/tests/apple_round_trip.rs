@@ -414,6 +414,7 @@ fn single_layer_output_has_one_temporal_id() {
 #[test]
 fn prores_real_frames_decode_and_match_ffmpeg() {
     if !available_decode(&Codec::ProRes) {
+        println!("skipped: no hardware prores decode");
         return;
     }
     let (w, h) = (160usize, 96usize);
@@ -498,6 +499,7 @@ fn prores_decoder_opens_on_hardware() {
         .find(Media::Video, Direction::Decode, &Codec::ProRes)
         .is_empty()
     {
+        println!("skipped: no hardware prores decode");
         return;
     }
     let mut dec = b

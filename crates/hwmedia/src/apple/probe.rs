@@ -315,6 +315,9 @@ fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
         Implementation::Hardware,
     );
     let ladder = formats::decoder_trials(&codec);
+    if ladder.max_width == 0 {
+        return None;
+    }
     caps.max_width = ladder.max_width;
     caps.max_height = ladder.max_height;
     caps.bit_depths = ladder.bit_depths;

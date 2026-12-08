@@ -74,17 +74,24 @@ fn key_chunk(codec: Codec) -> Chunk {
     chunk.expect("key chunk")
 }
 
-fn subject(codec: Codec) -> Option<Subject> {
+fn has_hardware(codec: &Codec) -> bool {
     let probe = hwmedia::windows::backend();
     let caps = probe.capabilities();
     for direction in [hwmedia::Direction::Encode, hwmedia::Direction::Decode] {
         if caps
-            .find(hwmedia::Media::Video, direction, &codec)
+            .find(hwmedia::Media::Video, direction, codec)
             .is_empty()
         {
             println!("skipped: no hardware {codec} {direction:?}");
-            return None;
+            return false;
         }
+    }
+    true
+}
+
+fn subject(codec: Codec) -> Option<Subject> {
+    if !has_hardware(&codec) {
+        return None;
     }
     let key = key_chunk(codec.clone());
     Some(Subject {
@@ -140,6 +147,9 @@ fn decode_one(codec: Codec, output: hwmedia::OutputPreference) -> VideoFrame {
 #[test]
 fn windows_decoder_cpu_output_matches_the_gradient() {
     let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    if !has_hardware(&Codec::H264) {
+        return;
+    }
     let frame = decode_one(
         Codec::H264,
         hwmedia::OutputPreference::Cpu(PixelFormat::Nv12),
@@ -165,6 +175,9 @@ fn windows_decoder_cpu_output_matches_the_gradient() {
 #[test]
 fn windows_decoder_native_output_is_a_shared_d3d11_handle() {
     let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    if !has_hardware(&Codec::H264) {
+        return;
+    }
     let frame = decode_one(Codec::H264, hwmedia::OutputPreference::Native);
     let FrameData::Native(native) = &frame.data else {
         panic!("native expected")
