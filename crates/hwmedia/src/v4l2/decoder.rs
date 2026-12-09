@@ -173,9 +173,21 @@ impl V4l2Decoder {
         fmt.kind = BUF_TYPE_CAPTURE_MPLANE;
         self.dev
             .check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut fmt)?;
-        fmt.fmt.pix_mp.pixelformat = PIX_NV12;
-        self.dev
-            .check("VIDIOC_S_FMT (capture)", VIDIOC_S_FMT, &mut fmt)?;
+        let mut chosen = false;
+        for wanted in CAPTURE_FORMAT_ORDER {
+            fmt.fmt.pix_mp.pixelformat = wanted;
+            if self.dev.call(VIDIOC_S_FMT, &mut fmt).is_ok()
+                && unsafe { fmt.fmt.pix_mp.pixelformat } == wanted
+            {
+                chosen = true;
+                break;
+            }
+        }
+        if !chosen {
+            return Err(self
+                .dev
+                .unsupported("accepts neither NM12 nor NV12 for its frames"));
+        }
         self.dev
             .check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut fmt)?;
         let pix = unsafe { fmt.fmt.pix_mp };
@@ -419,25 +431,28 @@ impl V4l2Decoder {
     }
 }
 
+const CAPTURE_FORMAT_ORDER: [u32; 2] = [PIX_NM12, PIX_NV12];
+
 fn copy_nv12(buffer: &CaptureBuffer, l: &CaptureLayout) -> FrameData {
+    let y_map = buffer.maps[0].bytes();
+    let uv_map = buffer.maps.get(1).map(Mapped::bytes);
+    copy_nv12_from(y_map, uv_map, l)
+}
+
+fn copy_nv12_from(y_map: &[u8], uv_plane: Option<&[u8]>, l: &CaptureLayout) -> FrameData {
     let w = l.crop.width as usize;
     let h = l.crop.height as usize;
     let left = l.crop.left.max(0) as usize;
     let top = l.crop.top.max(0) as usize;
     let mut out = Vec::with_capacity(w * h * 3 / 2);
-    let (y_map, y_stride) = (buffer.maps[0].bytes(), l.stride[0] as usize);
+    let y_stride = l.stride[0] as usize;
     for row in 0..h {
         let start = (top + row) * y_stride + left;
         out.extend_from_slice(&y_map[start..start + w]);
     }
-    let (uv_map, uv_stride, uv_base) = if l.planes == 2 {
-        (buffer.maps[1].bytes(), l.stride[1] as usize, 0usize)
-    } else {
-        (
-            buffer.maps[0].bytes(),
-            y_stride,
-            y_stride * l.padded_height as usize,
-        )
+    let (uv_map, uv_stride, uv_base) = match uv_plane {
+        Some(plane) if l.planes == 2 => (plane, l.stride[1] as usize, 0usize),
+        _ => (y_map, y_stride, y_stride * l.padded_height as usize),
     };
     let chroma_w = w.div_ceil(2) * 2;
     for row in 0..h.div_ceil(2) {
@@ -606,5 +621,70 @@ impl Instance for V4l2Decoder {
 impl Drop for V4l2Decoder {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tv_layout() -> CaptureLayout {
+        CaptureLayout {
+            format: PIX_NM12,
+            planes: 2,
+            stride: [640, 640],
+            padded_height: 368,
+            crop: Rect {
+                left: 0,
+                top: 0,
+                width: 640,
+                height: 360,
+            },
+        }
+    }
+
+    fn pattern(rows: usize, salt: u8) -> Vec<u8> {
+        (0..rows * 640)
+            .map(|i| ((i / 640) as u8).wrapping_mul(7) ^ (i as u8) ^ salt)
+            .collect()
+    }
+
+    #[test]
+    fn two_plane_tv_buffer_copies_luma_and_chroma_exactly() {
+        let mut luma = pattern(360, 1);
+        luma.resize(368 * 640, 0x51);
+        let chroma = pattern(180, 2);
+        let mut chroma_plane = chroma.clone();
+        chroma_plane.resize(184 * 640, 0);
+        let FrameData::Cpu { planes, .. } =
+            copy_nv12_from(&luma, Some(&chroma_plane), &tv_layout())
+        else {
+            panic!("cpu frame expected");
+        };
+        let data = &planes[0].data;
+        assert_eq!(data.len(), 640 * 360 * 3 / 2);
+        assert_eq!(&data[..640 * 360], &luma[..640 * 360]);
+        assert_eq!(&data[640 * 360..], &chroma[..]);
+    }
+
+    #[test]
+    fn single_plane_chroma_starts_after_the_padded_luma_rows() {
+        let mut layout = tv_layout();
+        layout.format = PIX_NV12;
+        layout.planes = 1;
+        let mut buffer = pattern(360, 1);
+        buffer.resize(368 * 640, 0x51);
+        let chroma = pattern(180, 2);
+        buffer.extend_from_slice(&chroma);
+        buffer.resize(552 * 640, 0);
+        let FrameData::Cpu { planes, .. } = copy_nv12_from(&buffer, None, &layout) else {
+            panic!("cpu frame expected");
+        };
+        assert_eq!(&planes[0].data[640 * 360..], &chroma[..]);
+    }
+
+    #[test]
+    fn two_plane_format_is_tried_before_single_plane() {
+        assert_eq!(CAPTURE_FORMAT_ORDER, [PIX_NM12, PIX_NV12]);
     }
 }
