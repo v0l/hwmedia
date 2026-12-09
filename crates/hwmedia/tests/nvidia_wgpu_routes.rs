@@ -148,6 +148,7 @@ fn wgpu_device(bus: &str) -> (wgpu::Device, wgpu::Queue) {
         .expect("Vulkan adapter for HWMEDIA_VULKAN_PCI");
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: wgpu::Features::TEXTURE_FORMAT_NV12
+            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
             | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD,
         ..Default::default()
     }))
@@ -693,4 +694,122 @@ fn decode_to_wgpu_texture_routes_on_gpu1() {
         }
         native.close();
     }
+}
+
+fn load() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn fps(ms: &[f64]) -> f64 {
+    let mut sorted = ms.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    1000.0 / sorted[sorted.len() / 2]
+}
+
+fn once(mut one: impl FnMut() -> usize) -> f64 {
+    let start = Instant::now();
+    let frames = one();
+    assert_eq!(frames, FRAMES);
+    start.elapsed().as_secs_f64() * 1000.0 / frames as f64
+}
+
+#[test]
+fn native_route_against_pinned_cpu_route_alternating_on_gpu1() {
+    if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_GPU_TESTS=1 and HWMEDIA_VULKAN_PCI, run under gpu-run 1");
+        return;
+    }
+    watchdog();
+    let bus = std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI");
+    let backend = NvidiaBackend::probe_ordinal(0).expect("NVDEC on GPU1");
+    let context = CudaContext::new(0).unwrap();
+    context.bind_to_thread().unwrap();
+    let (device, queue) = wgpu_device(&bus);
+    let (width, height) = (1920, 1080);
+    let chunks = stream(width, height);
+    let mut native = open(&backend, width, height, false);
+    let mut cpu = open(&backend, width, height, true);
+    let host_luma = plain(&device, wgpu::TextureFormat::R8Unorm, width, height);
+    let host_chroma = plain(
+        &device,
+        wgpu::TextureFormat::Rg8Unorm,
+        width / 2,
+        height / 2,
+    );
+    let luma = opaque_plane(
+        &device,
+        &context,
+        wgpu::TextureFormat::R8Unorm,
+        vk::Format::R8_UNORM,
+        width,
+        height,
+        1,
+    )
+    .expect("opaque luma");
+    let chroma = opaque_plane(
+        &device,
+        &context,
+        wgpu::TextureFormat::Rg8Unorm,
+        vk::Format::R8G8_UNORM,
+        width / 2,
+        height / 2,
+        2,
+    )
+    .expect("opaque chroma");
+    let mut host_a = Vec::new();
+    let mut host_b = Vec::new();
+    let mut export = Vec::new();
+    let mut copy = Vec::new();
+    let mut refusal = String::new();
+    let host = |cpu: &mut Box<VideoDecoder>| {
+        once(|| {
+            let count = run(cpu, &chunks, |f| {
+                upload(&queue, &f, &host_luma, &host_chroma)
+            });
+            queue.submit([]);
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            count
+        })
+    };
+    host(&mut cpu);
+    for round in 0..5 {
+        let load_before = load();
+        let a = host(&mut cpu);
+        let e = once(|| {
+            run(&mut native, &chunks, |f| match backend.export_dma_buf(&f) {
+                Ok(exported) => {
+                    if let Err(e) = hwmedia::import_to_wgpu(&device, &exported) {
+                        refusal = e.to_string();
+                    }
+                }
+                Err(e) => refusal = e.to_string(),
+            })
+        });
+        let c = once(|| run(&mut native, &chunks, |f| to_opaque(&f, &luma, &chroma)));
+        let b = host(&mut cpu);
+        println!(
+            "round {round} load {load_before} -> {}: pinned cpu {a:.3} ms, native export+import {e:.3} ms, native d2d opaque {c:.3} ms, pinned cpu again {b:.3} ms",
+            load()
+        );
+        host_a.push(a);
+        host_b.push(b);
+        export.push(e);
+        copy.push(c);
+    }
+    println!("last dmabuf import answer: {refusal}");
+    let spread = (fps(&host_a) - fps(&host_b)).abs() / fps(&host_a) * 100.0;
+    println!(
+        "{width}x{height} median fps: pinned cpu A {:.0}, pinned cpu B {:.0} (A/A {spread:.1} percent), native export then import {:.0}, native d2d opaque {:.0}",
+        fps(&host_a),
+        fps(&host_b),
+        fps(&export),
+        fps(&copy)
+    );
+    native.close();
+    cpu.close();
 }
