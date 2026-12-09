@@ -240,7 +240,10 @@ impl Context {
     }
 
     pub fn sync(&self, surface: VaSurfaceId) -> Result<()> {
-        let _serial = self.dev.is_nvidia().then(crate::gpu_guard::nvidia_vaapi_lock);
+        let _serial = self
+            .dev
+            .is_nvidia()
+            .then(crate::gpu_guard::nvidia_vaapi_lock);
         let sync = self.dev.va.sync_surface;
         let display = self.dev.display as usize;
         run_bounded(self.deadline, move || unsafe {
@@ -270,7 +273,8 @@ fn claim_nvidia(dev: &Device) -> Result<Option<crate::gpu_guard::Claim>> {
 
 const HEALTHY_SYNC_MAX_MS: u64 = 82;
 const HEALTHY_SYNC_FACTOR: u64 = 100;
-pub const SYNC_DEADLINE: Duration = Duration::from_millis(HEALTHY_SYNC_MAX_MS * HEALTHY_SYNC_FACTOR);
+pub const SYNC_DEADLINE: Duration =
+    Duration::from_millis(HEALTHY_SYNC_MAX_MS * HEALTHY_SYNC_FACTOR);
 
 pub fn run_bounded<T: Send + 'static>(
     deadline: Duration,

@@ -13,7 +13,11 @@ fn units(stream: &[u8]) -> Vec<Chunk> {
     while at + 4 < stream.len() {
         if stream[at..at + 3] == [0, 0, 1] {
             if stream[at + 3] & 0x1f == 9 {
-                starts.push(if at > 0 && stream[at - 1] == 0 { at - 1 } else { at });
+                starts.push(if at > 0 && stream[at - 1] == 0 {
+                    at - 1
+                } else {
+                    at
+                });
             }
             at += 3;
         } else {

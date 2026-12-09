@@ -64,7 +64,10 @@ fn overlapping_nvidia_contexts_in_one_process_are_refused_not_wedged() {
     let mut outputs = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
     while outputs == 0 {
-        assert!(Instant::now() < deadline, "the first VA-API frame never came");
+        assert!(
+            Instant::now() < deadline,
+            "the first VA-API frame never came"
+        );
         if let Some(chunk) = chunks.next() {
             let mut input = chunk;
             while let Err(SubmitError::Full(back)) = decoder.submit(input) {

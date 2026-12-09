@@ -2,9 +2,10 @@ use crate::normalize_pci_bus_id;
 
 pub(crate) fn cuda_ordinal_of(bus: &str, visible: &[Option<String>]) -> Option<usize> {
     let want = normalize_pci_bus_id(bus);
-    visible
-        .iter()
-        .position(|b| b.as_deref().is_some_and(|b| normalize_pci_bus_id(b) == want))
+    visible.iter().position(|b| {
+        b.as_deref()
+            .is_some_and(|b| normalize_pci_bus_id(b) == want)
+    })
 }
 
 pub(crate) fn check_ordinal(
