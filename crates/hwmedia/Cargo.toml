@@ -256,7 +256,7 @@ required-features = ["wgpu", "nvidia"]
 
 [[test]]
 name = "nvidia_wgpu_routes"
-required-features = ["wgpu"]
+required-features = ["wgpu", "nvidia"]
 
 [[test]]
 name = "vulkan_video_timing"
