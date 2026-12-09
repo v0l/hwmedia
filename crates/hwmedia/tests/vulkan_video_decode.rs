@@ -156,7 +156,20 @@ fn hevc_decodes_into_the_wgpu_device() {
     matches_ffmpeg(Codec::Hevc);
 }
 
-#[cfg(feature = "vkvideo-av1")]
+#[test]
+fn av1_has_a_capability_table_row() {
+    let Some((device, _queue)) = device() else {
+        return;
+    };
+    let backend = VulkanVideoBackend::new(&device).expect("backend");
+    let capabilities = backend.capabilities();
+    let rows = capabilities.find(Media::Video, Direction::Decode, &Codec::Av1);
+    let row = rows.first().expect("an AV1 row");
+    assert_eq!(row.provider, "vulkan-video");
+    assert!(row.bit_depths.contains(&8));
+    assert!(row.max_width >= streams::WIDTH && row.max_height >= streams::HEIGHT);
+}
+
 #[test]
 fn av1_decodes_into_the_wgpu_device() {
     matches_ffmpeg(Codec::Av1);

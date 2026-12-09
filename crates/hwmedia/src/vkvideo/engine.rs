@@ -385,7 +385,6 @@ impl Engine {
         self.ensure_bitstream(aligned)?;
         let bitstream = self.bitstream.as_ref().expect("bitstream");
         unsafe {
-            std::ptr::write_bytes(bitstream.ptr, 0, bitstream.size as usize);
             std::ptr::copy_nonoverlapping(request.bitstream.as_ptr(), bitstream.ptr, length);
             std::ptr::write_bytes(bitstream.ptr.add(length), 0, aligned as usize - length);
         }

@@ -24,7 +24,6 @@ v4l2 = []
 webos = ["dep:libloading"]
 conformance = []
 wgpu = ["dep:wgpu", "dep:ash", "dep:libc", "dep:objc2", "dep:objc2-metal"]
-vkvideo-av1 = ["wgpu"]
 
 [dependencies]
 wgpu = { version = "30", optional = true }
