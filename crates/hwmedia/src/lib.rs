@@ -6,9 +6,11 @@ mod device;
 mod error;
 mod frame;
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(any(feature = "nvidia", feature = "vaapi")), allow(dead_code))]
 mod gpu_guard;
 mod instance;
 #[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "wgpu")))]
+#[cfg_attr(not(feature = "vaapi"), allow(dead_code))]
 mod parse;
 mod present;
 
