@@ -235,7 +235,8 @@ impl H264Decoder {
         let count = sps.dpb_frames() as usize + 1 + SPARE_SURFACES;
         let pool = SurfacePool::new(&self.dev, w, h, count)?;
         let mut ids = pool.ids();
-        let ctx = Context::new(&self.dev, &self.config, w, h, &mut ids)?;
+        let mut ctx = Context::new(&self.dev, &self.config, w, h, &mut ids)?;
+        ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
         self.ctx = Some(ctx);
         self.pool = Some(pool);
         self.active = Some(key);

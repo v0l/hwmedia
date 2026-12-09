@@ -271,6 +271,7 @@ pub fn parse_st_rps(r: &mut BitReader, idx: usize, sets: &[ShortTermRps]) -> Opt
 #[derive(Clone, Debug)]
 pub struct Sps {
     pub id: u32,
+    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     pub vps_id: u32,
     pub profile_idc: u8,
     pub chroma_format_idc: u32,
