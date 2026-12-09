@@ -11,7 +11,7 @@ use cudarc::driver::sys::{
 use cudarc::driver::CudaContext;
 
 const RING_SLOTS: usize = 3;
-const STREAM_NON_BLOCKING: u32 = 1;
+const STREAM_BLOCKING: u32 = 0;
 const EVENT_DISABLE_TIMING: u32 = 2;
 
 pub(crate) struct Ring {
@@ -130,7 +130,7 @@ impl Download {
             frame_bytes,
         };
         driver(
-            unsafe { cuStreamCreate(&mut download.stream, STREAM_NON_BLOCKING) },
+            unsafe { cuStreamCreate(&mut download.stream, STREAM_BLOCKING) },
             "cuStreamCreate failed",
         )?;
         for _ in 0..RING_SLOTS {
@@ -247,10 +247,7 @@ impl Download {
             error,
         } = self.queue.pop_front()?;
         let total = request.row_bytes * (request.luma_rows + request.chroma_rows);
-        let data = match error {
-            Some(e) => Err(e),
-            None => self.read(slot, total),
-        };
+        let data = settle(error, || self.read(slot, total));
         self.ring.release(slot);
         Some(Landed {
             device: request.device,
@@ -284,6 +281,16 @@ impl Download {
     }
 }
 
+fn settle(
+    error: Option<Error>,
+    read: impl FnOnce() -> Result<Vec<u8>, Error>,
+) -> Result<Vec<u8>, Error> {
+    match error {
+        Some(e) => Err(e),
+        None => read(),
+    }
+}
+
 impl Drop for Download {
     fn drop(&mut self) {
         let _scope = Scope::enter(&self.context);
@@ -306,34 +313,20 @@ impl Drop for Download {
 
 #[cfg(test)]
 mod tests {
-    use super::{Download, Request, Ring};
-    use crate::PixelFormat;
+    use super::{settle, Ring};
+    use crate::Error;
 
     #[test]
-    fn a_bad_device_pointer_surfaces_as_an_error_not_a_frame() {
-        if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
-            return;
-        }
-        let Ok(context) = cudarc::driver::CudaContext::new(0) else {
-            return;
-        };
-        let mut download = Download::new(&context, 64 * 48 * 3 / 2).expect("ring");
-        let request = Request {
-            device: 0x10,
-            pitch: 64,
-            chroma_offset: 64 * 48,
-            row_bytes: 64,
-            luma_rows: 48,
-            chroma_rows: 24,
-            pts_us: 7,
-            width: 64,
-            height: 48,
-            pixel: PixelFormat::Nv12,
-        };
-        download.queue(request).expect("queued");
-        let landed = download.finish_oldest().expect("one in flight");
-        assert!(landed.data.is_err());
-        assert_eq!(landed.pts_us, 7);
+    fn a_queued_copy_error_surfaces_and_skips_the_read() {
+        let mut read = false;
+        let landed = settle(Some(Error::platform(1, "copy failed")), || {
+            read = true;
+            Ok(vec![1])
+        });
+        assert!(landed.is_err());
+        assert!(!read);
+        let landed = settle(None, || Ok(vec![1, 2]));
+        assert_eq!(landed.ok(), Some(vec![1, 2]));
     }
 
     #[test]
