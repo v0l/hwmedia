@@ -23,6 +23,13 @@ fn watchdog() {
     });
 }
 
+#[inline(never)]
+fn poison_stack(byte: u8) {
+    let mut block = [0u8; 16384];
+    block.fill(byte);
+    std::hint::black_box(&mut block);
+}
+
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
         println!("skipped: set HWMEDIA_GPU_TESTS=1 and HWMEDIA_VULKAN_PCI, run under gpu-run 1");
@@ -54,7 +61,10 @@ fn decode(backend: &VulkanVideoBackend, codec: Codec) -> Vec<VideoFrame> {
         let mut input = chunk;
         loop {
             assert!(Instant::now() < deadline, "decode timed out");
-            match decoder.submit(input) {
+            match decoder.submit({
+                poison_stack(0xAA);
+                input
+            }) {
                 Ok(()) => break,
                 Err(SubmitError::Full(back)) => {
                     input = back;
