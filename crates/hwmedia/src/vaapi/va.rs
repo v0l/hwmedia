@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
@@ -233,8 +234,60 @@ impl Context {
     }
 
     pub fn sync(&self, surface: VaSurfaceId) -> Result<()> {
-        let status = unsafe { (self.dev.va.sync_surface)(self.dev.display, surface) };
-        check(&self.dev, status, "vaSyncSurface")
+        poll_surface(SYNC_DEADLINE, || {
+            let mut state: i32 = 0;
+            let status = unsafe {
+                (self.dev.va.query_surface_status)(self.dev.display, surface, &mut state)
+            };
+            check(&self.dev, status, "vaQuerySurfaceStatus")?;
+            Ok(state)
+        })
+    }
+}
+
+pub const SYNC_DEADLINE: Duration = Duration::from_secs(20);
+const SURFACE_RENDERING: i32 = 1;
+const SURFACE_DISPLAYING: i32 = 2;
+
+pub fn poll_surface(deadline: Duration, mut query: impl FnMut() -> Result<i32>) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let state = query()?;
+        if state != SURFACE_RENDERING && state != SURFACE_DISPLAYING {
+            return Ok(());
+        }
+        if start.elapsed() >= deadline {
+            return Err(Error::platform(
+                -1,
+                format!(
+                    "vaQuerySurfaceStatus: surface still rendering after {} s, the driver is wedged (NVIDIA VA-API needs NVD_GPU to name a visible CUDA ordinal and must not share a process with other GPU contexts)",
+                    deadline.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+
+    #[test]
+    fn stuck_surface_times_out_instead_of_blocking() {
+        let err = poll_surface(Duration::from_millis(30), || Ok(SURFACE_RENDERING)).unwrap_err();
+        assert!(err.message.contains("wedged"));
+    }
+
+    #[test]
+    fn ready_surface_returns_after_rendering() {
+        let mut calls = 0;
+        poll_surface(Duration::from_secs(5), || {
+            calls += 1;
+            Ok(if calls < 3 { SURFACE_RENDERING } else { 4 })
+        })
+        .unwrap();
+        assert_eq!(calls, 3);
     }
 }
 

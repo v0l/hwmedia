@@ -207,7 +207,7 @@ type BeginPicture = unsafe extern "C" fn(VaDisplay, VaContextId, VaSurfaceId) ->
 type RenderPicture =
     unsafe extern "C" fn(VaDisplay, VaContextId, *mut VaBufferId, c_int) -> VaStatus;
 type EndPicture = unsafe extern "C" fn(VaDisplay, VaContextId) -> VaStatus;
-type SyncSurface = unsafe extern "C" fn(VaDisplay, VaSurfaceId) -> VaStatus;
+type QuerySurfaceStatus = unsafe extern "C" fn(VaDisplay, VaSurfaceId, *mut c_int) -> VaStatus;
 type CreateImage =
     unsafe extern "C" fn(VaDisplay, *mut ImageFormat, c_int, c_int, *mut Image) -> VaStatus;
 type DestroyImage = unsafe extern "C" fn(VaDisplay, VaImageId) -> VaStatus;
@@ -261,7 +261,7 @@ pub struct Va {
     pub begin_picture: BeginPicture,
     pub render_picture: RenderPicture,
     pub end_picture: EndPicture,
-    pub sync_surface: SyncSurface,
+    pub query_surface_status: QuerySurfaceStatus,
     pub create_image: CreateImage,
     pub destroy_image: DestroyImage,
     pub get_image: GetImage,
@@ -315,7 +315,7 @@ impl Va {
             begin_picture: sym!(va, b"vaBeginPicture\0"),
             render_picture: sym!(va, b"vaRenderPicture\0"),
             end_picture: sym!(va, b"vaEndPicture\0"),
-            sync_surface: sym!(va, b"vaSyncSurface\0"),
+            query_surface_status: sym!(va, b"vaQuerySurfaceStatus\0"),
             create_image: sym!(va, b"vaCreateImage\0"),
             destroy_image: sym!(va, b"vaDestroyImage\0"),
             get_image: sym!(va, b"vaGetImage\0"),
