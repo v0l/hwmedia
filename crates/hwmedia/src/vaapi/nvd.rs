@@ -33,6 +33,21 @@ pub(crate) fn check_ordinal(
     }
 }
 
+pub(crate) fn installed_gpus() -> usize {
+    std::fs::read_dir("/proc/driver/nvidia/gpus")
+        .map(|d| d.count())
+        .unwrap_or(0)
+}
+
+pub(crate) fn check_narrowing(visible: usize, installed: usize) -> Result<(), String> {
+    if visible > 0 && installed > visible {
+        return Err(format!(
+            "the CUDA device list of this process shows {visible} of {installed} NVIDIA GPUs (CUDA_VISIBLE_DEVICES, as set by gpu-run): the NVIDIA VA-API driver never finishes a decode then, whatever NVD_GPU says. Unset CUDA_VISIBLE_DEVICES for the VA-API process and name the GPU by its render node or NVD_GPU={{CUDA ordinal in the full list}}"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "nvidia", target_pointer_width = "64"))]
 pub(crate) fn visible_topology() -> Vec<Option<String>> {
     crate::nvidia::visible_buses()
@@ -80,6 +95,13 @@ mod tests {
     fn hidden_gpu_is_refused() {
         let err = check_ordinal("0000:01:00.0", None, &only_gpu1()).unwrap_err();
         assert!(err.contains("CUDA_VISIBLE_DEVICES"), "{err}");
+    }
+
+    #[test]
+    fn narrowed_cuda_list_is_refused() {
+        assert!(check_narrowing(1, 2).is_err());
+        assert!(check_narrowing(2, 2).is_ok());
+        assert!(check_narrowing(0, 2).is_ok());
     }
 
     #[test]

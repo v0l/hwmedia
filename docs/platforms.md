@@ -13,6 +13,15 @@ Which operating systems hwmedia reaches, and through which backend.
 | Linux | | `hwmedia::nvidia`, `hwmedia::vaapi` | VA-API, NVDEC, NVENC |
 | Web | | `hwmedia::web` | WebCodecs |
 
+## NVIDIA VA-API on Linux
+
+The NVIDIA VA-API driver (nvidia-vaapi-driver, direct backend) never finishes a decode in two situations, measured on 595.112.07 with two RTX PRO 6000 cards:
+
+- another GPU context of the same process is alive: an NVENC session or a Vulkan device created through `hwmedia::vkvideo::request_device`. hwmedia refuses the second open with `Unsupported` naming the first, so close the NVIDIA VA-API decoder before opening NVENC or the Vulkan video device on that GPU, or run them in separate processes.
+- the CUDA device list is narrower than the installed GPUs (`CUDA_VISIBLE_DEVICES`, which `gpu-run` sets). The decode wedges even with the right `NVD_GPU`, so hwmedia refuses it with `Unsupported`. Unset `CUDA_VISIBLE_DEVICES` for the VA-API process. `NVD_GPU` is a CUDA ordinal, and hwmedia refuses a value that is not the ordinal of the chosen render node's PCI bus id. The driver has no other mapping, so leave `NVD_GPU` unset and it matches the DRM fd to CUDA by UUID.
+
+NVIDIA VA-API work in one process is also serialised behind one lock, and every `vaSyncSurface` is bounded by `VideoDecoderConfig::sync_timeout`. The default is 8.2 s: the slowest healthy sync measured over 50 frames of 1080p H.264 in six runs was 82 ms (p50 1.2 ms, p99 2.5 to 5 ms), times a factor of 100. A sync that passes the bound returns `Platform(-1)` saying the driver is wedged.
+
 ## Google TV and Android TV
 
 Sony Bravia and most TCL televisions run Google TV or Android TV. Both are Android, so they use the Android backend and need no new crate. A TV differs from a phone in what its codec list holds and in one playback mode. The capability table shows these columns for every entry:

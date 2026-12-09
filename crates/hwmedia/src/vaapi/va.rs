@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{Error, Result};
 
@@ -241,14 +241,12 @@ impl Context {
 
     pub fn sync(&self, surface: VaSurfaceId) -> Result<()> {
         let _serial = self.dev.is_nvidia().then(crate::gpu_guard::nvidia_vaapi_lock);
-        poll_surface(self.deadline, || {
-            let mut state: i32 = 0;
-            let status = unsafe {
-                (self.dev.va.query_surface_status)(self.dev.display, surface, &mut state)
-            };
-            check(&self.dev, status, "vaQuerySurfaceStatus")?;
-            Ok(state)
+        let sync = self.dev.va.sync_surface;
+        let display = self.dev.display as usize;
+        run_bounded(self.deadline, move || unsafe {
+            sync(display as VaDisplay, surface)
         })
+        .and_then(|status| check(&self.dev, status, "vaSyncSurface"))
     }
 }
 
@@ -259,6 +257,8 @@ fn claim_nvidia(dev: &Device) -> Result<Option<crate::gpu_guard::Claim>> {
     let bus = dev.identity.pci_bus_id.clone();
     if let Some(bus) = &bus {
         let visible = super::nvd::visible_topology();
+        super::nvd::check_narrowing(visible.len(), super::nvd::installed_gpus())
+            .map_err(|e| Error::unsupported(crate::Layer::Backend, e))?;
         let nvd_gpu = std::env::var("NVD_GPU").ok();
         super::nvd::check_ordinal(bus, nvd_gpu.as_deref(), &visible)
             .map_err(|e| Error::unsupported(crate::Layer::Backend, e))?;
@@ -268,50 +268,30 @@ fn claim_nvidia(dev: &Device) -> Result<Option<crate::gpu_guard::Claim>> {
         .map(Some)
 }
 
-pub const SYNC_DEADLINE: Duration = Duration::from_secs(20);
-const SURFACE_RENDERING: i32 = 1;
-const SURFACE_DISPLAYING: i32 = 2;
+const HEALTHY_SYNC_MAX_MS: u64 = 82;
+const HEALTHY_SYNC_FACTOR: u64 = 100;
+pub const SYNC_DEADLINE: Duration = Duration::from_millis(HEALTHY_SYNC_MAX_MS * HEALTHY_SYNC_FACTOR);
 
-pub fn poll_surface(deadline: Duration, mut query: impl FnMut() -> Result<i32>) -> Result<()> {
-    let start = Instant::now();
-    loop {
-        let state = query()?;
-        if state != SURFACE_RENDERING && state != SURFACE_DISPLAYING {
-            return Ok(());
-        }
-        if start.elapsed() >= deadline {
-            return Err(Error::platform(
-                -1,
-                format!(
-                    "vaQuerySurfaceStatus: surface still rendering after {} s, the driver is wedged (NVIDIA VA-API needs NVD_GPU to name a visible CUDA ordinal and must not share a process with other GPU contexts)",
-                    deadline.as_secs()
-                ),
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[cfg(test)]
-mod poll_tests {
-    use super::*;
-
-    #[test]
-    fn stuck_surface_times_out_instead_of_blocking() {
-        let err = poll_surface(Duration::from_millis(30), || Ok(SURFACE_RENDERING)).unwrap_err();
-        assert!(err.message.contains("wedged"));
-    }
-
-    #[test]
-    fn ready_surface_returns_after_rendering() {
-        let mut calls = 0;
-        poll_surface(Duration::from_secs(5), || {
-            calls += 1;
-            Ok(if calls < 3 { SURFACE_RENDERING } else { 4 })
+pub fn run_bounded<T: Send + 'static>(
+    deadline: Duration,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("hwmedia-vaapi-sync".into())
+        .spawn(move || {
+            let _ = tx.send(call());
         })
-        .unwrap();
-        assert_eq!(calls, 3);
-    }
+        .map_err(|e| Error::platform(-1, format!("vaSyncSurface watchdog thread: {e}")))?;
+    rx.recv_timeout(deadline).map_err(|_| {
+        Error::platform(
+            -1,
+            format!(
+                "vaSyncSurface did not return within {} ms, the driver is wedged (NVIDIA VA-API needs NVD_GPU to name a visible CUDA ordinal and must not share a process with other GPU contexts)",
+                deadline.as_millis()
+            ),
+        )
+    })
 }
 
 impl Drop for Context {
@@ -386,3 +366,22 @@ impl Drop for MappedImage<'_> {
 }
 
 pub const VA_PROGRESSIVE: i32 = 1;
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_call_times_out_instead_of_blocking() {
+        let err = run_bounded(Duration::from_millis(30), || {
+            std::thread::sleep(Duration::from_secs(2))
+        })
+        .unwrap_err();
+        assert!(err.message.contains("wedged"));
+    }
+
+    #[test]
+    fn finished_call_returns_its_value() {
+        assert_eq!(run_bounded(Duration::from_secs(5), || 7).unwrap(), 7);
+    }
+}

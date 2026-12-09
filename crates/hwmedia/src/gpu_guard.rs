@@ -6,6 +6,7 @@ use crate::{normalize_pci_bus_id, Error, Layer, Result};
 pub(crate) enum Kind {
     NvidiaVaapi,
     Nvenc,
+    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     Vulkan,
 }
 
@@ -76,6 +77,7 @@ impl Registry {
         })
     }
 
+    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     pub(crate) fn check(&self, kind: Kind, bus: &Option<String>) -> Result<()> {
         let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         match guard
