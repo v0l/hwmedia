@@ -15,6 +15,16 @@ const FRAMES: usize = 30;
 const REPEATS: usize = 10;
 const SIZES: [(u32, u32); 3] = [(1920, 1080), (2176, 1632), (3840, 2160)];
 
+fn disable_unique_handles() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::env::set_var(
+            "VK_LAYER_DISABLES",
+            "VK_VALIDATION_FEATURE_DISABLE_UNIQUE_HANDLES_EXT",
+        );
+    });
+}
+
 fn watchdog() {
     let pid = std::process::id();
     std::thread::spawn(move || {
@@ -203,6 +213,7 @@ fn vulkan_video_route_timing_on_gpu1() {
     }
     watchdog();
     let bus = std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI");
+    disable_unique_handles();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
         .into_iter()
