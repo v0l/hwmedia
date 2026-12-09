@@ -148,6 +148,7 @@ fn wgpu_device(bus: &str) -> (wgpu::Device, wgpu::Queue) {
         .expect("Vulkan adapter for HWMEDIA_VULKAN_PCI");
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: wgpu::Features::TEXTURE_FORMAT_NV12
+            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
             | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD,
         ..Default::default()
     }))
