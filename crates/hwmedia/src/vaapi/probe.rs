@@ -33,6 +33,12 @@ impl Drop for Device {
 
 pub fn node_identity(node: &str) -> DeviceIdentity {
     let name = node.rsplit('/').next().unwrap_or(node);
+    let resolved = fs::canonicalize(node).unwrap_or_else(|_| node.into());
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let name = name.as_str();
     let pci = fs::read_link(format!("/sys/class/drm/{name}/device"))
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -59,6 +65,11 @@ pub fn render_nodes() -> Vec<String> {
 }
 
 impl Device {
+    pub fn is_nvidia(&self) -> bool {
+        let vendor = self.vendor.to_ascii_lowercase();
+        vendor.contains("nvdec") || vendor.contains("nvidia")
+    }
+
     pub fn shared(va: &Arc<Va>, node: &str) -> Result<Arc<Device>, String> {
         let mut shared = SHARED.lock().map_err(|e| e.to_string())?;
         shared.retain(|(_, d)| d.strong_count() > 0);

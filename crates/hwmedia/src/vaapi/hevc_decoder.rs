@@ -234,7 +234,8 @@ impl HevcDecoder {
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
         let pool = SurfacePool::new(&self.dev, sps.width, sps.height, count)?;
         let mut ids = pool.ids();
-        let ctx = Context::new(&self.dev, &self.config, sps.width, sps.height, &mut ids)?;
+        let mut ctx = Context::new(&self.dev, &self.config, sps.width, sps.height, &mut ids)?;
+        ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
         self.ctx = Some(ctx);
         self.pool = Some(pool);
         self.active = Some(key);

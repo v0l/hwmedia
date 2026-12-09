@@ -8,9 +8,7 @@ use crate::{
     Instance, Layer, NativeFrame, OutputFormat, OutputPreference, Packaging, PixelFormat, Plane,
     SideData, SubmitError, VideoDecoderConfig, VideoFrame,
 };
-use cudarc::driver::sys::{
-    cuCtxPopCurrent_v2, cuCtxPushCurrent_v2, cuMemcpy2D_v2, CUmemorytype, CUresult, CUDA_MEMCPY2D,
-};
+use cudarc::driver::sys::{cuCtxPopCurrent_v2, cuCtxPushCurrent_v2, CUresult};
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::cuvid::Api;
 use kodecs_nvenc::sys::cuviddec::{
@@ -22,6 +20,7 @@ use kodecs_nvenc::sys::nvcuvid::{
     CUVIDSOURCEDATAPACKET,
 };
 
+use super::download::{Download, Landed, Request};
 use super::probe::{cuvid_chroma, cuvid_codec};
 use super::queue::{Command, Link, Taken, Worker};
 
@@ -29,6 +28,8 @@ const INPUT_CAPACITY: usize = 4;
 const OUTPUT_CAPACITY: usize = 8;
 const CLOCK_RATE: u32 = 1_000_000;
 const NATIVE_OUTPUT_SURFACES: u64 = 32;
+const PIPELINE_SURFACES: u64 = 4;
+const PIPELINE_DEPTH: usize = 2;
 
 struct DecoderHandle {
     api: &'static Api,
@@ -178,6 +179,7 @@ struct Ctx {
     decoder: CUvideodecoder,
     frame: Option<Frame>,
     identity: DeviceIdentity,
+    download: Option<Download>,
     surface_height: u32,
     color: ColorSpace,
     emitted: u64,
@@ -192,7 +194,51 @@ impl Ctx {
         }
     }
 
+    fn land_oldest(&mut self) -> bool {
+        let Some(landed) = self.download.as_mut().and_then(Download::finish_oldest) else {
+            return false;
+        };
+        self.emit_landed(landed);
+        true
+    }
+
+    fn land_all(&mut self) {
+        while self.land_oldest() {}
+    }
+
+    fn emit_landed(&mut self, landed: Landed) {
+        unsafe { (self.api.unmap_video_frame)(self.decoder, landed.device) };
+        match landed.data {
+            Ok(data) => {
+                self.emitted += 1;
+                self.link.emit(
+                    self.generation,
+                    Event::Output(VideoFrame {
+                        width: landed.width,
+                        height: landed.height,
+                        pts_us: landed.pts_us,
+                        duration_us: None,
+                        color: self.color,
+                        hdr: None,
+                        data: FrameData::Cpu {
+                            format: landed.pixel,
+                            planes: vec![Plane {
+                                data,
+                                stride: landed.row_bytes,
+                            }],
+                        },
+                    }),
+                );
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
     fn destroy_decoder(&mut self) {
+        if !self.decoder.is_null() {
+            self.land_all();
+        }
+        self.download = None;
         self.handle = None;
         self.decoder = std::ptr::null_mut();
     }
@@ -236,7 +282,7 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.ulNumOutputSurfaces = if ctx.native {
         NATIVE_OUTPUT_SURFACES
     } else {
-        2
+        PIPELINE_SURFACES
     };
     let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, &mut info) };
     if status.0 != 0 {
@@ -271,6 +317,18 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
             PixelFormat::Nv12
         },
     });
+    if !ctx.native {
+        let bytes = if ten_bit { 2 } else { 1 };
+        let row_bytes = width as usize * bytes;
+        let rows = height as usize + (height as usize).div_ceil(2);
+        match Download::new(&ctx.context, row_bytes * rows) {
+            Ok(download) => ctx.download = Some(download),
+            Err(e) => {
+                ctx.fail(e);
+                return 0;
+            }
+        }
+    }
     ctx.link.emit(
         ctx.generation,
         Event::FormatChanged(OutputFormat::Video {
@@ -308,11 +366,12 @@ unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut CUVIDPARSERDISPINF
         return 1;
     }
     match read_frame(ctx, disp) {
-        Ok(frame) => {
+        Ok(Some(frame)) => {
             ctx.emitted += 1;
             ctx.link.emit(ctx.generation, Event::Output(frame));
             1
         }
+        Ok(None) => 1,
         Err(e) => {
             ctx.fail(e);
             0
@@ -320,7 +379,7 @@ unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut CUVIDPARSERDISPINF
     }
 }
 
-fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, Error> {
+fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoFrame>, Error> {
     let frame = ctx
         .frame
         .as_ref()
@@ -369,7 +428,7 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, E
         let surface = MappedSurface { handle, device };
         let device_frame =
             CudaDeviceFrame::new(device, pitch as usize, pixel, planes, Box::new(surface));
-        return Ok(VideoFrame {
+        return Ok(Some(VideoFrame {
             width,
             height,
             pts_us: disp.timestamp,
@@ -379,82 +438,45 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<VideoFrame, E
             data: FrameData::Native(
                 NativeFrame::cuda_device(device_frame).on_device(ctx.identity.clone()),
             ),
-        });
+        }));
     }
-    let mut luma = vec![0u8; row_bytes * height as usize];
+    let Some(download) = ctx.download.as_mut() else {
+        unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
+        return Err(Error::invalid_state("no download ring for this stream"));
+    };
     let chroma_rows = (height as usize).div_ceil(2);
-    let mut chroma = vec![0u8; row_bytes * chroma_rows];
-    let luma_ok = copy_plane(
+    let request = Request {
         device,
-        pitch as usize,
-        &mut luma,
+        pitch: pitch as usize,
+        chroma_offset: u64::from(pitch) * u64::from(ctx.surface_height),
         row_bytes,
-        height as usize,
-    );
-    let chroma_device = device + u64::from(pitch) * u64::from(ctx.surface_height);
-    let chroma_ok = copy_plane(
-        chroma_device,
-        pitch as usize,
-        &mut chroma,
-        row_bytes,
+        luma_rows: height as usize,
         chroma_rows,
-    );
-    unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
-    luma_ok?;
-    chroma_ok?;
-    luma.extend_from_slice(&chroma);
-    Ok(VideoFrame {
+        pts_us: disp.timestamp,
         width,
         height,
-        pts_us: disp.timestamp,
-        duration_us: None,
-        color: ctx.color,
-        hdr: None,
-        data: FrameData::Cpu {
-            format: pixel,
-            planes: vec![Plane {
-                data: luma,
-                stride: row_bytes,
-            }],
-        },
-    })
-}
-
-fn copy_plane(
-    device: u64,
-    pitch: usize,
-    out: &mut [u8],
-    row_bytes: usize,
-    rows: usize,
-) -> Result<(), Error> {
-    let mut copy = CUDA_MEMCPY2D {
-        srcXInBytes: 0,
-        srcY: 0,
-        srcMemoryType: CUmemorytype::CU_MEMORYTYPE_DEVICE,
-        srcHost: std::ptr::null(),
-        srcDevice: device,
-        srcArray: std::ptr::null_mut(),
-        srcPitch: pitch,
-        dstXInBytes: 0,
-        dstY: 0,
-        dstMemoryType: CUmemorytype::CU_MEMORYTYPE_HOST,
-        dstHost: out.as_mut_ptr().cast(),
-        dstDevice: 0,
-        dstArray: std::ptr::null_mut(),
-        dstPitch: row_bytes,
-        WidthInBytes: row_bytes,
-        Height: rows,
+        pixel,
     };
-    let _ = &mut copy;
-    let result = unsafe { cuMemcpy2D_v2(&copy) };
-    if result == CUresult::CUDA_SUCCESS {
-        Ok(())
-    } else {
-        Err(Error::platform(
-            result as i64,
-            "cuMemcpy2D from the decoded surface failed",
-        ))
+    if row_bytes * (request.luma_rows + chroma_rows) > download.frame_bytes() {
+        unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
+        return Err(Error::invalid_state("a frame is larger than the ring"));
     }
+    if ctx.download.as_ref().is_some_and(Download::is_full) {
+        ctx.land_oldest();
+    }
+    if let Some(download) = ctx.download.as_mut() {
+        download.queue(request)?;
+    }
+    while ctx
+        .download
+        .as_ref()
+        .is_some_and(|d| d.pending() > PIPELINE_DEPTH)
+    {
+        if !ctx.land_oldest() {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 struct Pipeline {
@@ -484,6 +506,7 @@ impl Pipeline {
             decoder: std::ptr::null_mut(),
             frame: None,
             identity: super::identity::identity_of(context),
+            download: None,
             surface_height: 0,
             color,
             emitted: 0,
@@ -604,6 +627,7 @@ fn run(
                 if let Some(p) = pipeline.as_mut() {
                     p.ctx.generation = generation;
                     let _ = p.feed(&[], 0, CUvideopacketflags::CUVID_PKT_ENDOFSTREAM as u32);
+                    p.ctx.land_all();
                 }
                 submitted = 0;
                 active = false;
@@ -640,6 +664,9 @@ fn run(
                 }
                 if p.ctx.failed {
                     failed = true;
+                }
+                if !link.has_input() {
+                    p.ctx.land_all();
                 }
             }
         }

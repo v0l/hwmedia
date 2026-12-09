@@ -1,5 +1,6 @@
 mod backend;
 mod decoder;
+mod download;
 mod encode_api;
 mod encoder;
 mod export;
@@ -8,6 +9,8 @@ mod probe;
 mod queue;
 
 pub use backend::NvidiaBackend;
+
+pub(crate) use identity::visible_buses;
 
 pub fn backend() -> std::sync::Arc<dyn crate::Backend> {
     match NvidiaBackend::probe() {

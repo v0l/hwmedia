@@ -10,10 +10,16 @@ extern "C" {
 }
 
 pub const EAGAIN: i32 = 11;
+pub const EPIPE: i32 = 32;
 pub const EINTR: i32 = 4;
 
 pub fn errno() -> i32 {
     unsafe { *__errno_location() }
+}
+
+fn trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HWMEDIA_V4L2_TRACE").is_some())
 }
 
 pub struct Device {
@@ -39,13 +45,23 @@ impl Device {
     }
 
     pub fn call<T>(&self, request: std::ffi::c_ulong, arg: &mut T) -> std::result::Result<(), i32> {
+        let trace = trace_enabled();
+        if trace {
+            eprintln!("ioctl {request:#x} begin");
+        }
         loop {
             let rc = unsafe { ioctl(self.fd, request, (arg as *mut T).cast::<c_void>()) };
             if rc == 0 {
+                if trace {
+                    eprintln!("ioctl {request:#x} ok");
+                }
                 return Ok(());
             }
             let e = errno();
             if e != EINTR {
+                if trace && e != EAGAIN {
+                    eprintln!("ioctl {request:#x} errno {e}");
+                }
                 return Err(e);
             }
         }

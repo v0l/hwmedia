@@ -208,6 +208,10 @@ name = "nvidia_streams"
 required-features = ["nvidia"]
 
 [[test]]
+name = "nvidia_overlap_linux"
+required-features = ["wgpu", "nvidia"]
+
+[[test]]
 name = "vp9"
 required-features = ["nvidia"]
 
@@ -225,6 +229,10 @@ required-features = ["vaapi"]
 
 [[test]]
 name = "vaapi_vp9"
+required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_nvidia_timing"
 required-features = ["vaapi"]
 
 [[test]]

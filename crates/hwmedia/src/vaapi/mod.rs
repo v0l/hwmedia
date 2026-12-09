@@ -4,6 +4,7 @@ mod encoder;
 mod ffi;
 mod hevc_decoder;
 mod hevc_encoder;
+mod nvd;
 mod probe;
 mod structs;
 mod va;

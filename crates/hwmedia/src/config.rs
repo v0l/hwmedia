@@ -29,6 +29,7 @@ pub struct VideoDecoderConfig {
     pub output: OutputPreference,
     pub device: Option<DeviceTarget>,
     pub allow_not_hardware: bool,
+    pub sync_timeout: Option<std::time::Duration>,
 }
 
 #[derive(Clone, Debug, Default)]

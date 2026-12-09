@@ -33,6 +33,7 @@ pub(crate) struct NvEncoder {
     width: u32,
     height: u32,
     pixel: PixelFormat,
+    _claim: crate::gpu_guard::Claim,
 }
 
 pub(crate) fn open(
@@ -51,6 +52,10 @@ pub(crate) fn open(
     } else {
         PixelFormat::Nv12
     };
+    let claim = crate::gpu_guard::global().claim(
+        crate::gpu_guard::Kind::Nvenc,
+        super::identity::identity_of(&context).pci_bus_id,
+    )?;
     let (ready_tx, ready_rx) = mpsc::channel();
     let (width, height) = (config.width, config.height);
     let worker =
@@ -74,6 +79,7 @@ pub(crate) fn open(
             width,
             height,
             pixel,
+            _claim: claim,
         })),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(Error::platform(0, "the NVENC worker stopped while opening")),
