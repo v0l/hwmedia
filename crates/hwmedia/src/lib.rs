@@ -5,6 +5,8 @@ mod config;
 mod device;
 mod error;
 mod frame;
+#[cfg(target_os = "linux")]
+mod gpu_guard;
 mod instance;
 #[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "wgpu")))]
 mod parse;

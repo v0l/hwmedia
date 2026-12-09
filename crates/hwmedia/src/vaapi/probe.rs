@@ -59,6 +59,11 @@ pub fn render_nodes() -> Vec<String> {
 }
 
 impl Device {
+    pub fn is_nvidia(&self) -> bool {
+        let vendor = self.vendor.to_ascii_lowercase();
+        vendor.contains("nvdec") || vendor.contains("nvidia")
+    }
+
     pub fn shared(va: &Arc<Va>, node: &str) -> Result<Arc<Device>, String> {
         let mut shared = SHARED.lock().map_err(|e| e.to_string())?;
         shared.retain(|(_, d)| d.strong_count() > 0);

@@ -146,6 +146,8 @@ impl Drop for Surface {
 pub struct Context {
     pub dev: Arc<Device>,
     pub id: VaContextId,
+    pub deadline: Duration,
+    _claim: Option<crate::gpu_guard::Claim>,
 }
 
 impl Context {
@@ -156,6 +158,8 @@ impl Context {
         height: u32,
         targets: &mut [VaSurfaceId],
     ) -> Result<Context> {
+        let claim = claim_nvidia(dev)?;
+        let _serial = dev.is_nvidia().then(crate::gpu_guard::nvidia_vaapi_lock);
         let mut id = 0;
         let status = unsafe {
             (dev.va.create_context)(
@@ -173,6 +177,8 @@ impl Context {
         Ok(Context {
             dev: dev.clone(),
             id,
+            deadline: SYNC_DEADLINE,
+            _claim: claim,
         })
     }
 
@@ -234,7 +240,8 @@ impl Context {
     }
 
     pub fn sync(&self, surface: VaSurfaceId) -> Result<()> {
-        poll_surface(SYNC_DEADLINE, || {
+        let _serial = self.dev.is_nvidia().then(crate::gpu_guard::nvidia_vaapi_lock);
+        poll_surface(self.deadline, || {
             let mut state: i32 = 0;
             let status = unsafe {
                 (self.dev.va.query_surface_status)(self.dev.display, surface, &mut state)
@@ -243,6 +250,22 @@ impl Context {
             Ok(state)
         })
     }
+}
+
+fn claim_nvidia(dev: &Device) -> Result<Option<crate::gpu_guard::Claim>> {
+    if !dev.is_nvidia() {
+        return Ok(None);
+    }
+    let bus = dev.identity.pci_bus_id.clone();
+    if let Some(bus) = &bus {
+        let visible = super::nvd::visible_topology();
+        let nvd_gpu = std::env::var("NVD_GPU").ok();
+        super::nvd::check_ordinal(bus, nvd_gpu.as_deref(), &visible)
+            .map_err(|e| Error::unsupported(crate::Layer::Backend, e))?;
+    }
+    crate::gpu_guard::global()
+        .claim(crate::gpu_guard::Kind::NvidiaVaapi, bus)
+        .map(Some)
 }
 
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(20);

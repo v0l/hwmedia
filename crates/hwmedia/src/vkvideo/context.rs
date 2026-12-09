@@ -110,6 +110,8 @@ pub fn request_device(
 ) -> Result<(wgpu::Device, wgpu::Queue)> {
     let hal = unsafe { adapter.as_hal::<Vulkan>() }
         .ok_or_else(|| unsupported("the wgpu adapter is not a Vulkan adapter"))?;
+    let bus = Some(adapter.get_info().device_pci_bus_id).filter(|b| !b.is_empty());
+    crate::gpu_guard::global().check(crate::gpu_guard::Kind::Vulkan, &bus)?;
     let instance = hal.shared_instance().raw_instance();
     let physical = hal.raw_physical_device();
     let family = decode_family(instance, physical)
