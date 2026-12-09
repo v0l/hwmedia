@@ -214,9 +214,11 @@ impl Av1Decoder {
         color.BitDepth = seq.bit_depth;
         color.subsampling_x = seq.subsampling_x;
         color.subsampling_y = seq.subsampling_y;
-        color.color_primaries = u32::from(seq.color_primaries);
-        color.transfer_characteristics = u32::from(seq.transfer_characteristics);
-        color.matrix_coefficients = u32::from(seq.matrix_coefficients);
+        if seq.color_description_present {
+            color.color_primaries = u32::from(seq.color_primaries);
+            color.transfer_characteristics = u32::from(seq.transfer_characteristics);
+            color.matrix_coefficients = u32::from(seq.matrix_coefficients);
+        }
         color.chroma_sample_position = u32::from(seq.chroma_sample_position);
 
         let mut flags: vk::native::StdVideoAV1SequenceHeaderFlags = unsafe { std::mem::zeroed() };
@@ -528,9 +530,9 @@ impl Av1Decoder {
         cdef.cdef_damping_minus_3 = h.cdef.damping_minus_3;
         cdef.cdef_bits = h.cdef.bits;
         cdef.cdef_y_pri_strength = h.cdef.y_pri;
-        cdef.cdef_y_sec_strength = h.cdef.y_sec;
+        cdef.cdef_y_sec_strength = h.cdef.y_sec.map(|v| if v == 4 { 3 } else { v });
         cdef.cdef_uv_pri_strength = h.cdef.uv_pri;
-        cdef.cdef_uv_sec_strength = h.cdef.uv_sec;
+        cdef.cdef_uv_sec_strength = h.cdef.uv_sec.map(|v| if v == 4 { 3 } else { v });
         let mut restoration: vk::native::StdVideoAV1LoopRestoration = unsafe { std::mem::zeroed() };
         restoration.FrameRestorationType = [
             u32::from(h.lr.kind[0]),
