@@ -228,6 +228,10 @@ name = "vaapi_vp9"
 required-features = ["vaapi"]
 
 [[test]]
+name = "vaapi_nvidia_timing"
+required-features = ["vaapi"]
+
+[[test]]
 name = "cuda_vulkan_routes"
 required-features = ["wgpu", "nvidia"]
 
