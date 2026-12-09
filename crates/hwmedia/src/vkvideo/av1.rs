@@ -18,6 +18,14 @@ use super::images::{Pool, Pooled, Profile};
 const OUTPUT_CAP: usize = 8;
 const SLOTS: u32 = 9;
 
+struct SequenceStd {
+    _header: Box<vk::native::StdVideoAV1SequenceHeader>,
+    _color: Box<vk::native::StdVideoAV1ColorConfig>,
+    _timing: Box<vk::native::StdVideoAV1TimingInfo>,
+}
+
+unsafe impl Send for SequenceStd {}
+
 struct Active {
     engine: Engine,
     pool: Arc<Pool>,
@@ -38,6 +46,7 @@ pub(crate) struct Av1Decoder {
     sequence: Option<SequenceHeader>,
     sequence_bytes: Vec<u8>,
     params_dirty: bool,
+    sequence_std: Option<SequenceStd>,
     refs: Vec<Held>,
     events: VecDeque<Event<VideoFrame>>,
     queued_outputs: usize,
@@ -99,6 +108,7 @@ impl Av1Decoder {
             sequence: None,
             sequence_bytes: Vec::new(),
             params_dirty: false,
+            sequence_std: None,
             refs: vec![Held::default(); 8],
             events: VecDeque::new(),
             queued_outputs: 0,
@@ -209,7 +219,8 @@ impl Av1Decoder {
         color_flags.set_color_range(u32::from(seq.color_range));
         color_flags.set_separate_uv_delta_q(u32::from(seq.separate_uv_delta_q));
         color_flags.set_color_description_present_flag(u32::from(seq.color_description_present));
-        let mut color: vk::native::StdVideoAV1ColorConfig = unsafe { std::mem::zeroed() };
+        let mut color: Box<vk::native::StdVideoAV1ColorConfig> =
+            Box::new(unsafe { std::mem::zeroed() });
         color.flags = color_flags;
         color.BitDepth = seq.bit_depth;
         color.subsampling_x = seq.subsampling_x;
@@ -251,17 +262,24 @@ impl Av1Decoder {
         std.order_hint_bits_minus_1 = seq.order_hint_bits.saturating_sub(1) as u8;
         std.seq_force_integer_mv = seq.seq_force_integer_mv;
         std.seq_force_screen_content_tools = seq.seq_force_screen_content_tools;
-        std.pColorConfig = &color;
-        let timing: vk::native::StdVideoAV1TimingInfo = unsafe { std::mem::zeroed() };
-        std.pTimingInfo = &timing;
+        std.pColorConfig = &*color;
+        let timing: Box<vk::native::StdVideoAV1TimingInfo> =
+            Box::new(unsafe { std::mem::zeroed() });
+        std.pTimingInfo = &*timing;
+        let header = Box::new(std);
         let create = vk::VideoDecodeAV1SessionParametersCreateInfoKHR {
-            p_std_sequence_header: &std,
+            p_std_sequence_header: &*header,
             ..Default::default()
         };
         let active = self.active.as_mut().expect("engine exists");
         active
             .engine
             .replace_params(&create as *const _ as *const c_void)?;
+        self.sequence_std = Some(SequenceStd {
+            _header: header,
+            _color: color,
+            _timing: timing,
+        });
         self.params_dirty = false;
         Ok(())
     }

@@ -501,7 +501,7 @@ impl FrameHeader {
         let mut sign_bias = 0u8;
         for name in 1..8 {
             if self.sign_bias(seq, name) {
-                sign_bias |= 1 << (name - 1);
+                sign_bias |= 1 << name;
             }
         }
         RefState {
