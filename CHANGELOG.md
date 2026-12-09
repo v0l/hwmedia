@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- `NvidiaBackend::wgpu_bridge`: hands Native CUDA frames to a wgpu Vulkan device through a pool of OPAQUE_FD imported plane pairs, with a pinned CPU fallback and per route counters.
 - Vulkan video decode of H.264, HEVC and AV1 (Main, 8 bit 4:2:0) into wgpu, with capability reporting for the Vulkan video decode queue.
 - Device identity on frames and in capabilities, so a caller can tell which adapter produced a frame. Apple frames say their device is unknown.
 - Measurements of the NVIDIA decode routes into wgpu.

@@ -40,10 +40,10 @@ struct DecoderHandle {
 unsafe impl Send for DecoderHandle {}
 unsafe impl Sync for DecoderHandle {}
 
-struct ContextScope;
+pub(super) struct ContextScope;
 
 impl ContextScope {
-    fn enter(context: &CudaContext) -> Self {
+    pub(super) fn enter(context: &CudaContext) -> Self {
         unsafe { cuCtxPushCurrent_v2(context.cu_ctx()) };
         Self
     }

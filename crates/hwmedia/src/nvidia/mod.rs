@@ -1,4 +1,8 @@
 mod backend;
+#[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+mod bridge;
+#[cfg(feature = "wgpu")]
+mod bridge_gpu;
 mod decoder;
 mod download;
 mod encode_api;
@@ -9,6 +13,9 @@ mod probe;
 mod queue;
 
 pub use backend::NvidiaBackend;
+pub use bridge::{BridgeRoute, BridgeStats};
+#[cfg(feature = "wgpu")]
+pub use bridge_gpu::{BridgedFrame, CudaWgpuBridge};
 
 pub(crate) use identity::visible_buses;
 

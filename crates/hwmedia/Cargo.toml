@@ -255,6 +255,10 @@ name = "wgpu_import_cuda"
 required-features = ["wgpu", "nvidia"]
 
 [[test]]
+name = "nvidia_bridge"
+required-features = ["wgpu", "nvidia"]
+
+[[test]]
 name = "nvidia_wgpu_routes"
 required-features = ["wgpu", "nvidia"]
 

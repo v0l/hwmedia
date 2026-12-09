@@ -8,6 +8,8 @@ use cudarc::driver::CudaContext;
 use super::probe::{Libraries, Nvidia};
 
 pub const DEFAULT_ORDINAL: usize = 0;
+#[cfg(feature = "wgpu")]
+const DEFAULT_BRIDGE_FRAMES: usize = 8;
 
 pub struct NvidiaBackend {
     pub(crate) nvidia: Nvidia,
@@ -39,6 +41,50 @@ impl NvidiaBackend {
 
     pub fn export_dma_buf(&self, frame: &VideoFrame) -> Result<VideoFrame, Error> {
         super::export::export_dma_buf(&self.nvidia.context, frame)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub fn wgpu_bridge(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<super::CudaWgpuBridge, Error> {
+        self.wgpu_bridge_with_pool(device, queue, DEFAULT_BRIDGE_FRAMES)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub fn wgpu_bridge_with_pool(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frames_per_size: usize,
+    ) -> Result<super::CudaWgpuBridge, Error> {
+        if let Some(target) = crate::wgpu_import::device_identity(device) {
+            crate::wgpu_import::ensure_same_device(&self.identity(), &target)?;
+        }
+        super::CudaWgpuBridge::new(
+            self.nvidia.context.clone(),
+            device.clone(),
+            queue.clone(),
+            frames_per_size,
+            true,
+        )
+    }
+
+    #[cfg(feature = "wgpu")]
+    #[doc(hidden)]
+    pub fn wgpu_bridge_pinned_only(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<super::CudaWgpuBridge, Error> {
+        super::CudaWgpuBridge::new(
+            self.nvidia.context.clone(),
+            device.clone(),
+            queue.clone(),
+            DEFAULT_BRIDGE_FRAMES,
+            false,
+        )
     }
 
     pub fn probe_ordinal(ordinal: usize) -> Result<Self, Error> {
