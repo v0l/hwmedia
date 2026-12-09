@@ -317,6 +317,53 @@ mod tests {
     use crate::Error;
 
     #[test]
+    fn a_failing_async_copy_surfaces_in_its_own_process() {
+        if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+            return;
+        }
+        let exe = std::env::current_exe().expect("test binary");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "nvidia::download::tests::failing_copy_child",
+                "--ignored",
+            ])
+            .status()
+            .expect("child test process");
+        assert!(status.success());
+    }
+
+    #[test]
+    #[ignore]
+    fn failing_copy_child() {
+        let context = cudarc::driver::CudaContext::new(0).expect("cuda context");
+        let bytes = 64 * 48 * 3 / 2;
+        let mut download = super::Download::new(&context, bytes).expect("ring");
+        let _scope = super::Scope::enter(&context);
+        let mut device = 0u64;
+        let allocated = unsafe { cudarc::driver::sys::cuMemAlloc_v2(&mut device, bytes) };
+        assert_eq!(allocated, cudarc::driver::sys::CUresult::CUDA_SUCCESS);
+        let request = super::Request {
+            device,
+            pitch: 16,
+            chroma_offset: 64 * 48,
+            row_bytes: 64,
+            luma_rows: 48,
+            chroma_rows: 24,
+            pts_us: 7,
+            width: 64,
+            height: 48,
+            pixel: crate::PixelFormat::Nv12,
+        };
+        download.queue(request).expect("queued");
+        let landed = download.finish_oldest().expect("one in flight");
+        assert!(landed.data.is_err());
+        assert_eq!(landed.pts_us, 7);
+        assert!(download.finish_oldest().is_none());
+        unsafe { cudarc::driver::sys::cuMemFree_v2(device) };
+    }
+
+    #[test]
     fn a_queued_copy_error_surfaces_and_skips_the_read() {
         let mut read = false;
         let landed = settle(Some(Error::platform(1, "copy failed")), || {
