@@ -119,7 +119,27 @@ sample: 60 access units
 decoder open ok
 ```
 
-Run 9 stopped at `height 360 is above the largest supported 16`, a bug in reading the stepwise frame size range, fixed with a regression test. Run 10 opened the decoder (S_FMT on both queues, REQBUFS, event subscription, STREAMON on the output queue) and the telnet session dropped while feeding the first access unit. The TV stayed up (uptime 15412 s afterwards, ping fine), no process of the test was left and the output file was empty. No frame was decoded, so the V4L2 decode path is UNVERIFIED. The probable cause is that the decoder only starts its capture queue on the `SOURCE_CHANGE` event and a blocking step was in the poll loop, but this is a guess until a run logs the point of the stall.
+Run 9 stopped at `height 360 is above the largest supported 16`, a bug in reading the stepwise frame size range, fixed with a regression test. Run 10 opened the decoder (S_FMT on both queues, REQBUFS, event subscription, STREAMON on the output queue) and the telnet session dropped while feeding the first access unit. The TV stayed up (uptime 15412 s afterwards, ping fine), no process of the test was left and the output file was empty. No frame was decoded.
+
+Run 11 (same sample, a trace build, `HWMEDIA_V4L2_TRACE=1` prints every ioctl): the decoder never raised `SOURCE_CHANGE` before it got data, the capture queue stayed unconfigured and `VIDIOC_DQBUF (capture)` spun, 5720 polls in 12 s with 0 frames. The kernel log showed a clean release, the TV stayed up. Run 12 set up the capture queue (G_FMT, S_FMT NV12, REQBUFS, QBUF, STREAMON) right after the output queue:
+
+```
+decoder open ok
+format changed Video { width: 640, height: 360 ... }
+first frame 640x360 after 12 ms
+submitted all units
+flush requested FlushId(1)
+flushed FlushId(1)
+summary: frames 60 bytes 20736000 pts_ascending true total 158 ms
+```
+
+Ran on the TV, 60 frames of NV12 out in 158 ms, no picture or sound involved. Compared with `ffmpeg -pix_fmt nv12` on this desktop: all 60 luma planes are bit exact, the chroma planes differ (PSNR u 18 dB, v 15 dB), so the chroma copy or the TV's chroma layout is not right yet. Run 13 added the EPIPE handling (`VIDIOC_DQBUF (capture)` returns EPIPE after the last frame, now read as the end of the stream) and ended `exit 0`, `frames 60 clean true flushed true total 206 ms`. The capture format the TV picked is NV12 in one plane, 640 bytes per line, 353280 bytes (368 padded rows). A frame decoded from the output shows the right test pattern with wrong chroma blocks.
+
+Run 14 read the chroma plane at 360 padded rows instead of 368: chroma rows 8 to 179 then matched ffmpeg exactly (no differences above 6 levels) and only the first 8 chroma rows were wrong (a constant 210). So the chroma data is sound and the start offset or a top crop is what is off by 8 luma rows; the 368 row guess in `decoder.rs` is wrong and the real rule is UNVERIFIED (not fixed in this change).
+
+Backend choice on webOS: the NDL backend is only for a process that runs as a registered webOS app (installed with `appInstallService/dev/install`, launched by the application manager); outside an app, use the V4L2 backend. Inside an app the exported window and SDL init work, and `NDL_DirectMediaLoad` still segfaults, which is the open NDL item.
+
+ and keeps the old source change path as the fallback. Three TV runs on this path, all under `timeout`, nothing left on the TV (`/tmp/hwmedia` removed, no process left). Status: V4L2 H.264 decode on TV 4 ran and produced frames, chroma UNVERIFIED and wrong against the reference.
 
 ## Build the ipk
 

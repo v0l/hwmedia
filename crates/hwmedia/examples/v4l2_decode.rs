@@ -88,6 +88,7 @@ mod run {
             width,
             height,
             output: OutputPreference::Cpu(PixelFormat::Nv12),
+            allow_not_hardware: true,
             ..Default::default()
         };
         let mut decoder = match backend.open_video_decoder(config) {
