@@ -1,5 +1,6 @@
 mod backend;
 mod decoder;
+mod download;
 mod encode_api;
 mod encoder;
 mod export;
