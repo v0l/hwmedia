@@ -9,6 +9,7 @@ mod encode_api;
 mod encoder;
 mod export;
 mod identity;
+mod limits;
 mod probe;
 mod queue;
 
@@ -16,6 +17,7 @@ pub use backend::NvidiaBackend;
 pub use bridge::{BridgeRoute, BridgeStats};
 #[cfg(feature = "wgpu")]
 pub use bridge_gpu::{BridgedFrame, CudaWgpuBridge};
+pub use limits::INSTANCE_BOUND;
 
 pub(crate) use identity::visible_buses;
 
