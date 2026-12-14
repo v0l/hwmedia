@@ -53,13 +53,8 @@ pub(crate) fn cuvid_chroma(chroma: ChromaFormat) -> cudaVideoChromaFormat {
 }
 
 const DECODE_CODECS: [Codec; 5] = [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1];
-const CHROMAS: [ChromaFormat; 4] = [
-    ChromaFormat::Mono,
-    ChromaFormat::Yuv420,
-    ChromaFormat::Yuv422,
-    ChromaFormat::Yuv444,
-];
-const DEPTHS: [u8; 3] = [8, 10, 12];
+const CHROMAS: [ChromaFormat; 2] = [ChromaFormat::Yuv420, ChromaFormat::Yuv444];
+const DEPTHS: [u8; 2] = [8, 10];
 
 pub(crate) struct Libraries<'a> {
     pub cuda: &'a [&'a str],
@@ -249,7 +244,10 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
         if !has_format(NV12_FORMAT) {
             entry.bit_depths.clear();
         }
-        if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0 && has_format(P010_FORMAT) {
+        if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0
+            && has_format(P010_FORMAT)
+            && codec != Codec::H264
+        {
             entry.bit_depths.push(10);
         }
         if entry.bit_depths.is_empty() {

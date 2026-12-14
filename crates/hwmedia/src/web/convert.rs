@@ -85,6 +85,10 @@ pub fn pixel_format_to_web(format: PixelFormat) -> Result<VideoPixelFormat> {
             Layer::Backend,
             "WebCodecs has no P010 frame format",
         )),
+        PixelFormat::I444 | PixelFormat::I444P16 => Err(Error::unsupported(
+            Layer::Backend,
+            "this crate does not pass 4:4:4 frames to WebCodecs",
+        )),
     }
 }
 

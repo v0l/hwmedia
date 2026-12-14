@@ -1,0 +1,512 @@
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use hwmedia::NvidiaBackend;
+use hwmedia::{
+    Backend, ChromaFormat, Chunk, Codec, Direction, ErrorKind, Event, FrameData, Media,
+    OutputPreference, PixelFormat, Plane, RateControl, SubmitError, VideoDecoderConfig,
+    VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+};
+
+#[path = "support/streams.rs"]
+mod streams;
+
+const W: u32 = 320;
+const H: u32 = 240;
+const DEADLINE: Duration = Duration::from_secs(60);
+
+fn watchdog() {
+    std::thread::spawn(|| {
+        std::thread::sleep(DEADLINE + Duration::from_secs(15));
+        eprintln!("watchdog: the test exceeded its deadline");
+        std::process::exit(86);
+    });
+}
+
+fn backend() -> Option<NvidiaBackend> {
+    if std::env::var_os("HWMEDIA_GPU_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_GPU_TESTS=1 and run under gpu-run 1");
+        return None;
+    }
+    watchdog();
+    match NvidiaBackend::probe_ordinal(0) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            println!("skipped: {e}");
+            None
+        }
+    }
+}
+
+struct Format {
+    chroma: ChromaFormat,
+    depth: u8,
+    pixel: PixelFormat,
+}
+
+impl Format {
+    fn new(chroma: ChromaFormat, depth: u8) -> Self {
+        let pixel = match (chroma, depth > 8) {
+            (ChromaFormat::Yuv444, false) => PixelFormat::I444,
+            (ChromaFormat::Yuv444, true) => PixelFormat::I444P16,
+            (_, false) => PixelFormat::Nv12,
+            (_, true) => PixelFormat::P010,
+        };
+        Self {
+            chroma,
+            depth,
+            pixel,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        if self.depth > 8 {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+struct Fixture {
+    name: &'static str,
+    codec: Codec,
+    format: Format,
+    chunks: Vec<Chunk>,
+    crc: Vec<u32>,
+}
+
+fn fixtures() -> Vec<Fixture> {
+    let h264 = |data: &'static [u8]| streams::annex_b_units(data, |h| h & 0x1f == 9, 1);
+    let hevc = |data: &'static [u8]| streams::annex_b_units(data, |h| (h >> 1) & 0x3f == 35, 2);
+    vec![
+        Fixture {
+            name: "H.264 High 4:4:4",
+            codec: Codec::H264,
+            format: Format::new(ChromaFormat::Yuv444, 8),
+            chunks: h264(include_bytes!("fixtures/nvidia/h264_444.h264")),
+            crc: streams::parse_framecrc(include_str!("fixtures/nvidia/h264_444.crc")),
+        },
+        Fixture {
+            name: "HEVC Main10",
+            codec: Codec::Hevc,
+            format: Format::new(ChromaFormat::Yuv420, 10),
+            chunks: hevc(include_bytes!("fixtures/nvidia/hevc_main10.h265")),
+            crc: streams::parse_framecrc(include_str!("fixtures/nvidia/hevc_main10.crc")),
+        },
+        Fixture {
+            name: "HEVC 4:4:4 8 bit",
+            codec: Codec::Hevc,
+            format: Format::new(ChromaFormat::Yuv444, 8),
+            chunks: hevc(include_bytes!("fixtures/nvidia/hevc_444.h265")),
+            crc: streams::parse_framecrc(include_str!("fixtures/nvidia/hevc_444.crc")),
+        },
+        Fixture {
+            name: "HEVC 4:4:4 10 bit",
+            codec: Codec::Hevc,
+            format: Format::new(ChromaFormat::Yuv444, 10),
+            chunks: hevc(include_bytes!("fixtures/nvidia/hevc_444_10.h265")),
+            crc: streams::parse_framecrc(include_str!("fixtures/nvidia/hevc_444_10.crc")),
+        },
+        Fixture {
+            name: "AV1 10 bit",
+            codec: Codec::Av1,
+            format: Format::new(ChromaFormat::Yuv420, 10),
+            chunks: streams::ivf_units(include_bytes!("fixtures/nvidia/av1_10.ivf")),
+            crc: streams::parse_framecrc(include_str!("fixtures/nvidia/av1_10.crc")),
+        },
+    ]
+}
+
+fn decoder_config(codec: &Codec, format: &Format) -> VideoDecoderConfig {
+    VideoDecoderConfig {
+        codec: codec.clone(),
+        width: W,
+        height: H,
+        chroma: format.chroma,
+        bit_depth: format.depth,
+        output: OutputPreference::Cpu(format.pixel),
+        ..Default::default()
+    }
+}
+
+fn decode(
+    backend: &NvidiaBackend,
+    config: VideoDecoderConfig,
+    chunks: &[Chunk],
+) -> Vec<VideoFrame> {
+    let mut decoder = backend.open_video_decoder(config).expect("open decoder");
+    let deadline = Instant::now() + DEADLINE;
+    let mut frames = Vec::new();
+    for chunk in chunks {
+        let mut input = chunk.clone();
+        loop {
+            assert!(Instant::now() < deadline, "decode timed out");
+            match decoder.submit(input) {
+                Ok(()) => break,
+                Err(SubmitError::Full(back)) => {
+                    input = back;
+                    if let Some(Event::Output(f)) = decoder.poll() {
+                        frames.push(f);
+                    }
+                }
+                Err(SubmitError::Failed(e, _)) => panic!("{e}"),
+            }
+        }
+    }
+    let id = decoder.flush().unwrap();
+    loop {
+        assert!(Instant::now() < deadline, "flush timed out");
+        match decoder.poll() {
+            Some(Event::Output(f)) => frames.push(f),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    decoder.close();
+    frames.sort_by_key(|f| f.pts_us);
+    frames
+}
+
+fn frame_bytes(frame: &VideoFrame) -> &[u8] {
+    let FrameData::Cpu { planes, .. } = &frame.data else {
+        panic!("cpu frame expected");
+    };
+    assert_eq!(planes.len(), 1);
+    &planes[0].data
+}
+
+fn msb_aligned_to_lsb(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|pair| (u16::from_le_bytes(*pair) >> 6).to_le_bytes())
+        .collect()
+}
+
+fn software_comparable(frame: &VideoFrame, format: &Format) -> Vec<u8> {
+    let bytes = frame_bytes(frame);
+    if format.pixel == PixelFormat::I444P16 {
+        msb_aligned_to_lsb(bytes)
+    } else {
+        bytes.to_vec()
+    }
+}
+
+#[test]
+fn decode_matches_software_or_is_refused_by_the_capability_query() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let caps = backend.capabilities();
+    let mut decoded = 0;
+    for fixture in fixtures() {
+        let config = decoder_config(&fixture.codec, &fixture.format);
+        match caps.check(Media::Video, Direction::Decode, &config) {
+            Ok(()) => {
+                let frames = decode(&backend, config, &fixture.chunks);
+                assert_eq!(frames.len(), fixture.crc.len(), "{}", fixture.name);
+                for (n, frame) in frames.iter().enumerate() {
+                    assert_eq!((frame.width, frame.height), (W, H));
+                    let got = streams::adler32(&software_comparable(frame, &fixture.format));
+                    assert_eq!(got, fixture.crc[n], "{} frame {n}", fixture.name);
+                }
+                println!(
+                    "{}: {} frames equal the software decode",
+                    fixture.name,
+                    frames.len()
+                );
+                decoded += 1;
+            }
+            Err(refusal) => {
+                assert_eq!(refusal.kind, ErrorKind::Unsupported, "{}", fixture.name);
+                let opened = backend.open_video_decoder(config);
+                let error = opened.err().expect("an unsupported format must not open");
+                assert_eq!(error.kind, ErrorKind::Unsupported, "{}", fixture.name);
+                println!(
+                    "{}: refused by the capability query: {refusal}",
+                    fixture.name
+                );
+            }
+        }
+    }
+    assert!(decoded > 0, "no format of the matrix decoded on this GPU");
+}
+
+fn source_frame(format: &Format, n: u32) -> VideoFrame {
+    let (w, h) = (W as usize, H as usize);
+    let max = if format.depth > 8 { 1023u32 } else { 255 };
+    let sample = |plane: usize, x: usize, y: usize| -> u32 {
+        let base = match plane {
+            0 => 16 + (x * 200 / w + y * 30 / h + n as usize * 3) % 200,
+            1 => 100 + (x * 40 / w + n as usize) % 60,
+            _ => 140 + (y * 40 / h + n as usize * 2) % 60,
+        } as u32;
+        if format.depth > 8 {
+            (base * max / 255).min(max)
+        } else {
+            base
+        }
+    };
+    let (cw, ch) = match format.chroma {
+        ChromaFormat::Yuv444 => (w, h),
+        _ => (w / 2, h / 2),
+    };
+    let mut data = Vec::new();
+    let mut put = |value: u32| {
+        if format.depth > 8 {
+            data.extend_from_slice(&((value << 6) as u16).to_le_bytes());
+        } else {
+            data.push(value as u8);
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            put(sample(0, x, y));
+        }
+    }
+    if format.chroma == ChromaFormat::Yuv444 {
+        for plane in 1..=2 {
+            for y in 0..ch {
+                for x in 0..cw {
+                    put(sample(plane, x, y));
+                }
+            }
+        }
+    } else {
+        for y in 0..ch {
+            for x in 0..cw {
+                put(sample(1, x, y));
+                put(sample(2, x, y));
+            }
+        }
+    }
+    VideoFrame {
+        width: W,
+        height: H,
+        pts_us: i64::from(n) * 33_333,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Cpu {
+            format: format.pixel,
+            planes: vec![Plane {
+                data,
+                stride: w * format.bytes(),
+            }],
+        },
+    }
+}
+
+fn encode(backend: &NvidiaBackend, config: VideoEncoderConfig, format: &Format) -> Vec<Chunk> {
+    let mut encoder = backend.open_video_encoder(config).expect("open encoder");
+    let deadline = Instant::now() + DEADLINE;
+    let mut chunks = Vec::new();
+    for n in 0..10u32 {
+        let mut input = VideoEncoderInput {
+            frame: source_frame(format, n),
+            key_frame: n == 0,
+        };
+        loop {
+            assert!(Instant::now() < deadline, "encode timed out");
+            match encoder.submit(input) {
+                Ok(()) => break,
+                Err(SubmitError::Full(back)) => {
+                    input = back;
+                    if let Some(Event::Output(c)) = encoder.poll() {
+                        chunks.push(c);
+                    }
+                }
+                Err(SubmitError::Failed(e, _)) => panic!("{e}"),
+            }
+        }
+    }
+    let id = encoder.flush().unwrap();
+    loop {
+        assert!(Instant::now() < deadline, "flush timed out");
+        match encoder.poll() {
+            Some(Event::Output(c)) => chunks.push(c),
+            Some(Event::Flushed(got)) if got == id => break,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    encoder.close();
+    chunks
+}
+
+fn software_decode(codec: &Codec, chunks: &[Chunk], pix_fmt: &str) -> Vec<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!("hwmedia-nvidia-formats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (extension, muxer) = match codec {
+        Codec::H264 => ("h264", "h264"),
+        Codec::Hevc => ("h265", "hevc"),
+        Codec::Av1 => ("obu", "obu"),
+        other => panic!("no raw stream for {other}"),
+    };
+    let input = dir.join(format!("stream.{extension}"));
+    let output = dir.join("frames.yuv");
+    let bytes: Vec<u8> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+    std::fs::write(&input, bytes).unwrap();
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", muxer, "-i"])
+        .arg(&input)
+        .args(["-f", "rawvideo", "-pix_fmt", pix_fmt])
+        .arg(&output)
+        .status()
+        .expect("ffmpeg on the host");
+    assert!(status.success());
+    let raw = std::fs::read(&output).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let size = match pix_fmt {
+        "yuv444p" => (W * H * 3) as usize,
+        "yuv444p10le" => (W * H * 6) as usize,
+        "yuv420p10le" => (W * H * 3) as usize,
+        _ => (W * H * 3 / 2) as usize,
+    };
+    raw.chunks_exact(size).map(<[u8]>::to_vec).collect()
+}
+
+fn ffmpeg_profile(codec: &Codec, chunks: &[Chunk]) -> String {
+    let dir = std::env::temp_dir().join(format!("hwmedia-nvidia-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (extension, muxer) = match codec {
+        Codec::H264 => ("h264", "h264"),
+        Codec::Av1 => ("obu", "obu"),
+        _ => ("h265", "hevc"),
+    };
+    let input = dir.join(format!("stream.{extension}"));
+    let bytes: Vec<u8> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+    std::fs::write(&input, bytes).unwrap();
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            muxer,
+            "-show_entries",
+            "stream=profile,pix_fmt",
+        ])
+        .args(["-of", "csv=p=0"])
+        .arg(&input)
+        .output()
+        .expect("ffprobe on the host");
+    std::fs::remove_dir_all(&dir).ok();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn luma_psnr(source: &[u8], software: &[u8], deep: bool, luma: usize) -> f64 {
+    let mut err = 0f64;
+    for i in 0..luma {
+        let (a, b) = if deep {
+            (
+                f64::from(u16::from_le_bytes([source[2 * i], source[2 * i + 1]]) >> 6),
+                f64::from(u16::from_le_bytes([software[2 * i], software[2 * i + 1]])),
+            )
+        } else {
+            (f64::from(source[i]), f64::from(software[i]))
+        };
+        err += (a - b) * (a - b);
+    }
+    let peak: f64 = if deep { 1023.0 } else { 255.0 };
+    if err == 0.0 {
+        return 99.0;
+    }
+    10.0 * (peak * peak / (err / luma as f64)).log10()
+}
+
+fn encoder_config(codec: &Codec, format: &Format) -> VideoEncoderConfig {
+    VideoEncoderConfig {
+        codec: codec.clone(),
+        width: W,
+        height: H,
+        frame_rate_num: 30,
+        frame_rate_den: 1,
+        bitrate_bps: 4_000_000,
+        rate_control: RateControl::Cbr,
+        chroma: format.chroma,
+        bit_depth: format.depth,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn encode_decodes_in_software_or_is_refused_by_the_capability_query() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let caps = backend.capabilities();
+    let matrix = [
+        (
+            Codec::H264,
+            ChromaFormat::Yuv444,
+            8,
+            "yuv444p",
+            "High 4:4:4 Predictive",
+        ),
+        (
+            Codec::H264,
+            ChromaFormat::Yuv420,
+            10,
+            "yuv420p10le",
+            "High 10",
+        ),
+        (
+            Codec::Hevc,
+            ChromaFormat::Yuv420,
+            10,
+            "yuv420p10le",
+            "Main 10",
+        ),
+        (Codec::Hevc, ChromaFormat::Yuv444, 8, "yuv444p", "Rext"),
+        (Codec::Hevc, ChromaFormat::Yuv444, 10, "yuv444p10le", "Rext"),
+        (Codec::Av1, ChromaFormat::Yuv420, 10, "yuv420p10le", "Main"),
+        (Codec::Av1, ChromaFormat::Yuv444, 8, "yuv444p", "High"),
+    ];
+    let mut encoded = 0;
+    for (codec, chroma, depth, pix_fmt, profile) in matrix {
+        let format = Format::new(chroma, depth);
+        let config = encoder_config(&codec, &format);
+        let label = format!("{codec} {chroma:?} {depth} bit");
+        match caps.check(Media::Video, Direction::Encode, &config) {
+            Ok(()) => {
+                let chunks = encode(&backend, config, &format);
+                assert_eq!(chunks.len(), 10, "{label}");
+                assert!(chunks[0].key, "{label}");
+                let probed = ffmpeg_profile(&codec, &chunks);
+                assert!(
+                    probed.contains(profile) && probed.contains(pix_fmt),
+                    "{label}: ffprobe says {probed}"
+                );
+                let software = software_decode(&codec, &chunks, pix_fmt);
+                assert_eq!(software.len(), 10, "{label}");
+                let mut worst = f64::MAX;
+                for (n, soft) in software.iter().enumerate() {
+                    let source = source_frame(&format, n as u32);
+                    let FrameData::Cpu { planes, .. } = &source.data else {
+                        unreachable!()
+                    };
+                    let luma = (W * H) as usize;
+                    worst = worst.min(luma_psnr(&planes[0].data, soft, depth > 8, luma));
+                }
+                println!("{label}: software decode of the NVENC stream, worst PSNR {worst:.2} dB");
+                assert!(worst > 28.0, "{label}: worst PSNR {worst}");
+                encoded += 1;
+            }
+            Err(refusal) => {
+                assert_eq!(refusal.kind, ErrorKind::Unsupported, "{label}");
+                let error = backend
+                    .open_video_encoder(config)
+                    .err()
+                    .expect("an unsupported format must not open");
+                assert_eq!(error.kind, ErrorKind::Unsupported, "{label}");
+                println!("{label}: refused by the capability query: {refusal}");
+            }
+        }
+    }
+    assert!(encoded > 0, "no format of the matrix encoded on this GPU");
+}

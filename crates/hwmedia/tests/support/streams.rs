@@ -29,6 +29,10 @@ pub fn reference_adler32(codec: &Codec) -> Vec<u32> {
         Codec::Av1 => AV1_CRC,
         other => panic!("no fixture for {other}"),
     };
+    parse_framecrc(text)
+}
+
+pub fn parse_framecrc(text: &str) -> Vec<u32> {
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
@@ -47,7 +51,7 @@ pub fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-fn annex_b_units(
+pub fn annex_b_units(
     stream: &[u8],
     is_delimiter: impl Fn(u8) -> bool,
     header_len: usize,
@@ -81,7 +85,7 @@ fn annex_b_units(
     out
 }
 
-fn ivf_units(ivf: &[u8]) -> Vec<Chunk> {
+pub fn ivf_units(ivf: &[u8]) -> Vec<Chunk> {
     let mut at = 32;
     let mut out = Vec::new();
     while at + 12 <= ivf.len() {

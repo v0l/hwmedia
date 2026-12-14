@@ -61,6 +61,7 @@ pub(crate) struct Request {
     pub row_bytes: usize,
     pub luma_rows: usize,
     pub chroma_rows: usize,
+    pub chroma_planes: usize,
     pub pts_us: i64,
     pub width: u32,
     pub height: u32,
@@ -186,15 +187,18 @@ impl Download {
             request.luma_rows,
             request.pitch,
         );
-        let chroma_len = request.row_bytes * request.luma_rows;
-        let chroma_host = host.wrapping_add(chroma_len);
-        let chroma = self.copy(
-            request.device + request.chroma_offset,
-            chroma_host,
-            request.row_bytes,
-            request.chroma_rows,
-            request.pitch,
-        );
+        let mut chroma = Ok(());
+        for plane in 0..request.chroma_planes {
+            let host_offset = request.row_bytes * (request.luma_rows + plane * request.chroma_rows);
+            let copied = self.copy(
+                request.device + request.chroma_offset * (plane as u64 + 1),
+                host.wrapping_add(host_offset),
+                request.row_bytes,
+                request.chroma_rows,
+                request.pitch,
+            );
+            chroma = chroma.and(copied);
+        }
         let recorded = driver(
             unsafe { cuEventRecord(event, self.stream) },
             "cuEventRecord failed",
@@ -246,7 +250,8 @@ impl Download {
             request,
             error,
         } = self.queue.pop_front()?;
-        let total = request.row_bytes * (request.luma_rows + request.chroma_rows);
+        let total =
+            request.row_bytes * (request.luma_rows + request.chroma_rows * request.chroma_planes);
         let data = settle(error, || self.read(slot, total));
         self.ring.release(slot);
         Some(Landed {
@@ -350,6 +355,7 @@ mod tests {
             row_bytes: 64,
             luma_rows: 48,
             chroma_rows: 24,
+            chroma_planes: 1,
             pts_us: 7,
             width: 64,
             height: 48,

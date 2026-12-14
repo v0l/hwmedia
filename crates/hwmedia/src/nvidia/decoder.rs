@@ -21,6 +21,7 @@ use kodecs_nvenc::sys::nvcuvid::{
 };
 
 use super::download::{Download, Landed, Request};
+use super::layout::{bytes_per_sample, chroma_plane_rows, chroma_planes, pixel_for, total_rows};
 use super::probe::{cuvid_chroma, cuvid_codec};
 use super::queue::{Command, Link, Taken, Worker};
 
@@ -94,18 +95,14 @@ pub(crate) fn open(
             "NVDEC parses Annex B, length prefixed input is not offered",
         ));
     }
-    if config.chroma != ChromaFormat::Yuv420 {
+    let deep = config.bit_depth > 8;
+    let Some(want) = pixel_for(config.chroma, deep) else {
         return Err(Error::unsupported(
             Layer::Backend,
-            "only 4:2:0 output is offered",
+            "only 4:2:0 and 4:4:4 output is offered",
         ));
-    }
+    };
     if let OutputPreference::Cpu(format) = config.output {
-        let want = if config.bit_depth > 8 {
-            PixelFormat::P010
-        } else {
-            PixelFormat::Nv12
-        };
         if format != want {
             return Err(Error::unsupported(
                 Layer::Backend,
@@ -249,10 +246,24 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     let format = unsafe { &*format };
     let ten_bit = format.bit_depth_luma_minus8 > 0;
     let surfaces = u64::from(format.min_num_decode_surfaces).max(1) + 2;
+    let Some(pixel) = pixel_for(
+        match format.chroma_format {
+            cudaVideoChromaFormat::cudaVideoChromaFormat_444 => ChromaFormat::Yuv444,
+            cudaVideoChromaFormat::cudaVideoChromaFormat_420 => ChromaFormat::Yuv420,
+            _ => ChromaFormat::Yuv422,
+        },
+        ten_bit,
+    ) else {
+        ctx.fail(Error::unsupported(
+            Layer::Backend,
+            "the stream chroma format is neither 4:2:0 nor 4:4:4",
+        ));
+        return 0;
+    };
     if format.chroma_format != ctx.chroma {
         ctx.fail(Error::unsupported(
             Layer::Backend,
-            "the stream chroma format is not 4:2:0",
+            "the stream chroma format is not the one the decoder was opened for",
         ));
         return 0;
     }
@@ -271,10 +282,11 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.display_area.top = format.display_area.top as i16;
     info.display_area.right = format.display_area.right as i16;
     info.display_area.bottom = format.display_area.bottom as i16;
-    info.OutputFormat = if ten_bit {
-        cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016
-    } else {
-        cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12
+    info.OutputFormat = match pixel {
+        PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12,
+        PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016,
+        PixelFormat::I444 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444,
+        _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit,
     };
     info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
     info.ulTargetWidth = u64::from(format.coded_width);
@@ -311,16 +323,11 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     ctx.frame = Some(Frame {
         width,
         height,
-        pixel: if ten_bit {
-            PixelFormat::P010
-        } else {
-            PixelFormat::Nv12
-        },
+        pixel,
     });
     if !ctx.native {
-        let bytes = if ten_bit { 2 } else { 1 };
-        let row_bytes = width as usize * bytes;
-        let rows = height as usize + (height as usize).div_ceil(2);
+        let row_bytes = width as usize * bytes_per_sample(pixel);
+        let rows = total_rows(pixel, height as usize);
         match Download::new(&ctx.context, row_bytes * rows) {
             Ok(download) => ctx.download = Some(download),
             Err(e) => {
@@ -405,26 +412,25 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoF
             "cuvidMapVideoFrame64 failed",
         ));
     }
-    let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
-    let row_bytes = width as usize * bytes;
+    let row_bytes = width as usize * bytes_per_sample(pixel);
     if ctx.native {
         let handle = ctx
             .handle
             .clone()
             .ok_or_else(|| Error::invalid_state("a picture came without a decoder"))?;
-        let chroma_rows = (height as usize).div_ceil(2);
-        let planes = vec![
-            CudaPlane {
-                offset: 0,
-                width_bytes: row_bytes,
-                rows: height as usize,
-            },
-            CudaPlane {
-                offset: pitch as usize * ctx.surface_height as usize,
+        let chroma_rows = chroma_plane_rows(pixel, height as usize);
+        let mut planes = vec![CudaPlane {
+            offset: 0,
+            width_bytes: row_bytes,
+            rows: height as usize,
+        }];
+        for plane in 1..=chroma_planes(pixel) {
+            planes.push(CudaPlane {
+                offset: pitch as usize * ctx.surface_height as usize * plane,
                 width_bytes: row_bytes,
                 rows: chroma_rows,
-            },
-        ];
+            });
+        }
         let surface = MappedSurface { handle, device };
         let device_frame =
             CudaDeviceFrame::new(device, pitch as usize, pixel, planes, Box::new(surface));
@@ -444,7 +450,7 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoF
         unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
         return Err(Error::invalid_state("no download ring for this stream"));
     };
-    let chroma_rows = (height as usize).div_ceil(2);
+    let chroma_rows = chroma_plane_rows(pixel, height as usize);
     let request = Request {
         device,
         pitch: pitch as usize,
@@ -452,12 +458,13 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoF
         row_bytes,
         luma_rows: height as usize,
         chroma_rows,
+        chroma_planes: chroma_planes(pixel),
         pts_us: disp.timestamp,
         width,
         height,
         pixel,
     };
-    if row_bytes * (request.luma_rows + chroma_rows) > download.frame_bytes() {
+    if row_bytes * total_rows(pixel, height as usize) > download.frame_bytes() {
         unsafe { (ctx.api.unmap_video_frame)(ctx.decoder, device) };
         return Err(Error::invalid_state("a frame is larger than the ring"));
     }

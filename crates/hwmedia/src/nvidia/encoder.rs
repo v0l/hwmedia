@@ -21,6 +21,7 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
 };
 
 use super::encode_api::{EncodeApi, Session, NV_ENC_SUCCESS};
+use super::layout::{bytes_per_sample, chroma_plane_rows, chroma_planes, pixel_for, total_rows};
 use super::probe::{codec_guid, profile_guid};
 use super::queue::{Command, Link, Taken, Worker};
 
@@ -47,11 +48,9 @@ pub(crate) fn open(
             "NVENC writes Annex B, length prefixed output is not offered",
         ));
     }
-    let pixel = if config.bit_depth > 8 {
-        PixelFormat::P010
-    } else {
-        PixelFormat::Nv12
-    };
+    let pixel = pixel_for(config.chroma, config.bit_depth > 8).ok_or_else(|| {
+        Error::unsupported(crate::Layer::Backend, "NVENC takes 4:2:0 or 4:4:4 input")
+    })?;
     let claim = crate::gpu_guard::global().claim(
         crate::gpu_guard::Kind::Nvenc,
         super::identity::identity_of(&context).pci_bus_id,
@@ -129,8 +128,7 @@ fn check_frame(
     }
     match &frame.data {
         FrameData::Cpu { format, planes } if *format == pixel => {
-            let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
-            if planes_view(planes, width, height, bytes).is_some() {
+            if planes_view(planes, width, height, pixel).is_some() {
                 Ok(())
             } else {
                 Err(Error::invalid_config("frame planes are too small"))
@@ -179,70 +177,71 @@ fn cuda_layout(
     pixel: PixelFormat,
 ) -> Result<u32, Error> {
     let layer = crate::Layer::Backend;
-    let bytes = if pixel == PixelFormat::P010 { 2 } else { 1 };
-    let [luma, chroma] = cuda.planes.as_slice() else {
+    let bytes = bytes_per_sample(pixel);
+    if cuda.planes.len() != 1 + chroma_planes(pixel) {
         return Err(Error::unsupported(
             layer,
-            "a CUDA frame needs a luma and a chroma plane",
+            "a CUDA frame needs a luma plane and the chroma planes of its format",
         ));
-    };
-    if luma.offset != 0 || cuda.pitch < width as usize * bytes || cuda.pitch == 0 {
+    }
+    if cuda.planes[0].offset != 0 || cuda.pitch < width as usize * bytes || cuda.pitch == 0 {
         return Err(Error::invalid_config(
             "the CUDA frame pitch is smaller than a row",
         ));
     }
-    if chroma.offset != cuda.pitch * height as usize {
-        return Err(Error::unsupported(
-            layer,
-            "NVENC reads chroma at pitch times height, and this CUDA frame lays chroma out elsewhere",
-        ));
+    for (n, chroma) in cuda.planes.iter().enumerate().skip(1) {
+        if chroma.offset != cuda.pitch * height as usize * n {
+            return Err(Error::unsupported(
+                layer,
+                "NVENC reads chroma at pitch times height, and this CUDA frame lays chroma out elsewhere",
+            ));
+        }
     }
-    Ok(height)
+    Ok(total_rows(pixel, height as usize) as u32)
 }
 
 struct PlaneView<'a> {
-    luma: &'a [u8],
-    luma_stride: usize,
-    chroma: &'a [u8],
-    chroma_stride: usize,
+    planes: Vec<(&'a [u8], usize)>,
+    chroma_rows: usize,
 }
 
 fn planes_view(
     planes: &[crate::Plane],
     width: u32,
     height: u32,
-    bytes: usize,
+    pixel: PixelFormat,
 ) -> Option<PlaneView<'_>> {
     let (w, h) = (width as usize, height as usize);
-    let chroma_rows = h.div_ceil(2);
-    let row_bytes = w * bytes;
+    let chroma_rows = chroma_plane_rows(pixel, h);
+    let row_bytes = w * bytes_per_sample(pixel);
+    let wanted = 1 + chroma_planes(pixel);
     match planes {
         [single] => {
-            let luma_len = single.stride * h;
-            let total = luma_len + single.stride * chroma_rows;
-            if single.stride < row_bytes || single.data.len() < total {
-                return None;
-            }
-            Some(PlaneView {
-                luma: &single.data[..luma_len],
-                luma_stride: single.stride,
-                chroma: &single.data[luma_len..total],
-                chroma_stride: single.stride,
-            })
-        }
-        [luma, chroma] => {
-            if luma.stride < row_bytes
-                || chroma.stride < row_bytes
-                || luma.data.len() < luma.stride * h
-                || chroma.data.len() < chroma.stride * chroma_rows
+            if single.stride < row_bytes || single.data.len() < single.stride * total_rows(pixel, h)
             {
                 return None;
             }
+            let mut out = Vec::new();
+            let mut at = 0;
+            for rows in std::iter::once(h).chain(std::iter::repeat_n(chroma_rows, wanted - 1)) {
+                out.push((&single.data[at..at + single.stride * rows], single.stride));
+                at += single.stride * rows;
+            }
             Some(PlaneView {
-                luma: &luma.data,
-                luma_stride: luma.stride,
-                chroma: &chroma.data,
-                chroma_stride: chroma.stride,
+                planes: out,
+                chroma_rows,
+            })
+        }
+        many if many.len() == wanted => {
+            for (n, plane) in many.iter().enumerate() {
+                let rows = if n == 0 { h } else { chroma_rows };
+                if plane.stride < row_bytes || plane.data.len() < plane.stride * rows {
+                    return None;
+                }
+            }
+            Some(PlaneView {
+                planes: many.iter().map(|p| (&p.data[..], p.stride)).collect(),
+                chroma_rows,
             })
         }
         _ => None,
@@ -271,7 +270,7 @@ struct Engine {
     output: *mut c_void,
     width: u32,
     height: u32,
-    bytes: usize,
+    pixel: PixelFormat,
     buffer_format: NV_ENC_BUFFER_FORMAT,
     force_idr: bool,
 }
@@ -296,11 +295,17 @@ impl Engine {
             .map_err(|e| Error::platform(0, format!("binding the CUDA context: {e:?}")))?;
         let session = Session::open(api, context).map_err(|e| Error::platform(0, e))?;
         let ten_bit = config.bit_depth > 8;
-        let buffer_format = if ten_bit {
-            NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
-        } else {
-            NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12
+        let pixel = pixel_for(config.chroma, ten_bit).ok_or_else(|| {
+            Error::unsupported(crate::Layer::Backend, "NVENC takes 4:2:0 or 4:4:4 input")
+        })?;
+        let wide = pixel == PixelFormat::I444 || pixel == PixelFormat::I444P16;
+        let buffer_format = match pixel {
+            PixelFormat::P010 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+            PixelFormat::I444 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444,
+            PixelFormat::I444P16 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
+            _ => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12,
         };
+        let chroma_idc = if wide { 3 } else { 1 };
         let codec_guid = codec_guid(&config.codec)
             .ok_or_else(|| Error::unsupported(crate::Layer::Backend, "codec has no NVENC id"))?;
         let tuning = NV_ENC_TUNING_INFO::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
@@ -330,8 +335,14 @@ impl Engine {
                     format!("profile {p} is not known"),
                 )
             })?,
-            None if ten_bit && config.codec == Codec::Hevc => {
+            None if ten_bit && config.codec == Codec::Hevc && !wide => {
                 profile_guid(&config.codec, 2).expect("main10 is known")
+            }
+            None if wide && config.codec == Codec::Hevc => {
+                profile_guid(&config.codec, 4).expect("frext is known")
+            }
+            None if wide && config.codec == Codec::H264 => {
+                profile_guid(&config.codec, 244).expect("high 4:4:4 is known")
             }
             None => NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID,
         };
@@ -367,6 +378,7 @@ impl Engine {
                     let c = &mut cfg.encodeCodecConfig.h264Config;
                     c.set_repeatSPSPPS(1);
                     c.idrPeriod = cfg.gopLength;
+                    c.chromaFormatIDC = chroma_idc;
                     if layers > 1 {
                         c.set_enableTemporalSVC(1);
                         c.numTemporalLayers = layers;
@@ -378,7 +390,7 @@ impl Engine {
                     c.set_repeatSPSPPS(1);
                     c.idrPeriod = cfg.gopLength;
                     c.maxTemporalLayersMinus1 = layers - 1;
-                    c.set_chromaFormatIDC(1);
+                    c.set_chromaFormatIDC(chroma_idc);
                     if ten_bit {
                         c.set_pixelBitDepthMinus8(2);
                     }
@@ -444,7 +456,7 @@ impl Engine {
             output: output_params.bitstreamBuffer,
             width: config.width,
             height: config.height,
-            bytes: if ten_bit { 2 } else { 1 },
+            pixel,
             buffer_format,
             force_idr: false,
         })
@@ -488,11 +500,7 @@ impl Engine {
     }
 
     fn pixel(&self) -> PixelFormat {
-        if self.bytes == 2 {
-            PixelFormat::P010
-        } else {
-            PixelFormat::Nv12
-        }
+        self.pixel
     }
 
     fn copy_in(&self, view: &PlaneView<'_>) -> Result<usize, Error> {
@@ -508,22 +516,22 @@ impl Engine {
             return Err(nv_error("nvEncLockInputBuffer", status));
         }
         let pitch = lock.pitch as usize;
-        let row_bytes = self.width as usize * self.bytes;
+        let row_bytes = self.width as usize * bytes_per_sample(self.pixel);
         let base = lock.bufferDataPtr.cast::<u8>();
         let height = self.height as usize;
         unsafe {
-            for row in 0..height {
-                let src = &view.luma[row * view.luma_stride..row * view.luma_stride + row_bytes];
-                std::ptr::copy_nonoverlapping(src.as_ptr(), base.add(row * pitch), row_bytes);
-            }
-            for row in 0..height.div_ceil(2) {
-                let src =
-                    &view.chroma[row * view.chroma_stride..row * view.chroma_stride + row_bytes];
-                std::ptr::copy_nonoverlapping(
-                    src.as_ptr(),
-                    base.add((height + row) * pitch),
-                    row_bytes,
-                );
+            let mut row_at = 0;
+            for (n, (data, stride)) in view.planes.iter().enumerate() {
+                let rows = if n == 0 { height } else { view.chroma_rows };
+                for row in 0..rows {
+                    let src = &data[row * stride..row * stride + row_bytes];
+                    std::ptr::copy_nonoverlapping(
+                        src.as_ptr(),
+                        base.add((row_at + row) * pitch),
+                        row_bytes,
+                    );
+                }
+                row_at += rows;
             }
             (api.unlock_input)(handle, self.input);
         }
@@ -573,7 +581,7 @@ impl Engine {
         let mut native_input = None;
         match &input.frame.data {
             FrameData::Cpu { planes, .. } => {
-                let view = planes_view(planes, self.width, self.height, self.bytes)
+                let view = planes_view(planes, self.width, self.height, self.pixel)
                     .ok_or_else(|| Error::invalid_config("frame planes are too small"))?;
                 pitch = self.copy_in(&view)?;
             }

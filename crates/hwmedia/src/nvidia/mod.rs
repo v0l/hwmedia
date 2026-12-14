@@ -9,6 +9,7 @@ mod encode_api;
 mod encoder;
 mod export;
 mod identity;
+mod layout;
 mod limits;
 mod probe;
 mod queue;
