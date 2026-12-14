@@ -213,6 +213,7 @@ fn chunk_from_encoded(encoded: &EncodedVideoChunk, meta: &JsValue) -> Chunk {
         duration_us: encoded.duration().map(|d| d as i64),
         key: encoded.type_() == EncodedVideoChunkType::Key,
         side_data,
+        temporal_layer: None,
     }
 }
 

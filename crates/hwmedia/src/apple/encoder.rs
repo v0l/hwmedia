@@ -167,6 +167,7 @@ impl Shared {
             duration_us: us_of(duration),
             key,
             side_data,
+            temporal_layer: None,
         })
     }
 }

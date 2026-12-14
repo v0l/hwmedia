@@ -16,7 +16,7 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
     NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_MAP_INPUT_RESOURCE_VER,
     NV_ENC_PARAMS_RC_MODE, NV_ENC_PIC_FLAGS, NV_ENC_PIC_PARAMS, NV_ENC_PIC_PARAMS_VER,
     NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE, NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER,
-    NV_ENC_PRESET_P1_GUID, NV_ENC_REGISTER_RESOURCE, NV_ENC_REGISTER_RESOURCE_VER,
+    NV_ENC_PRESET_P1_GUID, NV_ENC_QP, NV_ENC_REGISTER_RESOURCE, NV_ENC_REGISTER_RESOURCE_VER,
     NV_ENC_TUNING_INFO,
 };
 
@@ -271,6 +271,7 @@ struct Engine {
     width: u32,
     height: u32,
     pixel: PixelFormat,
+    layers: u32,
     buffer_format: NV_ENC_BUFFER_FORMAT,
     force_idr: bool,
 }
@@ -357,9 +358,8 @@ impl Engine {
         let rc = &mut cfg.rcParams;
         rc.rateControlMode = match config.rate_control {
             RateControl::Cbr => NV_ENC_PARAMS_RC_MODE::NV_ENC_PARAMS_RC_CBR,
-            RateControl::Vbr | RateControl::ConstantQuality => {
-                NV_ENC_PARAMS_RC_MODE::NV_ENC_PARAMS_RC_VBR
-            }
+            RateControl::Vbr => NV_ENC_PARAMS_RC_MODE::NV_ENC_PARAMS_RC_VBR,
+            RateControl::ConstantQuality => NV_ENC_PARAMS_RC_MODE::NV_ENC_PARAMS_RC_CONSTQP,
         };
         rc.averageBitRate = config.bitrate_bps;
         rc.maxBitRate = config.bitrate_bps;
@@ -368,8 +368,14 @@ impl Engine {
         rc.set_enableLookahead(0);
         rc.set_enableExtLookahead(0);
         if config.rate_control == RateControl::ConstantQuality {
-            rc.targetQuality = TARGET_QUALITY;
+            let qp = u32::from(TARGET_QUALITY);
+            rc.constQP = NV_ENC_QP {
+                qpInterP: qp,
+                qpInterB: qp,
+                qpIntra: qp,
+            };
             rc.averageBitRate = 0;
+            rc.maxBitRate = 0;
         }
         let layers = u32::from(config.temporal_layers.max(1));
         unsafe {
@@ -457,6 +463,7 @@ impl Engine {
             width: config.width,
             height: config.height,
             pixel,
+            layers,
             buffer_format,
             force_idr: false,
         })
@@ -640,8 +647,10 @@ impl Engine {
         };
         let key = out.pictureType == NV_ENC_PIC_TYPE::NV_ENC_PIC_TYPE_IDR;
         let pts = out.outputTimeStamp as i64;
+        let temporal_id = out.temporalId;
         unsafe { (api.unlock_bitstream)(handle, self.output) };
         let mut chunk = Chunk::new(data, pts, key);
+        chunk.temporal_layer = (self.layers > 1).then_some(temporal_id as u8);
         chunk.duration_us = input.frame.duration_us;
         Ok(chunk)
     }

@@ -151,6 +151,7 @@ fn chunk_from_encoded(encoded: &EncodedAudioChunk, meta: &JsValue) -> Chunk {
         duration_us: encoded.duration().map(|d| d as i64),
         key: true,
         side_data,
+        temporal_layer: None,
     }
 }
 

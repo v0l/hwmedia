@@ -265,8 +265,11 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
         if modes & 0x2 != 0 {
             entry.rate_control.push(RateControl::Cbr);
         }
-        entry.max_temporal_layers =
-            cap(NV_ENC_CAPS::NV_ENC_CAPS_NUM_MAX_TEMPORAL_LAYERS).clamp(0, 255) as u8;
+        entry.max_temporal_layers = if codec == Codec::H264 {
+            cap(NV_ENC_CAPS::NV_ENC_CAPS_NUM_MAX_TEMPORAL_LAYERS).clamp(1, 255) as u8
+        } else {
+            1
+        };
         entry.low_latency = true;
         entry.max_instances = session_limit;
         out.push(entry);

@@ -12,6 +12,7 @@ pub struct Chunk {
     pub duration_us: Option<i64>,
     pub key: bool,
     pub side_data: Vec<SideData>,
+    pub temporal_layer: Option<u8>,
 }
 
 impl Chunk {
@@ -22,6 +23,7 @@ impl Chunk {
             duration_us: None,
             key,
             side_data: Vec::new(),
+            temporal_layer: None,
         }
     }
 }
