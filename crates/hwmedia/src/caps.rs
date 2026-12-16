@@ -4,6 +4,7 @@ use crate::codec::{ChromaFormat, Codec, Direction, Media, RateControl};
 use crate::config::ConfigInfo;
 use crate::device::DeviceIdentity;
 use crate::error::{Error, Layer, Result};
+use crate::frame::NativeKind;
 use crate::present::OutputModes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +47,7 @@ pub struct CodecCaps {
     pub sample_rates: Vec<u32>,
     pub max_channels: u16,
     pub output: OutputModes,
+    pub native: Vec<NativeKind>,
     pub tunneled: bool,
     pub secure: bool,
     pub hdr: Vec<HdrFormat>,
@@ -78,6 +80,7 @@ impl CodecCaps {
             sample_rates: Vec::new(),
             max_channels: 0,
             output: OutputModes::frames_only(),
+            native: Vec::new(),
             tunneled: false,
             secure: false,
             hdr: Vec::new(),

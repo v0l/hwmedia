@@ -36,6 +36,7 @@ pub use instance::*;
 pub use present::*;
 
 pub mod fake;
+pub mod sand;
 
 #[cfg(feature = "wgpu")]
 pub mod wgpu_import;

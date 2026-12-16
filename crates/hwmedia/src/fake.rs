@@ -20,6 +20,7 @@ pub struct Script {
     pub output_capacity: usize,
     pub reorder_depth: usize,
     pub fail_at_submit: Option<u64>,
+    pub failure: Error,
 }
 
 impl Script {
@@ -31,6 +32,7 @@ impl Script {
             output_capacity: 4,
             reorder_depth: 3,
             fail_at_submit: None,
+            failure: Error::platform(-1, "scripted failure"),
         }
     }
 }
@@ -396,7 +398,7 @@ impl<I: Send, O: Timed + Send> Instance for FakeInstance<I, O> {
         }
         self.inputs.push_back(Item::Data(input));
         if self.script.fail_at_submit == Some(self.submits) {
-            let error = Error::platform(-1, "scripted failure");
+            let error = self.script.failure.clone();
             self.failed = Some(error.clone());
             self.out.push_back(Event::Error(error));
         }
@@ -564,7 +566,7 @@ impl Instance for FakePresented {
         self.need_key = false;
         self.pending.push_back(PresentItem::Chunk(input.pts_us));
         if self.script.fail_at_submit == Some(self.submits) {
-            let error = Error::platform(-1, "scripted failure");
+            let error = self.script.failure.clone();
             self.failed = Some(error.clone());
             self.out.push_back(Event::Error(error));
         }

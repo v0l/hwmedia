@@ -6,6 +6,11 @@ pub const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
 pub const DRM_FORMAT_P030: u32 = u32::from_le_bytes(*b"P030");
 const DRM_VENDOR_BROADCOM: u64 = 7;
 const BROADCOM_SAND128: u64 = 4;
+const DRM_VENDOR_SHIFT: u32 = 56;
+const DRM_MODIFIER_CODE_BITS: u32 = 8;
+const BROADCOM_PARAM_BITS: u32 = 48;
+const WORD_BYTES: usize = 4;
+const WIDE_SAMPLE_BITS: u32 = 10;
 
 pub fn drm_fourcc(bit_depth: u8) -> u32 {
     if bit_depth > 8 {
@@ -16,7 +21,14 @@ pub fn drm_fourcc(bit_depth: u8) -> u32 {
 }
 
 pub fn drm_modifier(col_height: usize) -> u64 {
-    (DRM_VENDOR_BROADCOM << 56) | ((col_height as u64) << 8) | BROADCOM_SAND128
+    (DRM_VENDOR_BROADCOM << DRM_VENDOR_SHIFT)
+        | ((col_height as u64) << DRM_MODIFIER_CODE_BITS)
+        | BROADCOM_SAND128
+}
+
+pub fn is_sand128(modifier: u64) -> bool {
+    modifier >> DRM_VENDOR_SHIFT == DRM_VENDOR_BROADCOM
+        && modifier & ((1 << DRM_MODIFIER_CODE_BITS) - 1) == BROADCOM_SAND128
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,26 +46,69 @@ pub struct Crop {
 }
 
 impl SandLayout {
-    pub fn column_samples(&self) -> usize {
-        if self.bit_depth > 8 {
-            SAND128_COLUMN_BYTES * 3 / 4
-        } else {
-            SAND128_COLUMN_BYTES
+    pub fn from_drm(fourcc: u32, modifier: u64) -> Option<Self> {
+        if !is_sand128(modifier) {
+            return None;
         }
+        let bit_depth = match fourcc {
+            DRM_FORMAT_NV12 => 8,
+            DRM_FORMAT_P030 => 10,
+            _ => return None,
+        };
+        let param = (modifier >> DRM_MODIFIER_CODE_BITS) & ((1 << BROADCOM_PARAM_BITS) - 1);
+        let col_height = usize::try_from(param).ok().filter(|h| *h > 0)?;
+        Some(Self {
+            bit_depth,
+            col_height,
+        })
+    }
+
+    pub fn wide(&self) -> bool {
+        self.bit_depth > 8
+    }
+
+    pub fn sample_bits(&self) -> u32 {
+        if self.wide() {
+            WIDE_SAMPLE_BITS
+        } else {
+            u8::BITS
+        }
+    }
+
+    pub fn samples_per_word(&self) -> usize {
+        if self.wide() {
+            (u32::BITS / WIDE_SAMPLE_BITS) as usize
+        } else {
+            WORD_BYTES
+        }
+    }
+
+    pub fn word_bytes(&self) -> usize {
+        WORD_BYTES
+    }
+
+    pub fn column_samples(&self) -> usize {
+        SAND128_COLUMN_BYTES / WORD_BYTES * self.samples_per_word()
+    }
+
+    pub fn lines(&self, chroma: bool) -> usize {
+        if chroma {
+            self.col_height / 2
+        } else {
+            self.col_height
+        }
+    }
+
+    pub fn column_bytes(&self) -> usize {
+        SAND128_COLUMN_BYTES
     }
 
     pub fn columns(&self, width: usize) -> usize {
         width.div_ceil(self.column_samples())
     }
 
-    #[cfg(test)]
     pub fn plane_bytes(&self, width: usize, chroma: bool) -> usize {
-        let lines = if chroma {
-            self.col_height / 2
-        } else {
-            self.col_height
-        };
-        self.columns(width) * lines * SAND128_COLUMN_BYTES
+        self.columns(width) * self.lines(chroma) * SAND128_COLUMN_BYTES
     }
 
     pub fn col_height_from(plane0_bytes: usize, width: usize, bit_depth: u8) -> usize {
@@ -75,13 +130,17 @@ impl SandLayout {
             let take = (per - within).min(end - x);
             let base = column * lines * SAND128_COLUMN_BYTES + y * SAND128_COLUMN_BYTES;
             line.copy_from_slice(&plane[base..base + SAND128_COLUMN_BYTES]);
-            if self.bit_depth > 8 {
-                let mut samples = [0u16; SAND128_COLUMN_BYTES * 3 / 4];
-                for (w, chunk) in line.as_chunks::<4>().0.iter().enumerate() {
+            if self.wide() {
+                let per_word = self.samples_per_word();
+                let mask = (1u32 << self.sample_bits()) - 1;
+                let msb = u16::BITS - self.sample_bits();
+                let mut samples = [0u16; SAND128_COLUMN_BYTES];
+                for (w, chunk) in line.as_chunks::<WORD_BYTES>().0.iter().enumerate() {
                     let word = u32::from_le_bytes(*chunk);
-                    samples[w * 3] = ((word & 0x3ff) as u16) << 6;
-                    samples[w * 3 + 1] = (((word >> 10) & 0x3ff) as u16) << 6;
-                    samples[w * 3 + 2] = (((word >> 20) & 0x3ff) as u16) << 6;
+                    for s in 0..per_word {
+                        let code = (word >> (s as u32 * self.sample_bits())) & mask;
+                        samples[w * per_word + s] = (code as u16) << msb;
+                    }
                 }
                 for v in &samples[within..within + take] {
                     out.extend_from_slice(&v.to_le_bytes());
@@ -93,17 +152,18 @@ impl SandLayout {
         }
     }
 
-    #[cfg(test)]
     fn put(&self, plane: &mut [u8], lines: usize, x: usize, y: usize, value: u16) {
         let per = self.column_samples();
         let base = (x / per) * lines * SAND128_COLUMN_BYTES + y * SAND128_COLUMN_BYTES;
         let xi = x % per;
-        if self.bit_depth > 8 {
-            let at = base + (xi / 3) * 4;
+        if self.wide() {
+            let per_word = self.samples_per_word();
+            let at = base + (xi / per_word) * WORD_BYTES;
             let mut word = u32::from_le_bytes([plane[at], plane[at + 1], plane[at + 2], plane[at + 3]]);
-            let shift = (xi % 3) * 10;
-            word = (word & !(0x3ff << shift)) | (u32::from(value & 0x3ff) << shift);
-            plane[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            let mask = (1u32 << self.sample_bits()) - 1;
+            let shift = (xi % per_word) as u32 * self.sample_bits();
+            word = (word & !(mask << shift)) | ((u32::from(value) & mask) << shift);
+            plane[at..at + WORD_BYTES].copy_from_slice(&word.to_le_bytes());
         } else {
             plane[base + xi] = value as u8;
         }
@@ -142,14 +202,9 @@ impl SandLayout {
         }
     }
 
-    #[cfg(test)]
     pub fn tile(&self, width: usize, source: &[u16], rows: usize, chroma: bool) -> Vec<u8> {
         let mut plane = vec![0u8; self.plane_bytes(width, chroma)];
-        let lines = if chroma {
-            self.col_height / 2
-        } else {
-            self.col_height
-        };
+        let lines = self.lines(chroma);
         for y in 0..rows {
             for x in 0..width {
                 self.put(&mut plane, lines, x, y, source[y * width + x]);
@@ -229,6 +284,20 @@ mod tests {
     fn the_column_height_is_read_back_from_the_plane_size() {
         assert_eq!(SandLayout::col_height_from(2_088_960, 1920, 8), 1088);
         assert_eq!(SandLayout::col_height_from(20 * 1088 * 128, 1920, 10), 1088);
+    }
+
+    #[test]
+    fn the_layout_is_read_back_from_the_drm_fourcc_and_modifier() {
+        assert_eq!(drm_modifier(720), 0x0700_0000_0002_d004);
+        assert_eq!(drm_modifier(1088), 0x0700_0000_0004_4004);
+        for (depth, col_height) in [(8u8, 736usize), (10, 1088), (10, 1664), (8, 16)] {
+            let got = SandLayout::from_drm(drm_fourcc(depth), drm_modifier(col_height));
+            assert_eq!(got, Some(SandLayout { bit_depth: depth, col_height }));
+        }
+        assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, 0), None);
+        assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, drm_modifier(0)), None);
+        assert_eq!(SandLayout::from_drm(u32::from_le_bytes(*b"YU12"), drm_modifier(64)), None);
+        assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, (7 << 56) | (64 << 8) | 2), None);
     }
 
     #[test]

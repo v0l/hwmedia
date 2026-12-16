@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::v4l2::sys::*;
-use crate::{ChromaFormat, Codec, CodecCaps, Direction, Implementation, Media, ProfileCaps};
+use crate::{
+    ChromaFormat, Codec, CodecCaps, Direction, Implementation, Media, NativeKind, ProfileCaps,
+};
 
 pub const HEVC_PROFILE_MAIN: u32 = 1;
 pub const HEVC_PROFILE_MAIN10: u32 = 2;
@@ -10,6 +12,8 @@ pub const HEVC_PROFILE_MAIN_STILL: u32 = 3;
 
 pub const DECODE_MODE_FRAME_BASED: u32 = 1;
 pub const START_CODE_NONE: u32 = 0;
+
+pub const STATELESS_CAPTURE_FORMATS: [u32; 2] = [PIX_NV12_COL128_MP, PIX_NV12_10_COL128_MP];
 
 const REQUIRED_HEVC_CONTROLS: [(u32, &str); 4] = [
     (CID_HEVC_SPS, "sequence parameter set"),
@@ -102,7 +106,9 @@ fn profile_depth(profile: u32) -> u8 {
 }
 
 fn hevc_depths(probe: &NodeProbe) -> Vec<u8> {
-    let offered = bit_depths_of(&probe.capture_formats, |_| true);
+    let offered = bit_depths_of(&probe.capture_formats, |f| {
+        STATELESS_CAPTURE_FORMATS.contains(&f)
+    });
     let profiles: Vec<u32> = probe
         .hevc_profile_menu
         .iter()
@@ -171,9 +177,10 @@ fn stateless_hevc_entry(probe: &NodeProbe) -> Result<(CodecCaps, StatelessNode),
         Media::Video,
         Direction::Decode,
         Codec::Hevc,
-        Implementation::Unverified,
+        Implementation::Hardware,
     );
     entry.provider = "v4l2-stateless".into();
+    entry.native = vec![NativeKind::DmaBuf];
     let (w, h) = probe.max_size(PIX_HEVC_SLICE);
     entry.max_width = w;
     entry.max_height = h;
@@ -327,7 +334,19 @@ mod tests {
             vec![1, 3, 2]
         );
         assert!(e.profiles.iter().all(|p| p.max_level == 153));
+        assert_eq!(e.implementation, Implementation::Hardware);
+        assert_eq!(e.native, vec![NativeKind::DmaBuf]);
         assert_eq!(node.unwrap().media, "/dev/media0");
+    }
+
+    #[test]
+    fn depths_come_only_from_capture_formats_the_decoder_configures() {
+        let mut p = pi_node();
+        p.capture_formats = vec![PIX_NV12_COL128_MP, PIX_NV12_10_COL128, PIX_P010];
+        let (entries, _) = entries_of(&p, hevc_only).unwrap();
+        assert_eq!(entries[0].bit_depths, vec![8]);
+        p.capture_formats = vec![PIX_NV12_COL128, PIX_P010];
+        assert!(entries_of(&p, hevc_only).unwrap_err().contains("no usable bit depth"));
     }
 
     #[test]
@@ -365,9 +384,9 @@ mod tests {
 
     #[test]
     fn depths_follow_capture_formats_and_profiles_over_a_matrix() {
-        let eight = [PIX_NV12_COL128];
-        let ten = [PIX_NV12_10_COL128];
-        let both = [PIX_NV12_COL128, PIX_NV12_10_COL128];
+        let eight = [PIX_NV12_COL128_MP];
+        let ten = [PIX_NV12_10_COL128_MP];
+        let both = [PIX_NV12_COL128_MP, PIX_NV12_10_COL128_MP];
         type Case<'a> = (&'a [u32], Vec<u32>, Option<Vec<u8>>);
         let cases: [Case; 9] = [
             (&eight, vec![0], Some(vec![8])),

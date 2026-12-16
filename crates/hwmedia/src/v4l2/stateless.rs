@@ -8,7 +8,7 @@ use crate::parse::hevc_dpb::Tracker;
 use crate::parse::hevc_stream::{HevcStream, Unit};
 use crate::v4l2::hevc_controls::{has_explicit_weights, picture_controls, PictureControls};
 use crate::v4l2::hevc_sys::HevcSps;
-use crate::v4l2::sand::{self, Crop, SandLayout};
+use crate::sand::{self, Crop, SandLayout};
 use crate::{
     Chunk, ColorSpace, DmaBufPlane, Error, Event, FlushId, FrameData, Instance, Layer,
     NativeFrame, NativeKind, OutputFormat, OutputPreference, PixelFormat, Result, SubmitError,
@@ -378,6 +378,15 @@ impl<K: Kernel> StatelessDecoder<K> {
         let began = Instant::now();
         let data = match self.cfg.output {
             OutputPreference::Native => {
+                if pic.crop.left != 0 || pic.crop.top != 0 {
+                    return Err(Error::unsupported(
+                        Layer::Backend,
+                        format!(
+                            "the picture is cropped at {},{} and a DMABuf frame carries no crop origin, ask for CPU frames",
+                            pic.crop.left, pic.crop.top
+                        ),
+                    ));
+                }
                 let exports = self.kernel.export(index)?;
                 let dma_planes = exports
                     .iter()

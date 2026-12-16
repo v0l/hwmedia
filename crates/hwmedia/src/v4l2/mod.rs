@@ -6,7 +6,6 @@ mod hevc_controls;
 mod hevc_sys;
 mod probe;
 mod request;
-mod sand;
 mod stateless;
 mod sys;
 

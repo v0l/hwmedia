@@ -5,8 +5,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use crate::v4l2::device::{errno, Device, Mapped};
 use crate::v4l2::hevc_controls::PictureControls;
 use crate::v4l2::hevc_sys::{HevcDecodeParams, HevcPps, HevcScalingMatrix, HevcSliceParams, HevcSps};
-use crate::v4l2::probe::{capture_bit_depth, DECODE_MODE_FRAME_BASED};
-use crate::v4l2::sand::SandLayout;
+use crate::v4l2::probe::{capture_bit_depth, DECODE_MODE_FRAME_BASED, STATELESS_CAPTURE_FORMATS};
+use crate::sand::SandLayout;
 use crate::v4l2::stateless::{CaptureFormat, DmaExport, Kernel, Plan};
 use crate::v4l2::sys::*;
 use crate::{Error, Layer, Result};
@@ -34,8 +34,7 @@ pub struct RequestKernel {
 }
 
 fn pick_capture_format(depth: u8, offered: &[u32]) -> Option<u32> {
-    const ORDER: [u32; 2] = [PIX_NV12_COL128_MP, PIX_NV12_10_COL128_MP];
-    ORDER
+    STATELESS_CAPTURE_FORMATS
         .into_iter()
         .find(|f| offered.contains(f) && capture_bit_depth(*f) == Some(depth))
 }
