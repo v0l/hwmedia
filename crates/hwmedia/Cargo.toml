@@ -179,6 +179,10 @@ name = "v4l2_probe"
 required-features = ["v4l2"]
 
 [[example]]
+name = "dmabuf_import_probe"
+required-features = ["wgpu"]
+
+[[example]]
 name = "linux_probe"
 required-features = ["vaapi"]
 

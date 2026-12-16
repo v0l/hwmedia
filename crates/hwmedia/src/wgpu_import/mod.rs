@@ -5,7 +5,11 @@ mod metal;
 mod readback;
 pub mod sand;
 #[cfg(target_os = "linux")]
+pub mod dma_heap;
+#[cfg(target_os = "linux")]
 mod vulkan;
+#[cfg(target_os = "linux")]
+pub use vulkan::{dmabuf_probe, DmabufProbe};
 #[cfg(target_arch = "wasm32")]
 mod web;
 

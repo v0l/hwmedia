@@ -478,3 +478,139 @@ fn import_plane(
         )
     })
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmabufProbe {
+    pub ok: bool,
+    pub refusal: Option<String>,
+    pub detail: String,
+}
+
+pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
+    let hal = match unsafe { device.as_hal::<Vulkan>() } {
+        Some(hal) => hal,
+        None => {
+            return DmabufProbe {
+                ok: false,
+                refusal: Some("the wgpu device is not a Vulkan device".into()),
+                detail: String::new(),
+            }
+        }
+    };
+    let raw = hal.raw_device().clone();
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    let mut detail = String::new();
+    let refuse = |what: String, detail: String| DmabufProbe {
+        ok: false,
+        refusal: Some(what),
+        detail,
+    };
+    let enabled = hal.enabled_device_extensions();
+    let missing: Vec<String> = [
+        ash::ext::external_memory_dma_buf::NAME,
+        ash::khr::external_memory_fd::NAME,
+    ]
+    .into_iter()
+    .filter(|name| !enabled.contains(name))
+    .map(|name| name.to_string_lossy().into_owned())
+    .collect();
+    if !missing.is_empty() {
+        return refuse(
+            format!(
+                "the Vulkan device has no {} enabled, so a DMABuf cannot back a buffer",
+                missing.join(" or ")
+            ),
+            detail,
+        );
+    }
+    let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
+    if size <= 0 {
+        return refuse("the DMABuf does not report its size through lseek".into(), detail);
+    }
+    let size = size as u64;
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let info = vk::BufferCreateInfo::default()
+        .size(size)
+        .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .push_next(&mut external);
+    let buffer = match unsafe { raw.create_buffer(&info, None) } {
+        Ok(buffer) => buffer,
+        Err(e) => return refuse(format!("vkCreateBuffer: {e}"), detail),
+    };
+    let requirements = unsafe { raw.get_buffer_memory_requirements(buffer) };
+    let fd = match duplicate(fd) {
+        Ok(fd) => fd,
+        Err(e) => {
+            unsafe { raw.destroy_buffer(buffer, None) };
+            return refuse(e.message, detail);
+        }
+    };
+    let memory_fd = ash::khr::external_memory_fd::Device::new(instance, &raw);
+    let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
+    if let Err(e) = unsafe {
+        memory_fd.get_memory_fd_properties(
+            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+            fd.as_raw_fd(),
+            &mut fd_properties,
+        )
+    } {
+        unsafe { raw.destroy_buffer(buffer, None) };
+        return refuse(format!("vkGetMemoryFdPropertiesKHR: {e}"), detail);
+    }
+    let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
+    let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let Some(type_index) = (0..properties.memory_type_count).find(|i| types & (1 << i) != 0)
+    else {
+        unsafe { raw.destroy_buffer(buffer, None) };
+        return refuse(
+            format!(
+                "no Vulkan memory type accepts this DMABuf as a storage buffer (buffer types {:#x}, descriptor types {:#x})",
+                requirements.memory_type_bits, fd_properties.memory_type_bits
+            ),
+            detail,
+        );
+    };
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+    let raw_fd = fd.into_raw_fd();
+    let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+        .fd(raw_fd);
+    let allocate = vk::MemoryAllocateInfo::default()
+        .allocation_size(requirements.size.max(size))
+        .memory_type_index(type_index)
+        .push_next(&mut import_fd)
+        .push_next(&mut dedicated);
+    let memory = match unsafe { raw.allocate_memory(&allocate, None) } {
+        Ok(memory) => memory,
+        Err(e) => {
+            unsafe { libc::close(raw_fd) };
+            unsafe { raw.destroy_buffer(buffer, None) };
+            return refuse(format!("vkAllocateMemory import: {e}"), detail);
+        }
+    };
+    if let Err(e) = unsafe { raw.bind_buffer_memory(buffer, memory, 0) } {
+        unsafe { raw.free_memory(memory, None) };
+        unsafe { raw.destroy_buffer(buffer, None) };
+        return refuse(format!("vkBindBufferMemory: {e}"), detail);
+    }
+    unsafe { raw.free_memory(memory, None) };
+    unsafe { raw.destroy_buffer(buffer, None) };
+    let flags = properties
+        .memory_types
+        .get(type_index as usize)
+        .map(|t| t.property_flags)
+        .unwrap_or_default();
+    detail.push_str(&format!(
+        "device {flags:?} storage buffer {size} bytes, memory type {type_index}, fd memory types {:#x}, allocation {}",
+        fd_properties.memory_type_bits,
+        requirements.size.max(size),
+    ));
+    DmabufProbe {
+        ok: true,
+        refusal: None,
+        detail,
+    }
+}
