@@ -248,20 +248,35 @@ fn reference_lists(
     (out[0], out[1])
 }
 
+pub fn has_explicit_weights(sh: &SliceHeader) -> bool {
+    let Some(w) = &sh.weights else {
+        return false;
+    };
+    let luma = w.delta_luma.iter().flatten().any(|v| *v != 0)
+        || w.luma_offset.iter().flatten().any(|v| *v != 0);
+    let chroma = w.delta_chroma.iter().flatten().flatten().any(|v| *v != 0)
+        || w.delta_chroma_offset.iter().flatten().flatten().any(|v| *v != 0);
+    luma || chroma
+}
+
 fn weights_control(sh: &SliceHeader) -> HevcPredWeightTable {
     let mut t = HevcPredWeightTable::default();
+    if !has_explicit_weights(sh) {
+        return t;
+    }
     if let Some(w) = &sh.weights {
         t.luma_log2_weight_denom = w.luma_log2_denom as u8;
         t.delta_chroma_log2_weight_denom = w.delta_chroma_log2_denom as i8;
         let n = DPB_ENTRIES - 1;
+        let raw = |l: usize| w.delta_chroma_offset[l].map(|p| p.map(|v| v.clamp(-128, 127) as i8));
         t.delta_luma_weight_l0[..n].copy_from_slice(&w.delta_luma[0]);
         t.luma_offset_l0[..n].copy_from_slice(&w.luma_offset[0]);
-        t.delta_chroma_weight_l0[..n].copy_from_slice(&w.delta_chroma[0]);
-        t.chroma_offset_l0[..n].copy_from_slice(&w.chroma_offset[0]);
         t.delta_luma_weight_l1[..n].copy_from_slice(&w.delta_luma[1]);
         t.luma_offset_l1[..n].copy_from_slice(&w.luma_offset[1]);
+        t.delta_chroma_weight_l0[..n].copy_from_slice(&w.delta_chroma[0]);
+        t.chroma_offset_l0[..n].copy_from_slice(&raw(0));
         t.delta_chroma_weight_l1[..n].copy_from_slice(&w.delta_chroma[1]);
-        t.chroma_offset_l1[..n].copy_from_slice(&w.chroma_offset[1]);
+        t.chroma_offset_l1[..n].copy_from_slice(&raw(1));
     }
     t
 }
@@ -275,9 +290,10 @@ pub fn slice_control(
     lt: &[u8],
 ) -> HevcSliceParams {
     let (l0, l1) = reference_lists(sh, before, after, lt);
+    let data_byte_offset = sh.data_byte_offset + sh.emulation_bytes;
     let mut s = HevcSliceParams {
-        bit_size: (nal.len() * 8) as u32,
-        data_byte_offset: sh.data_byte_offset + sh.emulation_bytes,
+        bit_size: (nal.len().saturating_sub(data_byte_offset as usize) * 8) as u32,
+        data_byte_offset,
         num_entry_point_offsets: sh.num_entry_points,
         nal_unit_type: sh.nal_type,
         nuh_temporal_id_plus1: sh.temporal_id + 1,
@@ -335,7 +351,6 @@ pub fn picture_controls<T: Clone>(
         let prefix: &[u8] = if start_code { &[0, 0, 0, 1] } else { &[] };
         let mut s = slice_control(sh, nal, poc, &before, &after, &lt);
         s.data_byte_offset += prefix.len() as u32;
-        s.bit_size += (prefix.len() * 8) as u32;
         data.extend_from_slice(prefix);
         data.extend_from_slice(nal);
         controls.push(s);
@@ -438,10 +453,14 @@ mod tests {
     #[test]
     fn slice_data_is_the_concatenated_nal_units_with_their_offsets() {
         for p in pictures() {
-            let total: usize = p.slices.iter().map(|s| (s.bit_size / 8) as usize).sum();
+            let total: usize = p
+                .slices
+                .iter()
+                .map(|s| (s.bit_size / 8 + s.data_byte_offset) as usize)
+                .sum();
             assert_eq!(total, p.data.len());
             for s in &p.slices {
-                assert!(s.data_byte_offset < s.bit_size / 8);
+                assert!(s.data_byte_offset < s.bit_size / 8 + s.data_byte_offset);
             }
         }
     }
@@ -477,6 +496,7 @@ mod tests {
         };
         let (plain, coded) = (build(false), build(true));
         assert_eq!(coded.data.len(), plain.data.len() + 4 * p.slices.len());
+        assert_eq!(coded.slices[0].bit_size, plain.slices[0].bit_size);
         assert_eq!(&coded.data[..4], &[0, 0, 0, 1]);
         assert_eq!(
             coded.slices[0].data_byte_offset,

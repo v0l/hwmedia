@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::parse::hevc::{Pps, Sps};
 use crate::parse::hevc_dpb::Tracker;
 use crate::parse::hevc_stream::{HevcStream, Unit};
-use crate::v4l2::hevc_controls::{picture_controls, PictureControls};
+use crate::v4l2::hevc_controls::{has_explicit_weights, picture_controls, PictureControls};
 use crate::v4l2::hevc_sys::HevcSps;
 use crate::v4l2::sand::{self, Crop, SandLayout};
 use crate::{
@@ -255,6 +255,12 @@ impl<K: Kernel> StatelessDecoder<K> {
         chunk: &Chunk,
     ) -> Result<()> {
         let first = &slices[0].0;
+        if slices.iter().any(|(sh, _)| has_explicit_weights(sh)) {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                "explicit weighted prediction is not decoded bit exactly by the stateless V4L2 decoders measured so far, so the stream is refused rather than shown corrupt",
+            ));
+        }
         let Some(no_rasl_output) = self.tracker.admit(first)? else {
             return Ok(());
         };
@@ -356,10 +362,6 @@ impl<K: Kernel> StatelessDecoder<K> {
     fn fail(&mut self, error: Error) {
         self.failed = Some(error.clone());
         self.events.push_back(Event::Error(error));
-    }
-
-    pub fn kernel(&self) -> &K {
-        &self.kernel
     }
 }
 
@@ -693,5 +695,26 @@ mod tests {
         let mut frames = Vec::new();
         let errors = drain(&mut dec, &mut frames);
         assert!(errors.iter().any(|e| e.message.contains("P010")), "{errors:?}");
+    }
+
+    #[test]
+    fn a_stream_with_explicit_weighted_prediction_is_refused_not_decoded_wrong() {
+        let weighted = include_bytes!("../../tests/fixtures/hevc_weighted.h265");
+        let log = Arc::new(StdMutex::new(Log::default()));
+        let mut dec = StatelessDecoder::new(
+            Fake::new(log.clone()),
+            config(OutputPreference::Cpu(PixelFormat::Nv12)),
+        )
+        .unwrap();
+        let mut chunk = Chunk::new(weighted.to_vec(), 0, true);
+        chunk.key = true;
+        let _ = dec.submit(chunk);
+        let mut frames = Vec::new();
+        let errors = drain(&mut dec, &mut frames);
+        assert!(
+            errors.iter().any(|e| e.message.contains("weighted prediction")),
+            "{errors:?}"
+        );
+        assert!(log.lock().unwrap().decoded.len() < 24);
     }
 }

@@ -719,6 +719,7 @@ pub struct Weights {
     pub luma_offset: [[i8; 15]; 2],
     pub delta_chroma: [[[i8; 2]; 15]; 2],
     pub chroma_offset: [[[i8; 2]; 15]; 2],
+    pub delta_chroma_offset: [[[i16; 2]; 15]; 2],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -820,6 +821,7 @@ fn parse_weights(r: &mut BitReader, sps: &Sps, sh: &SliceHeader) -> Option<Weigh
                     let off = (128 + doff - ((128 * weight) >> chroma_denom)).clamp(-128, 127);
                     w.delta_chroma[l][i][j] = dw as i8;
                     w.chroma_offset[l][i][j] = off as i8;
+                    w.delta_chroma_offset[l][i][j] = doff as i16;
                 }
             }
         }
