@@ -3,6 +3,7 @@ use std::ptr;
 
 use crate::{Error, Layer, Result};
 
+use crate::v4l2::probe::{media_node_of, NodeProbe};
 use crate::v4l2::sys::*;
 
 extern "C" {
@@ -124,6 +125,64 @@ impl Device {
             return (0, 0);
         }
         max_size_of(&s)
+    }
+
+    pub fn control_range(&self, id: u32) -> Option<(i64, i64)> {
+        let mut q: QueryExtCtrl = zeroed();
+        q.id = id;
+        self.call(VIDIOC_QUERY_EXT_CTRL, &mut q).ok()?;
+        if q.flags & CTRL_FLAG_DISABLED != 0 {
+            return None;
+        }
+        Some((q.minimum, q.maximum))
+    }
+
+    pub fn menu_items(&self, id: u32) -> Vec<u32> {
+        let Some((min, max)) = self.control_range(id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for index in min.max(0)..=max.min(255) {
+            let mut m: QueryMenu = zeroed();
+            m.id = id;
+            m.index = index as u32;
+            if self.call(VIDIOC_QUERYMENU, &mut m).is_ok() {
+                out.push(index as u32);
+            }
+        }
+        out
+    }
+
+    pub fn probe_node(&self) -> NodeProbe {
+        let output_formats = self.output_formats();
+        let max_sizes = output_formats
+            .iter()
+            .map(|f| (*f, self.max_size(*f)))
+            .collect();
+        let controls = [
+            CID_HEVC_SPS,
+            CID_HEVC_PPS,
+            CID_HEVC_SLICE_PARAMS,
+            CID_HEVC_SCALING_MATRIX,
+            CID_HEVC_DECODE_PARAMS,
+            CID_HEVC_DECODE_MODE,
+            CID_HEVC_START_CODE,
+        ]
+        .into_iter()
+        .filter(|id| self.control_range(*id).is_some())
+        .collect();
+        let node = self.path.rsplit('/').next().unwrap_or_default();
+        NodeProbe {
+            output_formats,
+            capture_formats: self.capture_formats(),
+            max_sizes,
+            controls,
+            hevc_profile_menu: self.menu_items(CID_HEVC_PROFILE),
+            hevc_level_menu: self.menu_items(CID_HEVC_LEVEL),
+            decode_modes: self.menu_items(CID_HEVC_DECODE_MODE),
+            start_codes: self.menu_items(CID_HEVC_START_CODE),
+            media: media_node_of(&std::path::Path::new("/sys/class/video4linux").join(node)),
+        }
     }
 
     pub fn fail(&self, what: &str, e: i32) -> Error {

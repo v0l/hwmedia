@@ -17,6 +17,7 @@ pub const DEC_CMD_STOP: u32 = 1;
 pub const CID_MIN_BUFFERS_FOR_CAPTURE: u32 = 0x0098_0927;
 pub const SEL_TGT_COMPOSE: u32 = 0x0100;
 pub const MAX_PLANES: usize = 8;
+pub const CTRL_FLAG_DISABLED: u32 = 0x0001;
 
 pub const fn fourcc(code: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*code)
@@ -35,6 +36,19 @@ pub const PIX_NV12_10_COL128: u32 = fourcc(b"NC30");
 pub const PIX_P010: u32 = fourcc(b"P010");
 pub const PIX_P010M: u32 = fourcc(b"PM10");
 pub const PIX_NV15: u32 = fourcc(b"NV15");
+pub const PIX_NV12_COL128_MP: u32 = fourcc(b"Nc12");
+pub const PIX_NV12_10_COL128_MP: u32 = fourcc(b"Nc30");
+
+pub const CID_HEVC_PROFILE: u32 = 0x0099_0b67;
+pub const CID_HEVC_LEVEL: u32 = 0x0099_0b68;
+pub const CID_STATELESS_BASE: u32 = 0x00a4_0900;
+pub const CID_HEVC_SPS: u32 = CID_STATELESS_BASE + 400;
+pub const CID_HEVC_PPS: u32 = CID_STATELESS_BASE + 401;
+pub const CID_HEVC_SLICE_PARAMS: u32 = CID_STATELESS_BASE + 402;
+pub const CID_HEVC_SCALING_MATRIX: u32 = CID_STATELESS_BASE + 403;
+pub const CID_HEVC_DECODE_PARAMS: u32 = CID_STATELESS_BASE + 404;
+pub const CID_HEVC_DECODE_MODE: u32 = CID_STATELESS_BASE + 405;
+pub const CID_HEVC_START_CODE: u32 = CID_STATELESS_BASE + 406;
 pub const PIX_HEVC: u32 = fourcc(b"HEVC");
 pub const PIX_VP8: u32 = fourcc(b"VP80");
 pub const PIX_VP9: u32 = fourcc(b"VP90");
@@ -253,6 +267,31 @@ pub struct FrmSizeEnum {
     pub reserved: [u32; 2],
 }
 
+#[repr(C)]
+pub struct QueryExtCtrl {
+    pub id: u32,
+    pub kind: u32,
+    pub name: [u8; 32],
+    pub minimum: i64,
+    pub maximum: i64,
+    pub step: u64,
+    pub default_value: i64,
+    pub flags: u32,
+    pub elem_size: u32,
+    pub elems: u32,
+    pub nr_of_dims: u32,
+    pub dims: [u32; 4],
+    pub reserved: [u32; 32],
+}
+
+#[repr(C, packed)]
+pub struct QueryMenu {
+    pub id: u32,
+    pub index: u32,
+    pub name: [u8; 32],
+    pub reserved: u32,
+}
+
 const IOC_WRITE: c_ulong = 1;
 const IOC_READ: c_ulong = 2;
 
@@ -271,6 +310,9 @@ pub const VIDIOC_DQBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 17, size_of::<Buffer
 pub const VIDIOC_STREAMON: c_ulong = ioc(IOC_WRITE, 18, size_of::<c_int>());
 pub const VIDIOC_STREAMOFF: c_ulong = ioc(IOC_WRITE, 19, size_of::<c_int>());
 pub const VIDIOC_G_CTRL: c_ulong = ioc(IOC_READ | IOC_WRITE, 27, size_of::<Control>());
+pub const VIDIOC_QUERYMENU: c_ulong = ioc(IOC_READ | IOC_WRITE, 37, size_of::<QueryMenu>());
+pub const VIDIOC_QUERY_EXT_CTRL: c_ulong =
+    ioc(IOC_READ | IOC_WRITE, 103, size_of::<QueryExtCtrl>());
 pub const VIDIOC_ENUM_FRAMESIZES: c_ulong = ioc(IOC_READ | IOC_WRITE, 74, size_of::<FrmSizeEnum>());
 pub const VIDIOC_DQEVENT: c_ulong = ioc(IOC_READ, 89, size_of::<Event>());
 pub const VIDIOC_SUBSCRIBE_EVENT: c_ulong = ioc(IOC_WRITE, 90, size_of::<SubscribeEvent>());
@@ -333,6 +375,8 @@ mod tests {
         assert_eq!(VIDIOC_SUBSCRIBE_EVENT, 0x4020_565a);
         assert_eq!(VIDIOC_DECODER_CMD, 0xc048_5660);
         assert_eq!(VIDIOC_G_SELECTION, 0xc040_565e);
+        assert_eq!(VIDIOC_QUERYMENU, 0xc02c_5625);
+        assert_eq!(VIDIOC_QUERY_EXT_CTRL, 0xc0e8_5667);
     }
 }
 
