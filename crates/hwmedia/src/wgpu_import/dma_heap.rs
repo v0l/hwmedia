@@ -1,6 +1,6 @@
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use super::{DmabufProbe, dmabuf_probe};
+use super::{dmabuf_probe, DmabufProbe};
 
 const DMA_HEAP_IOCTL_ALLOC: libc::c_ulong = 0xC018_4800;
 

@@ -533,7 +533,10 @@ pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
     }
     let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
     if size <= 0 {
-        return refuse("the DMABuf does not report its size through lseek".into(), detail);
+        return refuse(
+            "the DMABuf does not report its size through lseek".into(),
+            detail,
+        );
     }
     let size = size as u64;
     let mut external = vk::ExternalMemoryBufferCreateInfo::default()
@@ -573,8 +576,7 @@ pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
         "lseek size {size}, buffer requirements size {} alignment {} memory types {:#x}, vkGetMemoryFdPropertiesKHR DMA_BUF memory types {:#x}, intersection {types:#x}; ",
         requirements.size, requirements.alignment, requirements.memory_type_bits, fd_properties.memory_type_bits
     ));
-    let Some(type_index) = (0..properties.memory_type_count).find(|i| types & (1 << i) != 0)
-    else {
+    let Some(type_index) = (0..properties.memory_type_count).find(|i| types & (1 << i) != 0) else {
         unsafe { raw.destroy_buffer(buffer, None) };
         return refuse(
             format!(

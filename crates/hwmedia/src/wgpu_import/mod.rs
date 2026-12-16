@@ -1,11 +1,11 @@
 #[cfg(windows)]
 mod d3d;
+#[cfg(target_os = "linux")]
+pub mod dma_heap;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod metal;
 mod readback;
 pub mod sand;
-#[cfg(target_os = "linux")]
-pub mod dma_heap;
 #[cfg(target_os = "linux")]
 mod vulkan;
 #[cfg(target_os = "linux")]
