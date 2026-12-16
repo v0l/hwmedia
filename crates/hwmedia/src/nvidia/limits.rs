@@ -81,8 +81,10 @@ fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec) -> u32 {
         info.CodecType = cu_codec;
         info.ChromaFormat =
             kodecs_nvenc::sys::cuviddec::cudaVideoChromaFormat::cudaVideoChromaFormat_420;
-        info.OutputFormat = kodecs_nvenc::sys::cuviddec::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
-        info.DeinterlaceMode = kodecs_nvenc::sys::cuviddec::cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
+        info.OutputFormat =
+            kodecs_nvenc::sys::cuviddec::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
+        info.DeinterlaceMode =
+            kodecs_nvenc::sys::cuviddec::cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
         info.ulCreationFlags =
             kodecs_nvenc::sys::cuviddec::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
         info.display_area.right = PROBE_WIDTH as i16;

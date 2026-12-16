@@ -8,9 +8,9 @@ use crate::{
 use crate::android::engine::{Adapter, Piece};
 use crate::android::ffi::{Codec, Format, OutputInfo};
 use crate::android::instance::McInstance;
-use crate::slots::Slotted;
 use crate::android::tunnel::PresentTracker;
 use crate::android::video::{decoder_format, VideoDecoderAdapter};
+use crate::slots::Slotted;
 
 const END_WAIT: Duration = Duration::from_secs(2);
 

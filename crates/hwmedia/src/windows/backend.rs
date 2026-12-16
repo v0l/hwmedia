@@ -7,8 +7,8 @@ use crate::{
     VideoEncoder, VideoEncoderConfig, VideoEncoderInput,
 };
 
-use crate::windows::handle::{spawn, Handle};
 use crate::slots::{Slots, Slotted};
+use crate::windows::handle::{spawn, Handle};
 
 static PROBED: OnceLock<crate::windows::probe::Probed> = OnceLock::new();
 static SLOTS: OnceLock<Arc<Slots>> = OnceLock::new();

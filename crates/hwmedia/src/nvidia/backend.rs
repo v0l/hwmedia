@@ -5,9 +5,9 @@ use crate::{
     VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig, VideoFrame,
 };
 
-use cudarc::driver::CudaContext;
 use super::limits::{self, AnyApi};
 use super::probe::{Libraries, Nvidia};
+use cudarc::driver::CudaContext;
 
 pub const DEFAULT_ORDINAL: usize = 0;
 #[cfg(feature = "wgpu")]
@@ -41,7 +41,9 @@ impl NvidiaBackend {
                     encode,
                 },
             )?,
-            slots: SLOTS.get_or_init(|| Arc::new(crate::slots::Slots::default())).clone(),
+            slots: SLOTS
+                .get_or_init(|| Arc::new(crate::slots::Slots::default()))
+                .clone(),
         })
     }
 
@@ -96,7 +98,9 @@ impl NvidiaBackend {
     pub fn probe_ordinal(ordinal: usize) -> Result<Self, Error> {
         Ok(Self {
             nvidia: Nvidia::probe(ordinal)?,
-            slots: SLOTS.get_or_init(|| Arc::new(crate::slots::Slots::default())).clone(),
+            slots: SLOTS
+                .get_or_init(|| Arc::new(crate::slots::Slots::default()))
+                .clone(),
         })
     }
 

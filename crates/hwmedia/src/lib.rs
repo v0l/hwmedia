@@ -8,13 +8,22 @@ mod frame;
 #[cfg(target_os = "linux")]
 #[cfg_attr(not(any(feature = "nvidia", feature = "vaapi")), allow(dead_code))]
 mod gpu_guard;
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"))]
-mod slots;
 mod instance;
-#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "v4l2", feature = "wgpu")))]
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "vaapi", feature = "v4l2", feature = "wgpu")
+))]
 #[cfg_attr(not(feature = "vaapi"), allow(dead_code))]
 mod parse;
 mod present;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "ios"
+))]
+mod slots;
 
 pub use backend::*;
 pub use caps::*;
