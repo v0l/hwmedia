@@ -25,6 +25,16 @@ pub const fn fourcc(code: &[u8; 4]) -> u32 {
 pub const PIX_NV12: u32 = fourcc(b"NV12");
 pub const PIX_NM12: u32 = fourcc(b"NM12");
 pub const PIX_H264: u32 = fourcc(b"H264");
+pub const PIX_H264_SLICE: u32 = fourcc(b"S264");
+pub const PIX_HEVC_SLICE: u32 = fourcc(b"S265");
+pub const PIX_VP8_FRAME: u32 = fourcc(b"VP8F");
+pub const PIX_VP9_FRAME: u32 = fourcc(b"VP9F");
+pub const PIX_AV1_FRAME: u32 = fourcc(b"AV1F");
+pub const PIX_NV12_COL128: u32 = fourcc(b"NC12");
+pub const PIX_NV12_10_COL128: u32 = fourcc(b"NC30");
+pub const PIX_P010: u32 = fourcc(b"P010");
+pub const PIX_P010M: u32 = fourcc(b"PM10");
+pub const PIX_NV15: u32 = fourcc(b"NV15");
 pub const PIX_HEVC: u32 = fourcc(b"HEVC");
 pub const PIX_VP8: u32 = fourcc(b"VP80");
 pub const PIX_VP9: u32 = fourcc(b"VP90");

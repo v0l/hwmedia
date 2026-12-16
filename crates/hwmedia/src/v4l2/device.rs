@@ -95,11 +95,19 @@ impl Device {
     }
 
     pub fn output_formats(&self) -> Vec<u32> {
+        self.formats(BUF_TYPE_OUTPUT_MPLANE)
+    }
+
+    pub fn capture_formats(&self) -> Vec<u32> {
+        self.formats(BUF_TYPE_CAPTURE_MPLANE)
+    }
+
+    fn formats(&self, kind: u32) -> Vec<u32> {
         let mut out = Vec::new();
         for index in 0..64u32 {
             let mut d: FmtDesc = zeroed();
             d.index = index;
-            d.kind = BUF_TYPE_OUTPUT_MPLANE;
+            d.kind = kind;
             if self.call(VIDIOC_ENUM_FMT, &mut d).is_err() {
                 break;
             }
