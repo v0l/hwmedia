@@ -77,6 +77,15 @@ mod run {
         };
         println!("probe ok: device {}", backend.device());
         print!("{}", backend.capabilities().table());
+        for e in backend.capabilities().entries {
+            println!(
+                "entry {} depths {:?} profiles {:?} media {:?}",
+                e.codec,
+                e.bit_depths,
+                e.profiles,
+                backend.media_device()
+            );
+        }
         let Ok(data) = std::fs::read(sample) else {
             println!("cannot read {sample}");
             return 1;
