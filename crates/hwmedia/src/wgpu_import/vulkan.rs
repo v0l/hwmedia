@@ -215,6 +215,19 @@ pub(crate) fn import(
     Ok((PixelFormat::Nv12, planes))
 }
 
+pub(crate) fn allocate_at_first_accepted_size<T>(
+    required: u64,
+    fd_size: u64,
+    mut allocate: impl FnMut(u64) -> std::result::Result<T, vk::Result>,
+) -> std::result::Result<T, vk::Result> {
+    let padded = required.max(fd_size);
+    match allocate(padded) {
+        Ok(memory) => Ok(memory),
+        Err(_) if fd_size != padded => allocate(fd_size),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn import_buffer(
     device: &wgpu::Device,
     plane: &crate::DmaBufPlane,
@@ -282,8 +295,7 @@ pub(crate) fn import_buffer(
         )));
     };
     let raw_fd = fd.into_raw_fd();
-    let mut memory = Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
-    for allocation_size in [requirements.size.max(size), size] {
+    let memory = allocate_at_first_accepted_size(requirements.size, size, |allocation_size| {
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
         let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
             .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
@@ -293,11 +305,8 @@ pub(crate) fn import_buffer(
             .memory_type_index(type_index)
             .push_next(&mut import_fd)
             .push_next(&mut dedicated);
-        memory = unsafe { raw.allocate_memory(&allocate, None) };
-        if memory.is_ok() {
-            break;
-        }
-    }
+        unsafe { raw.allocate_memory(&allocate, None) }
+    });
     let memory = memory.map_err(|e| {
         unsafe { libc::close(raw_fd) };
         destroy_buffer();
@@ -648,5 +657,48 @@ pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
         ok: true,
         refusal: None,
         detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_import_retries_at_the_fd_size_when_the_padded_requirement_is_refused() {
+        let mut asked = Vec::new();
+        let got = allocate_at_first_accepted_size(16640, 16384, |size| {
+            asked.push(size);
+            if size == 16384 {
+                Ok(size)
+            } else {
+                Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE)
+            }
+        });
+        assert_eq!(got, Ok(16384));
+        assert_eq!(asked, vec![16640, 16384]);
+    }
+
+    #[test]
+    fn a_refusal_at_the_fd_size_is_the_error_and_is_not_retried() {
+        let mut asked = Vec::new();
+        let got: std::result::Result<u64, vk::Result> =
+            allocate_at_first_accepted_size(16384, 16384, |size| {
+                asked.push(size);
+                Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE)
+            });
+        assert_eq!(got, Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE));
+        assert_eq!(asked, vec![16384]);
+    }
+
+    #[test]
+    fn a_driver_that_takes_the_padded_size_is_asked_once() {
+        let mut asked = Vec::new();
+        let got = allocate_at_first_accepted_size(16640, 16384, |size| {
+            asked.push(size);
+            Ok::<u64, vk::Result>(size)
+        });
+        assert_eq!(got, Ok(16640));
+        assert_eq!(asked, vec![16640]);
     }
 }

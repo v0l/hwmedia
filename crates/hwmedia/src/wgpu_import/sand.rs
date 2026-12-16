@@ -3,7 +3,8 @@ use crate::{FrameData, NativeFrame, NativeKind, PixelFormat, VideoFrame};
 
 use super::{plane_view, unsupported, ImportedFrame, ImportedPlane, Result};
 
-const WORKGROUP: u32 = 8;
+const WORKGROUP_X: u32 = 128;
+const WORKGROUP_Y: u32 = 1;
 const PARAM_WORDS: usize = 16;
 const OUT_BYTES: u32 = 0;
 const OUT_UNORM16: u32 = 1;
@@ -119,8 +120,8 @@ fn plane_job(
             if chroma { "chroma" } else { "luma" },
         )?,
         0,
-        0,
-        0,
+        (1.0 / layout.column_samples() as f32).to_bits(),
+        (1.0 / layout.samples_per_word() as f32).to_bits(),
         0,
     ];
     if rows as usize > layout.lines(chroma) {
@@ -186,6 +187,57 @@ impl SandDetile {
             cache: None,
         });
         Ok(Self { pipeline, layout })
+    }
+
+    pub fn measure(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: SandLayout,
+        width: u32,
+        height: u32,
+        wide: WideSamples,
+    ) -> Result<std::time::Duration> {
+        let buffer = |chroma: bool| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hwmedia sand measure"),
+                size: layout.plane_bytes(width as usize, chroma) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        let (luma, chroma) = (buffer(false), buffer(true));
+        let once = || -> Result<std::time::Duration> {
+            let started = std::time::Instant::now();
+            self.run(
+                device,
+                queue,
+                [
+                    PlaneSource {
+                        buffer: &luma,
+                        offset: 0,
+                    },
+                    PlaneSource {
+                        buffer: &chroma,
+                        offset: 0,
+                    },
+                ],
+                layout,
+                width,
+                height,
+                wide,
+            )?;
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|e| {
+                    unsupported(format!("the GPU did not finish the de-tile probe: {e}"))
+                })?;
+            Ok(started.elapsed())
+        };
+        once()?;
+        let mut samples = [once()?, once()?, once()?];
+        samples.sort();
+        Ok(samples[1])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -266,8 +318,8 @@ impl SandDetile {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(
-                job.params[2].div_ceil(WORKGROUP),
-                job.height.div_ceil(WORKGROUP),
+                job.params[2].div_ceil(WORKGROUP_X),
+                job.height.div_ceil(WORKGROUP_Y),
                 1,
             );
         }
