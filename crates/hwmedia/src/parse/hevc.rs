@@ -274,6 +274,7 @@ pub struct Sps {
     #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     pub vps_id: u32,
     pub profile_idc: u8,
+    pub max_sub_layers_minus1: u32,
     pub chroma_format_idc: u32,
     pub separate_colour_plane: bool,
     pub width: u32,
@@ -454,6 +455,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
         id,
         vps_id,
         profile_idc,
+        max_sub_layers_minus1,
         chroma_format_idc,
         separate_colour_plane,
         width,
@@ -551,6 +553,7 @@ pub struct Pps {
     pub lists_modification_present: bool,
     pub log2_parallel_merge_level: u32,
     pub slice_header_extension_present: bool,
+    pub deblocking_control_present: bool,
 }
 
 impl Pps {
@@ -624,7 +627,8 @@ pub fn parse_pps(nal: &[u8]) -> Option<Pps> {
     let loop_filter_across_slices = r.flag()?;
     let (mut deblocking_override_enabled, mut deblocking_disabled) = (false, false);
     let (mut beta_offset_div2, mut tc_offset_div2) = (0, 0);
-    if r.flag()? {
+    let deblocking_control_present = r.flag()?;
+    if deblocking_control_present {
         deblocking_override_enabled = r.flag()?;
         deblocking_disabled = r.flag()?;
         if !deblocking_disabled {
@@ -677,6 +681,7 @@ pub fn parse_pps(nal: &[u8]) -> Option<Pps> {
         lists_modification_present,
         log2_parallel_merge_level,
         slice_header_extension_present,
+        deblocking_control_present,
     })
 }
 

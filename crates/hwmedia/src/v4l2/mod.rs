@@ -2,6 +2,8 @@
 
 mod decoder;
 mod device;
+mod hevc_controls;
+mod hevc_sys;
 mod probe;
 mod sys;
 
