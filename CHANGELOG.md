@@ -14,6 +14,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- NVIDIA instance limits are measured on the first open that needs one, not in the capability probe: `examples/caps` went from 6.5 s back to 0.8 s on GPU1 (issue 2728).
 - Hardware tests on Windows and the Apple ProRes tests print a skip reason and return when the capability probe lists no hardware path, so hosted runners without a GPU or encoder pass honestly.
 - The Apple probe lists ProRes decode only when a hardware decode session really opens.
 - The `windows` crate is built with `Win32_Security`.
