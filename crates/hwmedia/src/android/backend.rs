@@ -14,7 +14,7 @@ use crate::android::ffi::{Codec, Format};
 use crate::android::formats::mime;
 use crate::android::instance::{always_key, chunk_is_key, open, McInstance};
 use crate::android::probe::{candidates, probe};
-use crate::android::slots::{Slots, Slotted};
+use crate::slots::{Slots, Slotted};
 use crate::android::tunnel::tunnel_of;
 use crate::android::tunneled::{tunnel_format, TunnelAdapter, TunneledInstance};
 use crate::android::video::{VideoDecoderAdapter, VideoEncoderAdapter};

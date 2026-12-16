@@ -8,7 +8,7 @@ use crate::{
 use crate::android::engine::{Adapter, Piece};
 use crate::android::ffi::{Codec, Format, OutputInfo};
 use crate::android::instance::McInstance;
-use crate::android::slots::Slotted;
+use crate::slots::Slotted;
 use crate::android::tunnel::PresentTracker;
 use crate::android::video::{decoder_format, VideoDecoderAdapter};
 

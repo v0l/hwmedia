@@ -26,8 +26,6 @@ mod pipeline;
 mod probe;
 #[cfg(target_os = "android")]
 mod queue;
-#[cfg(target_os = "android")]
-mod slots;
 pub mod tunnel;
 #[cfg(target_os = "android")]
 mod tunneled;

@@ -8,7 +8,7 @@ use crate::{
 };
 
 use crate::windows::handle::{spawn, Handle};
-use crate::windows::slots::{Slots, Slotted};
+use crate::slots::{Slots, Slotted};
 
 static PROBED: OnceLock<crate::windows::probe::Probed> = OnceLock::new();
 static SLOTS: OnceLock<Arc<Slots>> = OnceLock::new();

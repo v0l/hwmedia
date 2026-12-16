@@ -10,7 +10,7 @@ use crate::{
 use crate::apple::decoder::VtVideoDecoder;
 use crate::apple::encoder::{EncoderOptions, VtVideoEncoder};
 use crate::apple::imageio::ImageBackend;
-use crate::apple::slots::{Slots, Slotted};
+use crate::slots::{Slots, Slotted};
 
 static PROBED: OnceLock<Capabilities> = OnceLock::new();
 static IMAGES: OnceLock<Arc<ImageBackend>> = OnceLock::new();

@@ -32,7 +32,6 @@ mod probe;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod reorder;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-mod slots;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod sps;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
