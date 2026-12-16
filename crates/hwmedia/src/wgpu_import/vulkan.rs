@@ -281,17 +281,24 @@ pub(crate) fn import_buffer(
             requirements.memory_type_bits, fd_properties.memory_type_bits
         )));
     };
-    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
     let raw_fd = fd.into_raw_fd();
-    let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
-        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-        .fd(raw_fd);
-    let allocate = vk::MemoryAllocateInfo::default()
-        .allocation_size(requirements.size.max(size))
-        .memory_type_index(type_index)
-        .push_next(&mut import_fd)
-        .push_next(&mut dedicated);
-    let memory = unsafe { raw.allocate_memory(&allocate, None) }.map_err(|e| {
+    let mut memory = Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+    for allocation_size in [requirements.size.max(size), size] {
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+        let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+            .fd(raw_fd);
+        let allocate = vk::MemoryAllocateInfo::default()
+            .allocation_size(allocation_size)
+            .memory_type_index(type_index)
+            .push_next(&mut import_fd)
+            .push_next(&mut dedicated);
+        memory = unsafe { raw.allocate_memory(&allocate, None) };
+        if memory.is_ok() {
+            break;
+        }
+    }
+    let memory = memory.map_err(|e| {
         unsafe { libc::close(raw_fd) };
         destroy_buffer();
         os(e, "vkAllocateMemory import")
@@ -562,6 +569,10 @@ pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
     }
     let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
     let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
+    detail.push_str(&format!(
+        "lseek size {size}, buffer requirements size {} alignment {} memory types {:#x}, vkGetMemoryFdPropertiesKHR DMA_BUF memory types {:#x}, intersection {types:#x}; ",
+        requirements.size, requirements.alignment, requirements.memory_type_bits, fd_properties.memory_type_bits
+    ));
     let Some(type_index) = (0..properties.memory_type_count).find(|i| types & (1 << i) != 0)
     else {
         unsafe { raw.destroy_buffer(buffer, None) };
@@ -573,23 +584,46 @@ pub fn dmabuf_probe(device: &wgpu::Device, fd: i32) -> DmabufProbe {
             detail,
         );
     };
-    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
     let raw_fd = fd.into_raw_fd();
-    let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
-        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-        .fd(raw_fd);
-    let allocate = vk::MemoryAllocateInfo::default()
-        .allocation_size(requirements.size.max(size))
-        .memory_type_index(type_index)
-        .push_next(&mut import_fd)
-        .push_next(&mut dedicated);
-    let memory = match unsafe { raw.allocate_memory(&allocate, None) } {
-        Ok(memory) => memory,
-        Err(e) => {
-            unsafe { libc::close(raw_fd) };
-            unsafe { raw.destroy_buffer(buffer, None) };
-            return refuse(format!("vkAllocateMemory import: {e}"), detail);
+    let attempts: [(u64, bool); 4] = [
+        (requirements.size.max(size), true),
+        (size, true),
+        (requirements.size.max(size), false),
+        (size, false),
+    ];
+    let mut memory = None;
+    for (allocation_size, with_dedicated) in attempts {
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+        let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+            .fd(raw_fd);
+        let mut allocate = vk::MemoryAllocateInfo::default()
+            .allocation_size(allocation_size)
+            .memory_type_index(type_index)
+            .push_next(&mut import_fd);
+        if with_dedicated {
+            allocate = allocate.push_next(&mut dedicated);
         }
+        match unsafe { raw.allocate_memory(&allocate, None) } {
+            Ok(m) => {
+                detail.push_str(&format!(
+                    "vkAllocateMemory DMA_BUF_EXT memory type {type_index} size {allocation_size} dedicated {with_dedicated}: SUCCESS; "
+                ));
+                memory = Some(m);
+                break;
+            }
+            Err(e) => detail.push_str(&format!(
+                "vkAllocateMemory DMA_BUF_EXT memory type {type_index} size {allocation_size} dedicated {with_dedicated}: {e}; "
+            )),
+        }
+    }
+    let Some(memory) = memory else {
+        unsafe { libc::close(raw_fd) };
+        unsafe { raw.destroy_buffer(buffer, None) };
+        return refuse(
+            "vkAllocateMemory import: ERROR_INVALID_EXTERNAL_HANDLE".into(),
+            detail,
+        );
     };
     if let Err(e) = unsafe { raw.bind_buffer_memory(buffer, memory, 0) } {
         unsafe { raw.free_memory(memory, None) };
