@@ -18,6 +18,10 @@ pub const CID_MIN_BUFFERS_FOR_CAPTURE: u32 = 0x0098_0927;
 pub const SEL_TGT_COMPOSE: u32 = 0x0100;
 pub const MAX_PLANES: usize = 8;
 pub const CTRL_FLAG_DISABLED: u32 = 0x0001;
+pub const BUF_FLAG_REQUEST_FD: u32 = 0x0080_0000;
+pub const CTRL_WHICH_REQUEST_VAL: u32 = 0x0f01_0000;
+pub const POLLPRI: i16 = 0x0002;
+pub const O_CLOEXEC: c_int = 0o2000000;
 
 pub const fn fourcc(code: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*code)
@@ -292,6 +296,42 @@ pub struct QueryMenu {
     pub reserved: u32,
 }
 
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct ExtControl {
+    pub id: u32,
+    pub size: u32,
+    pub reserved2: [u32; 1],
+    pub ptr: *mut c_void,
+}
+
+#[repr(C)]
+pub struct ExtControls {
+    pub which: u32,
+    pub count: u32,
+    pub error_idx: u32,
+    pub request_fd: i32,
+    pub reserved: [u32; 1],
+    pub controls: *mut ExtControl,
+}
+
+#[repr(C)]
+pub struct ExportBuffer {
+    pub kind: u32,
+    pub index: u32,
+    pub plane: u32,
+    pub flags: u32,
+    pub fd: i32,
+    pub reserved: [u32; 11],
+}
+
+#[repr(C)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
 const IOC_WRITE: c_ulong = 1;
 const IOC_READ: c_ulong = 2;
 
@@ -309,6 +349,13 @@ pub const VIDIOC_QBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 15, size_of::<Buffer>
 pub const VIDIOC_DQBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 17, size_of::<Buffer>());
 pub const VIDIOC_STREAMON: c_ulong = ioc(IOC_WRITE, 18, size_of::<c_int>());
 pub const VIDIOC_STREAMOFF: c_ulong = ioc(IOC_WRITE, 19, size_of::<c_int>());
+pub const VIDIOC_EXPBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 16, size_of::<ExportBuffer>());
+pub const VIDIOC_S_EXT_CTRLS: c_ulong = ioc(IOC_READ | IOC_WRITE, 72, size_of::<ExtControls>());
+pub const MEDIA_IOC_REQUEST_ALLOC: c_ulong = (IOC_READ << 30)
+    | ((size_of::<c_int>() as c_ulong) << 16)
+    | ((b'|' as c_ulong) << 8)
+    | 5;
+pub const MEDIA_REQUEST_IOC_QUEUE: c_ulong = ((b'|' as c_ulong) << 8) | 0x80;
 pub const VIDIOC_G_CTRL: c_ulong = ioc(IOC_READ | IOC_WRITE, 27, size_of::<Control>());
 pub const VIDIOC_QUERYMENU: c_ulong = ioc(IOC_READ | IOC_WRITE, 37, size_of::<QueryMenu>());
 pub const VIDIOC_QUERY_EXT_CTRL: c_ulong =
@@ -338,6 +385,7 @@ extern "C" {
         offset: i64,
     ) -> *mut c_void;
     pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    pub fn poll(fds: *mut PollFd, count: c_ulong, timeout_ms: c_int) -> c_int;
 }
 
 pub fn zeroed<T>() -> T {
@@ -377,6 +425,13 @@ mod tests {
         assert_eq!(VIDIOC_G_SELECTION, 0xc040_565e);
         assert_eq!(VIDIOC_QUERYMENU, 0xc02c_5625);
         assert_eq!(VIDIOC_QUERY_EXT_CTRL, 0xc0e8_5667);
+        assert_eq!(VIDIOC_S_EXT_CTRLS, 0xc020_5648);
+        assert_eq!(VIDIOC_EXPBUF, 0xc040_5610);
+        assert_eq!(MEDIA_IOC_REQUEST_ALLOC, 0x8004_7c05);
+        assert_eq!(MEDIA_REQUEST_IOC_QUEUE, 0x7c80);
+        assert_eq!(size_of::<ExtControl>(), 20);
+        assert_eq!(size_of::<ExtControls>(), 32);
+        assert_eq!(size_of::<ExportBuffer>(), 64);
     }
 }
 

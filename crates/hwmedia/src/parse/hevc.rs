@@ -329,6 +329,32 @@ impl Sps {
         }
     }
 
+    pub fn color_over(&self, base: crate::ColorSpace) -> crate::ColorSpace {
+        use crate::{Matrix, Range};
+        let mut color = base;
+        if let Some(full) = self.full_range {
+            color.range = if full { Range::Full } else { Range::Limited };
+        }
+        if let Some(m) = self.matrix_coefficients {
+            color.matrix = match m {
+                1 => Matrix::Bt709,
+                5 | 6 => Matrix::Bt601,
+                9 => Matrix::Bt2020,
+                _ => color.matrix,
+            };
+        }
+        color
+    }
+
+    pub fn display_origin(&self) -> (u32, u32) {
+        let (sx, sy) = match self.chroma_format_idc {
+            1 => (2, 2),
+            2 => (2, 1),
+            _ => (1, 1),
+        };
+        (sx * self.conf_win[0], sy * self.conf_win[2])
+    }
+
     pub fn display_size(&self) -> (u32, u32) {
         let (sx, sy) = match self.chroma_format_idc {
             1 => (2, 2),

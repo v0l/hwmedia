@@ -90,13 +90,6 @@ impl<T: Clone> Tracker<T> {
         Ok(Some(no_rasl_output))
     }
 
-    pub fn drain(&mut self) -> Vec<T> {
-        let mut out = Vec::new();
-        self.bump_all(&mut out);
-        self.frames.clear();
-        out
-    }
-
     pub fn start(&mut self, sps: &Sps, first: &SliceHeader, no_rasl_output: bool) -> Started<T> {
         let kind = first.nal_type;
         let poc = self.picture_order(sps, first, no_rasl_output);

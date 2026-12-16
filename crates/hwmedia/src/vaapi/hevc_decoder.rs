@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crate::parse::hevc_dpb::{RefSets, Tracker};
 use crate::parse::hevc_stream::{HevcStream, Unit};
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, Matrix, OutputFormat,
-    OutputPreference, PixelFormat, Range, Result, SubmitError, VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, OutputFormat,
+    OutputPreference, PixelFormat, Result, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 use super::decoder::{export_dma, read_back};
@@ -130,7 +130,7 @@ impl HevcDecoder {
         self.pool = Some(pool);
         self.active = Some(key);
         self.display = sps.display_size();
-        self.color = self.color_of(sps);
+        self.color = sps.color_over(self.cfg.color);
         self.events
             .push_back(Event::FormatChanged(OutputFormat::Video {
                 width: self.display.0,
@@ -138,22 +138,6 @@ impl HevcDecoder {
                 color: self.color,
             }));
         Ok(())
-    }
-
-    fn color_of(&self, sps: &Sps) -> ColorSpace {
-        let mut color = self.cfg.color;
-        if let Some(full) = sps.full_range {
-            color.range = if full { Range::Full } else { Range::Limited };
-        }
-        if let Some(m) = sps.matrix_coefficients {
-            color.matrix = match m {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-        }
-        color
     }
 
     fn decode_picture(

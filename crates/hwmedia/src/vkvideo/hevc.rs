@@ -245,22 +245,6 @@ impl HevcDecoder {
         Ok(())
     }
 
-    fn color_of(&self, sps: &Sps) -> ColorSpace {
-        let mut color = self.cfg.color;
-        if let Some(full) = sps.full_range {
-            color.range = if full { Range::Full } else { Range::Limited };
-        }
-        if let Some(m) = sps.matrix_coefficients {
-            color.matrix = match m {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-        }
-        color
-    }
-
     fn ensure_engine(&mut self, sps: &Sps) -> Result<()> {
         let key = (sps.width, sps.height, sps.max_dec_pic_buffering);
         if self.active.as_ref().is_some_and(|a| a.key == key) {
@@ -312,7 +296,7 @@ impl HevcDecoder {
         self.params_dirty = true;
         self.dpb_size = sps.max_dec_pic_buffering as usize;
         self.display = sps.display_size();
-        self.color = self.color_of(sps);
+        self.color = sps.color_over(self.cfg.color);
         self.events
             .push_back(Event::FormatChanged(OutputFormat::Video {
                 width: self.display.0,

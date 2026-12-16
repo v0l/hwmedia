@@ -5,6 +5,9 @@ mod device;
 mod hevc_controls;
 mod hevc_sys;
 mod probe;
+mod request;
+mod sand;
+mod stateless;
 mod sys;
 
 use std::sync::Arc;
@@ -110,11 +113,15 @@ impl Backend for V4l2Backend {
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
         self.capabilities()
             .check(Media::Video, Direction::Decode, &config)?;
-        if self.stateless.is_some() && config.codec == Codec::Hevc {
-            return Err(Error::unsupported(
-                crate::Layer::Backend,
-                "the stateless HEVC decode path is not implemented yet",
-            ));
+        if let Some(node) = self.stateless.as_ref().filter(|_| config.codec == Codec::Hevc) {
+            let kernel = request::RequestKernel::open(
+                &self.path,
+                &node.media,
+                node.capture_formats.clone(),
+                node.start_code,
+                config.sync_timeout,
+            )?;
+            return Ok(Box::new(stateless::StatelessDecoder::new(kernel, config)?));
         }
         Ok(Box::new(V4l2Decoder::open(&self.path, &config)?))
     }
