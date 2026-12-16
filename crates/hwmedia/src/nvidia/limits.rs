@@ -1,12 +1,9 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::Codec;
+use crate::{Codec, Direction};
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::cuvid::Api as CuvidApi;
-use kodecs_nvenc::sys::cuviddec::{
-    cudaVideoChromaFormat, cudaVideoCreateFlags, cudaVideoDeinterlaceMode, cudaVideoSurfaceFormat,
-    CUvideodecoder, CUVIDDECODECREATEINFO,
-};
 
 use super::decoder::ContextScope;
 use super::encode_api::{EncodeApi, Session};
@@ -17,37 +14,62 @@ const PROBE_WIDTH: u32 = 640;
 const PROBE_HEIGHT: u32 = 360;
 const PROBE_SURFACES: u64 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MeasuredLimit {
-    Refused(u32),
-    NoneWithin(u32),
+type Key = (Direction, Codec);
+
+#[derive(Default)]
+pub(crate) struct Limits {
+    map: Mutex<HashMap<Key, u32>>,
 }
 
-impl MeasuredLimit {
-    pub fn from_count(count: u32) -> Self {
-        if count >= INSTANCE_BOUND {
-            MeasuredLimit::NoneWithin(INSTANCE_BOUND)
-        } else {
-            MeasuredLimit::Refused(count)
-        }
+impl Limits {
+    pub(crate) fn get(&self, key: &Key) -> Option<u32> {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .copied()
     }
 
-    pub fn max_instances(self) -> u32 {
-        match self {
-            MeasuredLimit::Refused(n) => n,
-            MeasuredLimit::NoneWithin(_) => 0,
-        }
+    pub(crate) fn insert(&self, key: Key, limit: u32) {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, limit);
     }
 }
 
-pub(crate) fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec) -> MeasuredLimit {
+pub(crate) fn global() -> &'static Arc<Limits> {
+    static LIMITS: OnceLock<Arc<Limits>> = OnceLock::new();
+    LIMITS.get_or_init(|| Arc::new(Limits::default()))
+}
+
+pub(crate) enum AnyApi {
+    Cuvid(&'static CuvidApi),
+    Encode(&'static EncodeApi),
+}
+
+pub(crate) fn measure(
+    direction: Direction,
+    codec: &Codec,
+    api: Option<&AnyApi>,
+    context: &Arc<CudaContext>,
+) -> u32 {
+    match (direction, api) {
+        (Direction::Decode, Some(AnyApi::Cuvid(cuvid))) => decode_limit(cuvid, context, codec),
+        (Direction::Encode, Some(AnyApi::Encode(encode))) => encode_limit(encode, context),
+        _ => 0,
+    }
+}
+
+fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec) -> u32 {
     let Some(cu_codec) = cuvid_codec(codec) else {
-        return MeasuredLimit::Refused(0);
+        return 0;
     };
     let _scope = ContextScope::enter(context);
-    let mut held: Vec<CUvideodecoder> = Vec::new();
+    let mut held: Vec<kodecs_nvenc::sys::cuviddec::CUvideodecoder> = Vec::new();
     while (held.len() as u32) < INSTANCE_BOUND {
-        let mut info: CUVIDDECODECREATEINFO = unsafe { std::mem::zeroed() };
+        let mut info: kodecs_nvenc::sys::cuviddec::CUVIDDECODECREATEINFO =
+            unsafe { std::mem::zeroed() };
         info.ulWidth = u64::from(PROBE_WIDTH);
         info.ulHeight = u64::from(PROBE_HEIGHT);
         info.ulMaxWidth = info.ulWidth;
@@ -57,13 +79,15 @@ pub(crate) fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec)
         info.ulNumDecodeSurfaces = PROBE_SURFACES;
         info.ulNumOutputSurfaces = 1;
         info.CodecType = cu_codec;
-        info.ChromaFormat = cudaVideoChromaFormat::cudaVideoChromaFormat_420;
-        info.OutputFormat = cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
-        info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
-        info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
+        info.ChromaFormat =
+            kodecs_nvenc::sys::cuviddec::cudaVideoChromaFormat::cudaVideoChromaFormat_420;
+        info.OutputFormat = kodecs_nvenc::sys::cuviddec::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
+        info.DeinterlaceMode = kodecs_nvenc::sys::cuviddec::cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
+        info.ulCreationFlags =
+            kodecs_nvenc::sys::cuviddec::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
         info.display_area.right = PROBE_WIDTH as i16;
         info.display_area.bottom = PROBE_HEIGHT as i16;
-        let mut decoder: CUvideodecoder = std::ptr::null_mut();
+        let mut decoder: kodecs_nvenc::sys::cuviddec::CUvideodecoder = std::ptr::null_mut();
         if unsafe { (api.create_decoder)(&mut decoder, &mut info) }.0 != 0 {
             break;
         }
@@ -73,10 +97,10 @@ pub(crate) fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec)
     for decoder in held {
         unsafe { (api.destroy_decoder)(decoder) };
     }
-    MeasuredLimit::from_count(count)
+    from_count(count)
 }
 
-pub(crate) fn encode_limit(api: &'static EncodeApi, context: &Arc<CudaContext>) -> MeasuredLimit {
+fn encode_limit(api: &'static EncodeApi, context: &Arc<CudaContext>) -> u32 {
     let mut held = Vec::new();
     while (held.len() as u32) < INSTANCE_BOUND {
         match Session::open(api, context.clone()) {
@@ -84,7 +108,15 @@ pub(crate) fn encode_limit(api: &'static EncodeApi, context: &Arc<CudaContext>) 
             Err(_) => break,
         }
     }
-    MeasuredLimit::from_count(held.len() as u32)
+    from_count(held.len() as u32)
+}
+
+fn from_count(count: u32) -> u32 {
+    if count >= INSTANCE_BOUND {
+        0
+    } else {
+        count
+    }
 }
 
 #[cfg(test)]
@@ -92,13 +124,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_count_below_the_bound_is_a_refusal_and_the_bound_is_no_limit() {
-        assert_eq!(MeasuredLimit::from_count(3), MeasuredLimit::Refused(3));
-        assert_eq!(MeasuredLimit::from_count(3).max_instances(), 3);
-        assert_eq!(
-            MeasuredLimit::from_count(INSTANCE_BOUND),
-            MeasuredLimit::NoneWithin(INSTANCE_BOUND)
-        );
-        assert_eq!(MeasuredLimit::from_count(INSTANCE_BOUND).max_instances(), 0);
+    fn a_count_at_the_bound_is_an_open_limit() {
+        assert_eq!(from_count(INSTANCE_BOUND), 0);
+        assert_eq!(from_count(3), 3);
+    }
+
+    #[test]
+    fn a_measured_limit_is_stored_once_and_read_back() {
+        let limits = Limits::default();
+        let key = (Direction::Encode, Codec::H264);
+        assert_eq!(limits.get(&key), None);
+        limits.insert((Direction::Encode, Codec::H264), 7);
+        assert_eq!(limits.get(&key), Some(7));
     }
 }

@@ -1,12 +1,12 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use hwmedia::nvidia::INSTANCE_BOUND;
 use hwmedia::NvidiaBackend;
-use hwmedia::{Backend, Direction, ErrorKind, Media, RateControl, VideoEncoderConfig};
+use hwmedia::{Backend, Direction, ErrorKind, RateControl, VideoEncoderConfig};
 
 const DEADLINE: Duration = Duration::from_secs(120);
+const PROBE_BUDGET: Duration = Duration::from_millis(2000);
 
 fn watchdog() {
     std::thread::spawn(|| {
@@ -45,48 +45,79 @@ fn encoder_config(codec: hwmedia::Codec) -> VideoEncoderConfig {
 }
 
 #[test]
-fn measured_limits_are_reported_and_hold() {
-    let started = Instant::now();
+fn the_probe_does_not_measure_instance_limits() {
+    let Some(_backend) = backend() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let _probe = NvidiaBackend::probe_ordinal(0).expect("the probe re-runs");
+    let elapsed = started.elapsed();
+    println!("probe elapsed {elapsed:?}");
+    assert!(
+        elapsed < PROBE_BUDGET,
+        "the capability probe took {elapsed:?}, it must not measure instance limits"
+    );
+}
+
+fn hold_encoders(backend: &NvidiaBackend, codec: hwmedia::Codec, count: usize) -> Vec<usize> {
+    let mut held = 0;
+    while held < count {
+        match backend.open_video_encoder(encoder_config(codec.clone())) {
+            Ok(_) => held += 1,
+            Err(e) => {
+                assert_eq!(
+                    e.kind,
+                    ErrorKind::ResourceLimit,
+                    "encode {codec:?} was refused for a reason that is not the limit: {e}"
+                );
+                break;
+            }
+        }
+    }
+    (0..held).collect()
+}
+
+#[test]
+fn measured_limits_refuse_and_release() {
     let Some(backend) = backend() else {
         return;
     };
     let caps = backend.capabilities();
-    let mut reported = 0;
-    for entry in caps.entries.iter().filter(|e| e.media == Media::Video) {
-        println!(
-            "{:?} {} max_instances {} (bound {})",
-            entry.direction,
-            entry.codec.name(),
-            entry.max_instances,
-            INSTANCE_BOUND
-        );
-        assert!(
-            entry.max_instances <= INSTANCE_BOUND,
-            "a measured limit never exceeds the probe bound"
-        );
-        reported += 1;
-        if entry.direction != Direction::Encode {
+    let mut checked = 0;
+    for codec in [
+        hwmedia::Codec::H264,
+        hwmedia::Codec::Hevc,
+        hwmedia::Codec::Av1,
+    ] {
+        if caps
+            .find(hwmedia::Media::Video, Direction::Encode, &codec)
+            .is_empty()
+        {
+            println!("encode {} is not offered, skipped", codec.name());
             continue;
         }
-        let wanted = if entry.max_instances == 0 {
-            INSTANCE_BOUND
-        } else {
-            entry.max_instances
-        };
-        let mut held = Vec::new();
-        for n in 0..wanted {
-            match backend.open_video_encoder(encoder_config(entry.codec.clone())) {
-                Ok(e) => held.push(e),
-                Err(e) => panic!("encoder {n} of {wanted} was refused below the limit: {e}"),
-            }
+        let limit = backend.limits(Direction::Encode, &codec);
+        if limit == 0 {
+            println!("encode {} reports no limit, skipped", codec.name());
+            continue;
         }
-        if entry.max_instances != 0 {
-            let over = backend.open_video_encoder(encoder_config(entry.codec.clone()));
-            let refused = over.err().expect("an instance over the limit was opened");
-            assert_eq!(refused.kind, ErrorKind::ResourceLimit);
-        }
+        let held = hold_encoders(&backend, codec.clone(), limit as usize + 1);
+        println!(
+            "encode {} held {} of the reported limit {limit}",
+            codec.name(),
+            held.len()
+        );
+        assert_eq!(
+            held.len(),
+            limit as usize,
+            "encode {} refused below the reported limit {limit}",
+            codec.name()
+        );
         drop(held);
+        backend
+            .open_video_encoder(encoder_config(codec.clone()))
+            .expect("an encoder opened after every held one was dropped");
+        checked += 1;
     }
-    assert!(reported > 0);
-    println!("elapsed {:?}", started.elapsed());
+    assert!(checked > 0);
 }

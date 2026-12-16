@@ -104,7 +104,7 @@ impl Nvidia {
         }
         let mut capabilities = Capabilities::empty("nvidia");
         if let Some(api) = decode {
-            capabilities.entries.extend(probe_decode(api, &context));
+            capabilities.entries.extend(probe_decode(api));
         }
         if let Some(api) = encode {
             capabilities.entries.extend(probe_encode(api, &context));
@@ -122,7 +122,7 @@ impl Nvidia {
     }
 }
 
-fn probe_decode(api: &CuvidApi, context: &Arc<CudaContext>) -> Vec<CodecCaps> {
+fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
     let mut out = Vec::new();
     for codec in DECODE_CODECS {
         let Some(cu_codec) = cuvid_codec(&codec) else {
@@ -158,8 +158,6 @@ fn probe_decode(api: &CuvidApi, context: &Arc<CudaContext>) -> Vec<CodecCaps> {
         }
         if found {
             entry.low_latency = true;
-            entry.max_instances =
-                super::limits::decode_limit(api, context, &entry.codec).max_instances();
             out.push(entry);
         }
     }
@@ -209,7 +207,6 @@ fn profile_numbers(codec: &Codec, available: &[GUID]) -> Vec<u32> {
 }
 
 fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<CodecCaps> {
-    let session_limit = super::limits::encode_limit(api, context).max_instances();
     let Ok(session) = Session::open(api, context.clone()) else {
         return Vec::new();
     };
@@ -271,7 +268,6 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
             1
         };
         entry.low_latency = true;
-        entry.max_instances = session_limit;
         out.push(entry);
     }
     out
