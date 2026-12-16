@@ -1,13 +1,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use crate::parse::hevc_dpb::{RefSets, Tracker};
+use crate::parse::hevc_stream::{HevcStream, Unit};
 use crate::{
     Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, Matrix, OutputFormat,
-    OutputPreference, Packaging, PixelFormat, Range, Result, SideData, SubmitError,
-    VideoDecoderConfig, VideoFrame,
+    OutputPreference, PixelFormat, Range, Result, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
-use super::bits::{split_annex_b, split_length_prefixed};
 use super::decoder::{export_dma, read_back};
 use super::ffi::*;
 use super::hevc::*;
@@ -18,24 +18,13 @@ use super::va::{Config, Context, Surface, SurfacePool};
 const OUTPUT_CAP: usize = 8;
 const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
 
-struct DpbFrame {
+#[derive(Clone)]
+struct Pic {
     surface: Arc<Surface>,
-    poc: i32,
-    reference: bool,
-    long: bool,
-    waiting: bool,
-    latency: u32,
     pts: i64,
     duration: Option<i64>,
     size: (u32, u32),
     color: ColorSpace,
-}
-
-#[derive(Default)]
-struct RefSets {
-    st_before: Vec<u32>,
-    st_after: Vec<u32>,
-    lt_curr: Vec<u32>,
 }
 
 pub struct HevcDecoder {
@@ -45,9 +34,8 @@ pub struct HevcDecoder {
     ctx: Option<Context>,
     pool: Option<Arc<SurfacePool>>,
     active: Option<(u32, u32, u32)>,
-    sps: HashMap<u32, Sps>,
-    pps: HashMap<u32, Pps>,
-    dpb: Vec<DpbFrame>,
+    stream: HevcStream,
+    tracker: Tracker<Pic>,
     events: VecDeque<Event<VideoFrame>>,
     queued_outputs: usize,
     next_flush: u64,
@@ -55,12 +43,6 @@ pub struct HevcDecoder {
     need_more: bool,
     failed: Option<Error>,
     closed: bool,
-    first_picture: bool,
-    skip_rasl: bool,
-    prev_tid0_poc: i32,
-    reorder: usize,
-    max_latency: Option<u32>,
-    dpb_size: usize,
     display: (u32, u32),
     color: ColorSpace,
 }
@@ -93,9 +75,8 @@ impl HevcDecoder {
             ctx: None,
             pool: None,
             active: None,
-            sps: HashMap::new(),
-            pps: HashMap::new(),
-            dpb: Vec::new(),
+            stream: HevcStream::default(),
+            tracker: Tracker::new(),
             events: VecDeque::new(),
             queued_outputs: 0,
             next_flush: 1,
@@ -103,111 +84,20 @@ impl HevcDecoder {
             need_more: false,
             failed: None,
             closed: false,
-            first_picture: true,
-            skip_rasl: false,
-            prev_tid0_poc: 0,
-            reorder: 0,
-            max_latency: None,
-            dpb_size: 1,
             display: (0, 0),
             color: ColorSpace::default(),
         };
-        let sets: Vec<Vec<u8>> = decoder
-            .cfg
-            .side_data
-            .iter()
-            .flat_map(|s| match s {
-                SideData::ParameterSets(sets) => sets.clone(),
-                _ => Vec::new(),
-            })
-            .collect();
-        for set in sets {
-            decoder.ingest_parameter_set(&set);
-        }
+        decoder.stream.ingest_side_data(&decoder.cfg.side_data);
         Ok(decoder)
     }
 
-    fn ingest_parameter_set(&mut self, nal: &[u8]) {
-        if nal.len() < 3 {
-            return;
-        }
-        match nal_type(nal) {
-            NAL_SPS => {
-                if let Some(sps) = parse_sps(nal) {
-                    self.sps.insert(sps.id, sps);
-                }
-            }
-            NAL_PPS => {
-                if let Some(pps) = parse_pps(nal) {
-                    self.pps.insert(pps.id, pps);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn split<'a>(&self, data: &'a [u8]) -> Vec<&'a [u8]> {
-        match self.cfg.packaging {
-            Packaging::AnnexB => split_annex_b(data),
-            Packaging::LengthPrefixed => split_length_prefixed(data, 4),
-        }
-    }
-
     fn decode_access_unit(&mut self, chunk: &Chunk) -> Result<()> {
-        for side in &chunk.side_data {
-            if let SideData::ParameterSets(sets) = side {
-                for set in sets {
-                    self.ingest_parameter_set(set);
-                }
+        self.stream.ingest_side_data(&chunk.side_data);
+        for unit in self.stream.units(&chunk.data, self.cfg.packaging) {
+            match unit? {
+                Unit::EndOfSequence => self.tracker.end_of_sequence(),
+                Unit::Picture(p) => self.decode_picture(&p.slices, &p.sps, &p.pps, chunk)?,
             }
-        }
-        let nals = self.split(&chunk.data);
-        let mut group: Vec<(SliceHeader, &[u8])> = Vec::new();
-        let mut group_sets: Option<(Sps, Pps)> = None;
-        for nal in nals {
-            if nal.len() < 3 {
-                continue;
-            }
-            let kind = nal_type(nal);
-            match kind {
-                NAL_VPS => {}
-                NAL_SPS | NAL_PPS => self.ingest_parameter_set(nal),
-                36 | 37 => {
-                    if let Some((s, p)) = group_sets.take() {
-                        self.decode_picture(&group, &s, &p, chunk)?;
-                        group.clear();
-                    }
-                    self.first_picture = true;
-                }
-                0..=9 | 16..=21 => {
-                    let sps_map = &self.sps;
-                    let pps_map = &self.pps;
-                    let (header, sps, pps) = parse_slice_header(
-                        nal,
-                        |id| sps_map.get(&id).cloned(),
-                        |id| pps_map.get(&id).cloned(),
-                        group.last().map(|(h, _)| h),
-                    )
-                    .map_err(Error::invalid_state)?;
-                    if header.first_slice {
-                        if let Some((s, p)) = group_sets.take() {
-                            self.decode_picture(&group, &s, &p, chunk)?;
-                            group.clear();
-                        }
-                    }
-                    if group.is_empty() {
-                        if !header.first_slice {
-                            continue;
-                        }
-                        group_sets = Some((sps, pps));
-                    }
-                    group.push((header, nal));
-                }
-                _ => {}
-            }
-        }
-        if let Some((s, p)) = group_sets {
-            self.decode_picture(&group, &s, &p, chunk)?;
         }
         Ok(())
     }
@@ -228,7 +118,7 @@ impl HevcDecoder {
             ));
         }
         self.bump_all();
-        self.dpb.clear();
+        self.tracker.frames.clear();
         self.ctx = None;
         self.pool = None;
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
@@ -239,7 +129,6 @@ impl HevcDecoder {
         self.ctx = Some(ctx);
         self.pool = Some(pool);
         self.active = Some(key);
-        self.dpb_size = sps.max_dec_pic_buffering as usize;
         self.display = sps.display_size();
         self.color = self.color_of(sps);
         self.events
@@ -267,187 +156,54 @@ impl HevcDecoder {
         color
     }
 
-    fn picture_order(&mut self, sps: &Sps, sh: &SliceHeader, no_rasl_output: bool) -> i32 {
-        let max_lsb = 1i32 << sps.log2_max_poc_lsb;
-        let lsb = sh.poc_lsb as i32;
-        let msb = if is_irap(sh.nal_type) && no_rasl_output {
-            0
-        } else {
-            let prev_lsb = self.prev_tid0_poc & (max_lsb - 1);
-            let prev_msb = self.prev_tid0_poc - prev_lsb;
-            if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
-                prev_msb + max_lsb
-            } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
-                prev_msb - max_lsb
-            } else {
-                prev_msb
-            }
-        };
-        let poc = msb + lsb;
-        if sh.temporal_id == 0
-            && !is_rasl(sh.nal_type)
-            && !is_sub_layer_non_ref(sh.nal_type)
-            && !matches!(sh.nal_type, 6 | 7)
-        {
-            self.prev_tid0_poc = poc;
-        }
-        poc
-    }
-
-    fn apply_rps(&mut self, sps: &Sps, sh: &SliceHeader, poc: i32, irap_reset: bool) -> RefSets {
-        if irap_reset {
-            for f in &mut self.dpb {
-                f.reference = false;
-            }
-            return RefSets::default();
-        }
-        let max_lsb = 1i32 << sps.log2_max_poc_lsb;
-        let mut keep = vec![false; self.dpb.len()];
-        let mut sets = RefSets::default();
-        let find_lt = |dpb: &[DpbFrame], e: &LongTermEntry| -> Option<usize> {
-            dpb.iter().position(|f| {
-                f.reference
-                    && if e.msb_present {
-                        f.poc == poc + e.poc
-                    } else {
-                        f.poc & (max_lsb - 1) == e.poc
-                    }
-            })
-        };
-        for e in &sh.long_term {
-            if let Some(i) = find_lt(&self.dpb, e) {
-                keep[i] = true;
-                self.dpb[i].long = true;
-                if e.used {
-                    sets.lt_curr.push(self.dpb[i].surface.id);
-                }
-            }
-        }
-        let find_st = |dpb: &[DpbFrame], target: i32| -> Option<usize> {
-            dpb.iter()
-                .position(|f| f.reference && !f.long && f.poc == target)
-        };
-        for &(delta, used) in &sh.st_rps.negative {
-            if let Some(i) = find_st(&self.dpb, poc + delta) {
-                keep[i] = true;
-                if used {
-                    sets.st_before.push(self.dpb[i].surface.id);
-                }
-            }
-        }
-        for &(delta, used) in &sh.st_rps.positive {
-            if let Some(i) = find_st(&self.dpb, poc + delta) {
-                keep[i] = true;
-                if used {
-                    sets.st_after.push(self.dpb[i].surface.id);
-                }
-            }
-        }
-        for (f, k) in self.dpb.iter_mut().zip(keep) {
-            if !k {
-                f.reference = false;
-                f.long = false;
-            }
-        }
-        sets
-    }
-
     fn decode_picture(
         &mut self,
-        slices: &[(SliceHeader, &[u8])],
+        slices: &[(SliceHeader, Vec<u8>)],
         sps: &Sps,
         pps: &Pps,
         chunk: &Chunk,
     ) -> Result<()> {
         let first = &slices[0].0;
-        let kind = first.nal_type;
-        let no_rasl_output = is_irap(kind) && (is_idr(kind) || kind <= 18 || self.first_picture);
-        if is_irap(kind) {
-            self.skip_rasl = no_rasl_output;
-        } else if self.first_picture {
-            return Err(Error::invalid_state(
-                "the stream has no decodable start: no IRAP picture before a delta picture",
-            ));
-        }
-        if is_rasl(kind) && self.skip_rasl {
+        let Some(no_rasl_output) = self.tracker.admit(first)? else {
             return Ok(());
-        }
+        };
         self.ensure_context(sps)?;
-        let poc = self.picture_order(sps, first, no_rasl_output);
-        let irap_reset = is_irap(kind) && no_rasl_output;
-        let sets = self.apply_rps(sps, first, poc, irap_reset);
-        self.reorder = sps.max_num_reorder as usize;
-        self.max_latency = (sps.max_latency_increase_plus1 != 0)
-            .then(|| sps.max_num_reorder + sps.max_latency_increase_plus1 - 1);
-        if irap_reset && !self.first_picture {
-            if first.no_output_of_prior_pics {
-                self.dpb.clear();
-            } else {
-                self.bump_all();
-                self.dpb.clear();
-            }
-        } else {
-            self.dpb.retain(|f| f.reference || f.waiting);
-            while self.waiting() > self.reorder
-                || self.latency_exceeded()
-                || (self.dpb.len() >= self.dpb_size && self.waiting() > 0)
-            {
-                self.output_next();
-            }
+        let started = self.tracker.start(sps, first, no_rasl_output);
+        for pic in started.outputs {
+            self.emit(&pic);
         }
-        self.first_picture = false;
-        let sets = if irap_reset { RefSets::default() } else { sets };
+        let poc = started.poc;
         let pool = self.pool.clone().expect("context exists");
         let surface = pool
             .take()
             .ok_or_else(|| Error::resource_limit("no free decode surface"))?;
         let mut buffers: Vec<VaBufferId> = Vec::new();
-        let result = self.render(slices, sps, pps, poc, &sets, &surface, &mut buffers);
+        let result = self.render(slices, sps, pps, poc, &started.sets, &surface, &mut buffers);
         let ctx = self.ctx.as_ref().expect("context exists");
         for b in &buffers {
             ctx.destroy_buffer(*b);
         }
         result?;
-        let output = first.pic_output;
-        if output {
-            for f in &mut self.dpb {
-                if f.waiting {
-                    f.latency += 1;
-                }
-            }
-        }
-        self.dpb.push(DpbFrame {
+        let pic = Pic {
             surface,
-            poc,
-            reference: true,
-            long: false,
-            waiting: output,
-            latency: 0,
             pts: chunk.pts_us,
             duration: chunk.duration_us,
             size: self.display,
             color: self.color,
-        });
-        while self.waiting() > self.reorder || self.latency_exceeded() {
-            self.output_next();
+        };
+        for out in self.tracker.finish(pic, poc, first.pic_output) {
+            self.emit(&out);
         }
-        if self.waiting() == 0 {
+        if self.tracker.waiting() == 0 {
             self.need_more = true;
         }
         Ok(())
     }
 
-    fn latency_exceeded(&self) -> bool {
-        match self.max_latency {
-            Some(max) => self.dpb.iter().any(|f| f.waiting && f.latency >= max),
-            None => false,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
-        slices: &[(SliceHeader, &[u8])],
+        slices: &[(SliceHeader, Vec<u8>)],
         sps: &Sps,
         pps: &Pps,
         poc: i32,
@@ -460,14 +216,16 @@ impl HevcDecoder {
         let mut pic: PictureParameterHevc = zeroed();
         pic.curr_pic = PictureHevc::new(surface.id, poc, 0);
         pic.reference_frames = [PictureHevc::invalid(); 15];
-        let mut slot_of: HashMap<u32, u8> = HashMap::new();
-        let refs: Vec<usize> = (0..self.dpb.len())
-            .filter(|&i| self.dpb[i].reference)
+        let mut slot_of: HashMap<u64, u8> = HashMap::new();
+        for (slot, f) in self
+            .tracker
+            .frames
+            .iter()
+            .filter(|f| f.reference)
             .take(15)
-            .collect();
-        for (slot, &i) in refs.iter().enumerate() {
-            let f = &self.dpb[i];
-            let id = f.surface.id;
+            .enumerate()
+        {
+            let id = f.id;
             let mut flags = 0;
             if f.long {
                 flags |= PICTURE_HEVC_LONG_TERM;
@@ -481,7 +239,7 @@ impl HevcDecoder {
             if sets.lt_curr.contains(&id) {
                 flags |= PICTURE_HEVC_LT_CURR;
             }
-            pic.reference_frames[slot] = PictureHevc::new(id, f.poc, flags);
+            pic.reference_frames[slot] = PictureHevc::new(f.payload.surface.id, f.poc, flags);
             slot_of.insert(id, slot as u8);
         }
         pic.pic_width_in_luma_samples = sps.width as u16;
@@ -581,7 +339,7 @@ impl HevcDecoder {
             buffers.push(ctx.buffer(BUFFER_IQ_MATRIX, &iq)?);
         }
 
-        let slot = |i: &u32| slot_of.get(i).copied().unwrap_or(0xff);
+        let slot = |i: &u64| slot_of.get(i).copied().unwrap_or(0xff);
         let before: Vec<u8> = sets.st_before.iter().map(slot).collect();
         let after: Vec<u8> = sets.st_after.iter().map(slot).collect();
         let lt: Vec<u8> = sets.lt_curr.iter().map(slot).collect();
@@ -659,35 +417,8 @@ impl HevcDecoder {
         ctx.picture(surface.id, buffers)
     }
 
-    fn waiting(&self) -> usize {
-        self.dpb.iter().filter(|f| f.waiting).count()
-    }
-
-    fn bump_all(&mut self) {
-        while self.waiting() > 0 {
-            self.output_next();
-        }
-    }
-
-    fn output_next(&mut self) {
-        let Some(index) = self
-            .dpb
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.waiting)
-            .min_by_key(|(_, f)| f.poc)
-            .map(|(i, _)| i)
-        else {
-            return;
-        };
-        self.dpb[index].waiting = false;
-        let frame = &self.dpb[index];
-        let surface = frame.surface.clone();
-        let (pts, duration, size, color) = (frame.pts, frame.duration, frame.size, frame.color);
-        if !frame.reference {
-            self.dpb.remove(index);
-        }
-        match self.make_frame(&surface, pts, duration, size, color) {
+    fn emit(&mut self, pic: &Pic) {
+        match self.make_frame(&pic.surface, pic.pts, pic.duration, pic.size, pic.color) {
             Ok(frame) => {
                 self.events.push_back(Event::Output(frame));
                 self.queued_outputs += 1;
@@ -696,6 +427,12 @@ impl HevcDecoder {
                 self.failed = Some(e.clone());
                 self.events.push_back(Event::Error(e));
             }
+        }
+    }
+
+    fn bump_all(&mut self) {
+        for pic in self.tracker.flush() {
+            self.emit(&pic);
         }
     }
 
@@ -803,14 +540,12 @@ impl Instance for HevcDecoder {
         if self.closed {
             return Err(Error::invalid_state("the decoder is closed"));
         }
-        self.dpb.clear();
+        self.tracker.reset();
         self.events.clear();
         self.queued_outputs = 0;
         self.failed = None;
         self.need_key = true;
         self.need_more = false;
-        self.first_picture = true;
-        self.prev_tid0_poc = 0;
         Ok(())
     }
 
@@ -820,7 +555,7 @@ impl Instance for HevcDecoder {
         }
         self.closed = true;
         self.events.clear();
-        self.dpb.clear();
+        self.tracker.frames.clear();
         self.ctx = None;
         self.pool = None;
     }
