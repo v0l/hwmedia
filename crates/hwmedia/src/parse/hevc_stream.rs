@@ -11,7 +11,7 @@ pub struct CodedPicture {
 }
 
 pub enum Unit {
-    Picture(CodedPicture),
+    Picture(Box<CodedPicture>),
     EndOfSequence,
 }
 
@@ -63,11 +63,11 @@ impl HevcStream {
                          sets: &mut Option<(Sps, Pps)>,
                          out: &mut Vec<Result<Unit>>| {
             if let Some((sps, pps)) = sets.take() {
-                out.push(Ok(Unit::Picture(CodedPicture {
+                out.push(Ok(Unit::Picture(Box::new(CodedPicture {
                     sps,
                     pps,
                     slices: std::mem::take(group),
-                })));
+                }))));
             }
         };
         for nal in nals {

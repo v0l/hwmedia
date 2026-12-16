@@ -368,7 +368,8 @@ mod tests {
         let eight = [PIX_NV12_COL128];
         let ten = [PIX_NV12_10_COL128];
         let both = [PIX_NV12_COL128, PIX_NV12_10_COL128];
-        let cases: [(&[u32], Vec<u32>, Option<Vec<u8>>); 9] = [
+        type Case<'a> = (&'a [u32], Vec<u32>, Option<Vec<u8>>);
+        let cases: [Case; 9] = [
             (&eight, vec![0], Some(vec![8])),
             (&eight, vec![0, 2], Some(vec![8])),
             (&ten, vec![2], Some(vec![10])),

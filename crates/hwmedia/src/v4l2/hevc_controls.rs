@@ -420,17 +420,17 @@ mod tests {
         for p in &pics {
             let d = &p.decode;
             let active = usize::from(d.num_active_dpb_entries);
-            for i in 0..usize::from(d.num_poc_st_curr_before) {
-                assert!(usize::from(d.poc_st_curr_before[i]) < active);
+            for &index in &d.poc_st_curr_before[..usize::from(d.num_poc_st_curr_before)] {
+                assert!(usize::from(index) < active);
                 seen_refs += 1;
             }
-            for i in 0..usize::from(d.num_poc_st_curr_after) {
-                assert!(usize::from(d.poc_st_curr_after[i]) < active);
+            for &index in &d.poc_st_curr_after[..usize::from(d.num_poc_st_curr_after)] {
+                assert!(usize::from(index) < active);
             }
             for s in &p.slices {
                 if s.slice_type != SLICE_I as u8 {
-                    for i in 0..=usize::from(s.num_ref_idx_l0_active_minus1) {
-                        assert!(usize::from(s.ref_idx_l0[i]) < active);
+                    for &index in &s.ref_idx_l0[..=usize::from(s.num_ref_idx_l0_active_minus1)] {
+                        assert!(usize::from(index) < active);
                     }
                 }
             }

@@ -154,7 +154,10 @@ mod tests {
     fn picture(width: usize, rows: usize, depth: u8, salt: u16) -> Vec<u16> {
         let max = 1u32 << depth;
         (0..width * rows)
-            .map(|i| ((i as u32).wrapping_mul(2654435761u32).rotate_left(7) % max) as u16 ^ salt % max as u16)
+            .map(|i| {
+                let v = ((i as u32).wrapping_mul(2654435761u32).rotate_left(7) % max) as u16;
+                v ^ (salt % max as u16)
+            })
             .collect()
     }
 
