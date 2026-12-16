@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::parse::hevc::{Pps, Sps};
 use crate::parse::hevc_dpb::Tracker;
@@ -15,7 +16,7 @@ use crate::{
 };
 
 const OUTPUT_CAP: usize = 8;
-const SPARE_BUFFERS: usize = OUTPUT_CAP + 2;
+pub const STAGES_ENV: &str = "HWMEDIA_V4L2_STAGES";
 
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -23,7 +24,19 @@ pub struct Plan {
     pub height: u32,
     pub bit_depth: u8,
     pub buffers: usize,
+    pub max_coded_bytes: usize,
     pub sps: HevcSps,
+}
+
+pub fn max_coded_picture_bytes(sps: &Sps) -> usize {
+    let samples = sps.width as usize * sps.height as usize;
+    let chroma = match sps.chroma_format_idc {
+        0 => 0,
+        1 => samples / 2,
+        2 => samples,
+        _ => samples * 2,
+    };
+    (samples * sps.bit_depth_luma as usize + chroma * sps.bit_depth_chroma as usize).div_ceil(8)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +56,38 @@ pub struct DmaExport {
 
 pub trait Kernel: Send {
     fn configure(&mut self, plan: &Plan) -> Result<CaptureFormat>;
-    fn decode(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()>;
+    fn queue(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()>;
+    fn complete(&mut self, id: u64) -> Result<()>;
     fn planes(&self, capture: usize) -> (&[u8], &[u8]);
     fn export(&self, capture: usize) -> Result<Vec<DmaExport>>;
     fn start_code(&self) -> bool;
+    fn min_capture_buffers(&self) -> usize;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StageTimes {
+    pub pictures: u32,
+    pub parse_and_controls: Duration,
+    pub queue: Duration,
+    pub wait: Duration,
+    pub export: Duration,
+    pub detile: Duration,
+}
+
+impl StageTimes {
+    pub fn line(&self) -> String {
+        let n = f64::from(self.pictures.max(1));
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0 / n;
+        format!(
+            "stages per picture over {}: parse+controls {:.3} ms, queue {:.3} ms, wait for hardware {:.3} ms, export {:.3} ms, de-tile {:.3} ms",
+            self.pictures,
+            ms(self.parse_and_controls),
+            ms(self.queue),
+            ms(self.wait),
+            ms(self.export),
+            ms(self.detile)
+        )
+    }
 }
 
 struct Pool {
@@ -90,6 +131,7 @@ impl Pool {
 
 #[derive(Clone)]
 struct Pic {
+    id: u64,
     lease: Arc<Lease>,
     pts: i64,
     duration: Option<i64>,
@@ -123,6 +165,7 @@ pub struct StatelessDecoder<K: Kernel> {
     closed: bool,
     crop: Crop,
     color: ColorSpace,
+    times: StageTimes,
 }
 
 impl<K: Kernel> StatelessDecoder<K> {
@@ -156,6 +199,7 @@ impl<K: Kernel> StatelessDecoder<K> {
                 height: 0,
             },
             color: ColorSpace::default(),
+            times: StageTimes::default(),
         };
         me.stream.ingest_side_data(&me.cfg.side_data);
         Ok(me)
@@ -200,13 +244,19 @@ impl<K: Kernel> StatelessDecoder<K> {
         }
         self.check_output_matches_depth(depth)?;
         self.bump_all();
+        self.drain_in_flight()?;
         self.tracker.frames.clear();
         self.pool = None;
+        let buffers = sps.max_dec_pic_buffering as usize
+            + 1
+            + OUTPUT_CAP
+            + self.kernel.min_capture_buffers();
         let plan = Plan {
             width: sps.width,
             height: sps.height,
             bit_depth: depth,
-            buffers: sps.max_dec_pic_buffering as usize + 1 + SPARE_BUFFERS,
+            buffers,
+            max_coded_bytes: max_coded_picture_bytes(sps),
             sps: crate::v4l2::hevc_controls::sps_control(sps),
         };
         let format = self.kernel.configure(&plan)?;
@@ -261,14 +311,12 @@ impl<K: Kernel> StatelessDecoder<K> {
                 "explicit weighted prediction is not decoded bit exactly by the stateless V4L2 decoders measured so far, so the stream is refused rather than shown corrupt",
             ));
         }
+        let started_at = Instant::now();
         let Some(no_rasl_output) = self.tracker.admit(first)? else {
             return Ok(());
         };
         self.ensure_active(sps)?;
         let started = self.tracker.start(sps, first, no_rasl_output);
-        for pic in started.outputs {
-            self.emit(&pic);
-        }
         let pool = self.pool.clone().expect("active pool");
         let lease = pool
             .take()
@@ -283,8 +331,16 @@ impl<K: Kernel> StatelessDecoder<K> {
             self.kernel.start_code(),
         );
         let id = self.tracker.upcoming_id();
-        self.kernel.decode(&controls, id, lease.index)?;
+        let queued_at = Instant::now();
+        self.times.parse_and_controls += queued_at - started_at;
+        self.kernel.queue(&controls, id, lease.index)?;
+        self.times.queue += queued_at.elapsed();
+        self.times.pictures += 1;
+        for pic in started.outputs {
+            self.emit(&pic);
+        }
         let pic = Pic {
+            id,
             lease,
             pts: chunk.pts_us,
             duration: chunk.duration_us,
@@ -301,6 +357,12 @@ impl<K: Kernel> StatelessDecoder<K> {
     }
 
     fn emit(&mut self, pic: &Pic) {
+        let waited = Instant::now();
+        if let Err(e) = self.kernel.complete(pic.id) {
+            self.fail(e);
+            return;
+        }
+        self.times.wait += waited.elapsed();
         match self.make_frame(pic) {
             Ok(frame) => {
                 self.events.push_back(Event::Output(frame));
@@ -310,9 +372,10 @@ impl<K: Kernel> StatelessDecoder<K> {
         }
     }
 
-    fn make_frame(&self, pic: &Pic) -> Result<VideoFrame> {
+    fn make_frame(&mut self, pic: &Pic) -> Result<VideoFrame> {
         let format = self.active.as_ref().expect("active format").format;
         let index = pic.lease.index;
+        let began = Instant::now();
         let data = match self.cfg.output {
             OutputPreference::Native => {
                 let exports = self.kernel.export(index)?;
@@ -339,9 +402,20 @@ impl<K: Kernel> StatelessDecoder<K> {
             }
             _ => {
                 let (luma, chroma) = self.kernel.planes(index);
-                format.layout.detile(luma, chroma, pic.crop)
+                let frame = format.layout.detile(luma, chroma, pic.crop);
+                self.times.detile += began.elapsed();
+                return Ok(VideoFrame {
+                    width: pic.crop.width as u32,
+                    height: pic.crop.height as u32,
+                    pts_us: pic.pts,
+                    duration_us: pic.duration,
+                    color: pic.color,
+                    hdr: None,
+                    data: frame,
+                });
             }
         };
+        self.times.export += began.elapsed();
         Ok(VideoFrame {
             width: pic.crop.width as u32,
             height: pic.crop.height as u32,
@@ -357,6 +431,13 @@ impl<K: Kernel> StatelessDecoder<K> {
         for pic in self.tracker.flush() {
             self.emit(&pic);
         }
+    }
+
+    fn drain_in_flight(&mut self) -> Result<()> {
+        let waited = Instant::now();
+        let result = self.kernel.complete(u64::MAX);
+        self.times.wait += waited.elapsed();
+        result
     }
 
     fn fail(&mut self, error: Error) {
@@ -428,6 +509,7 @@ impl<K: Kernel> Instance for StatelessDecoder<K> {
             return Err(e.clone());
         }
         self.bump_all();
+        self.drain_in_flight()?;
         let id = FlushId(self.next_flush);
         self.next_flush += 1;
         self.events.push_back(Event::Flushed(id));
@@ -439,6 +521,7 @@ impl<K: Kernel> Instance for StatelessDecoder<K> {
             return Err(Error::invalid_state("the decoder is closed"));
         }
         self.tracker.reset();
+        let _ = self.drain_in_flight();
         self.events.clear();
         self.queued_outputs = 0;
         self.failed = None;
@@ -451,6 +534,10 @@ impl<K: Kernel> Instance for StatelessDecoder<K> {
         if self.closed {
             return;
         }
+        if std::env::var_os(STAGES_ENV).is_some() {
+            eprintln!("{}", self.times.line());
+        }
+        let _ = self.drain_in_flight();
         self.closed = true;
         self.events.clear();
         self.tracker.frames.clear();
@@ -484,6 +571,7 @@ mod tests {
         luma: Vec<Vec<u8>>,
         chroma: Vec<Vec<u8>>,
         layout: SandLayout,
+        pending: Vec<(u64, usize)>,
     }
 
     impl Fake {
@@ -497,6 +585,7 @@ mod tests {
                     bit_depth: 8,
                     col_height: 0,
                 },
+                pending: Vec::new(),
             }
         }
     }
@@ -521,7 +610,7 @@ mod tests {
             })
         }
 
-        fn decode(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()> {
+        fn queue(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()> {
             let d = &picture.decode;
             for e in &d.dpb[..usize::from(d.num_active_dpb_entries)] {
                 let r = e.timestamp / 1000;
@@ -531,18 +620,40 @@ mod tests {
                 );
             }
             self.log.lock().unwrap().decoded.push((id, capture));
+            assert!(
+                !self.pending.iter().any(|(_, c)| *c == capture),
+                "capture buffer {capture} reused while a decode into it is in flight"
+            );
             self.stored[capture] = Some(id);
-            self.luma[capture].fill(id as u8);
-            self.chroma[capture].fill(id as u8);
+            self.pending.push((id, capture));
             Ok(())
         }
 
         fn planes(&self, capture: usize) -> (&[u8], &[u8]) {
+            assert!(
+                !self.pending.iter().any(|(_, c)| *c == capture),
+                "capture buffer {capture} read before its decode completed"
+            );
             (&self.luma[capture], &self.chroma[capture])
         }
 
         fn export(&self, _capture: usize) -> Result<Vec<DmaExport>> {
             Err(Error::unsupported(Layer::Backend, "fake"))
+        }
+
+        fn complete(&mut self, id: u64) -> Result<()> {
+            let (done, rest): (Vec<_>, Vec<_>) =
+                self.pending.drain(..).partition(|(p, _)| *p <= id);
+            self.pending = rest;
+            for (p, capture) in done {
+                self.luma[capture].fill(p as u8);
+                self.chroma[capture].fill(p as u8);
+            }
+            Ok(())
+        }
+
+        fn min_capture_buffers(&self) -> usize {
+            1
         }
 
         fn start_code(&self) -> bool {
@@ -681,6 +792,37 @@ mod tests {
             errored |= !drain(&mut dec, &mut frames).is_empty();
         }
         assert!(errored);
+    }
+
+    #[test]
+    fn the_coded_buffer_size_comes_from_the_stream_size_and_depth() {
+        let mut sps = crate::parse::hevc::parse_sps(&sps_nal()).unwrap();
+        assert_eq!(max_coded_picture_bytes(&sps), 320 * 240 * 3 / 2);
+        sps.width = 3840;
+        sps.height = 1604;
+        sps.bit_depth_luma = 10;
+        sps.bit_depth_chroma = 10;
+        assert_eq!(max_coded_picture_bytes(&sps), 3840 * 1604 * 3 / 2 * 10 / 8);
+    }
+
+    #[test]
+    fn the_capture_pool_covers_the_stream_dpb_the_output_queue_and_the_driver_minimum() {
+        let (_, log) = run(OutputPreference::Cpu(PixelFormat::Nv12));
+        let log = log.lock().unwrap();
+        let sps = crate::parse::hevc::parse_sps(&sps_nal()).unwrap();
+        assert_eq!(
+            log.plans[0].buffers,
+            sps.max_dec_pic_buffering as usize + 1 + OUTPUT_CAP + 1
+        );
+        assert_eq!(log.plans[0].max_coded_bytes, 320 * 240 * 3 / 2);
+    }
+
+    fn sps_nal() -> Vec<u8> {
+        crate::parse::bits::split_annex_b(STREAM)
+            .into_iter()
+            .find(|n| crate::parse::hevc::nal_type(n) == crate::parse::hevc::NAL_SPS)
+            .unwrap()
+            .to_vec()
     }
 
     #[test]

@@ -105,7 +105,7 @@ mod run {
     pub fn main() -> i32 {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 5 {
-            eprintln!("usage: v4l2_hevc STREAM.h265 OUT.yuv WIDTH HEIGHT [native] [DEVICE]");
+            eprintln!("usage: v4l2_hevc STREAM.h265 OUT.yuv|- WIDTH HEIGHT [native] [DEVICE]");
             return 2;
         }
         let width: u32 = args[3].parse().expect("width");
@@ -150,9 +150,10 @@ mod run {
                 return 1;
             }
         };
-        let mut out = std::fs::File::create(&args[2]).expect("create output");
+        let mut out = (args[2] != "-")
+            .then(|| std::fs::File::create(&args[2]).expect("create output"));
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(120);
+        let deadline = start + Duration::from_secs(600);
         let (mut frames, mut bytes) = (0usize, 0usize);
         let ok = std::cell::Cell::new(true);
         let flushed = std::cell::Cell::new(false);
@@ -163,7 +164,9 @@ mod run {
                     FrameData::Cpu { format: pf, planes } => {
                         format = Some(*pf);
                         for p in planes {
-                            let _ = out.write_all(&p.data);
+                            if let Some(file) = out.as_mut() {
+                                let _ = file.write_all(&p.data);
+                            }
                             bytes += p.data.len();
                         }
                     }

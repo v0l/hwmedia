@@ -1,6 +1,6 @@
 use crate::{FrameData, PixelFormat, Plane};
 
-pub const COLUMN_BYTES: usize = 128;
+pub const SAND128_COLUMN_BYTES: usize = 128;
 
 pub const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
 pub const DRM_FORMAT_P030: u32 = u32::from_le_bytes(*b"P030");
@@ -36,9 +36,9 @@ pub struct Crop {
 impl SandLayout {
     pub fn column_samples(&self) -> usize {
         if self.bit_depth > 8 {
-            COLUMN_BYTES * 3 / 4
+            SAND128_COLUMN_BYTES * 3 / 4
         } else {
-            COLUMN_BYTES
+            SAND128_COLUMN_BYTES
         }
     }
 
@@ -53,7 +53,7 @@ impl SandLayout {
         } else {
             self.col_height
         };
-        self.columns(width) * lines * COLUMN_BYTES
+        self.columns(width) * lines * SAND128_COLUMN_BYTES
     }
 
     pub fn col_height_from(plane0_bytes: usize, width: usize, bit_depth: u8) -> usize {
@@ -61,26 +61,42 @@ impl SandLayout {
             bit_depth,
             col_height: 0,
         };
-        plane0_bytes / (probe.columns(width) * COLUMN_BYTES).max(1)
+        plane0_bytes / (probe.columns(width) * SAND128_COLUMN_BYTES).max(1)
     }
 
-    fn sample(&self, plane: &[u8], lines: usize, x: usize, y: usize) -> u16 {
+    fn row(&self, plane: &[u8], lines: usize, y: usize, left: usize, width: usize, out: &mut Vec<u8>) {
         let per = self.column_samples();
-        let base = (x / per) * lines * COLUMN_BYTES + y * COLUMN_BYTES;
-        let xi = x % per;
-        if self.bit_depth > 8 {
-            let at = base + (xi / 3) * 4;
-            let word = u32::from_le_bytes([plane[at], plane[at + 1], plane[at + 2], plane[at + 3]]);
-            ((word >> ((xi % 3) * 10)) & 0x3ff) as u16
-        } else {
-            u16::from(plane[base + xi])
+        let mut x = left;
+        let end = left + width;
+        let mut line = [0u8; SAND128_COLUMN_BYTES];
+        while x < end {
+            let column = x / per;
+            let within = x % per;
+            let take = (per - within).min(end - x);
+            let base = column * lines * SAND128_COLUMN_BYTES + y * SAND128_COLUMN_BYTES;
+            line.copy_from_slice(&plane[base..base + SAND128_COLUMN_BYTES]);
+            if self.bit_depth > 8 {
+                let mut samples = [0u16; SAND128_COLUMN_BYTES * 3 / 4];
+                for (w, chunk) in line.chunks_exact(4).enumerate() {
+                    let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    samples[w * 3] = ((word & 0x3ff) as u16) << 6;
+                    samples[w * 3 + 1] = (((word >> 10) & 0x3ff) as u16) << 6;
+                    samples[w * 3 + 2] = (((word >> 20) & 0x3ff) as u16) << 6;
+                }
+                for v in &samples[within..within + take] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            } else {
+                out.extend_from_slice(&line[within..within + take]);
+            }
+            x += take;
         }
     }
 
     #[cfg(test)]
     fn put(&self, plane: &mut [u8], lines: usize, x: usize, y: usize, value: u16) {
         let per = self.column_samples();
-        let base = (x / per) * lines * COLUMN_BYTES + y * COLUMN_BYTES;
+        let base = (x / per) * lines * SAND128_COLUMN_BYTES + y * SAND128_COLUMN_BYTES;
         let xi = x % per;
         if self.bit_depth > 8 {
             let at = base + (xi / 3) * 4;
@@ -100,22 +116,18 @@ impl SandLayout {
         let chroma_width = crop.width.div_ceil(2) * 2;
         let mut out =
             Vec::with_capacity((crop.width * crop.height + chroma_width * chroma_rows) * bytes);
-        let mut push = |v: u16| {
-            if wide {
-                out.extend_from_slice(&(v << 6).to_le_bytes());
-            } else {
-                out.push(v as u8);
-            }
-        };
         for row in 0..crop.height {
-            for x in 0..crop.width {
-                push(self.sample(luma, self.col_height, crop.left + x, crop.top + row));
-            }
+            self.row(luma, self.col_height, crop.top + row, crop.left, crop.width, &mut out);
         }
         for row in 0..chroma_rows {
-            for x in 0..chroma_width {
-                push(self.sample(chroma, self.col_height / 2, (crop.left & !1) + x, crop.top / 2 + row));
-            }
+            self.row(
+                chroma,
+                self.col_height / 2,
+                crop.top / 2 + row,
+                crop.left & !1,
+                chroma_width,
+                &mut out,
+            );
         }
         FrameData::Cpu {
             format: if wide {

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
@@ -10,9 +11,12 @@ use crate::v4l2::stateless::{CaptureFormat, DmaExport, Kernel, Plan};
 use crate::v4l2::sys::*;
 use crate::{Error, Layer, Result};
 
-const OUTPUT_BUFFERS: u32 = 2;
-const MIN_OUTPUT_BYTES: usize = 1 << 20;
-const DEFAULT_TIMEOUT_MS: i32 = 5000;
+struct InFlight {
+    id: u64,
+    request: OwnedFd,
+    output: u32,
+    capture: usize,
+}
 
 pub struct RequestKernel {
     dev: Device,
@@ -21,11 +25,12 @@ pub struct RequestKernel {
     start_code: u32,
     timeout_ms: i32,
     outputs: Vec<Mapped>,
+    free_outputs: Vec<u32>,
+    in_flight: VecDeque<InFlight>,
     captures: Vec<Vec<Mapped>>,
     plane_stride: Vec<u32>,
     layout: Option<SandLayout>,
     streaming: bool,
-    next_output: usize,
 }
 
 fn pick_capture_format(depth: u8, offered: &[u32]) -> Option<u32> {
@@ -76,13 +81,14 @@ impl RequestKernel {
             media: media_file,
             capture_formats,
             start_code,
-            timeout_ms: timeout.map_or(DEFAULT_TIMEOUT_MS, |t| t.as_millis().min(i32::MAX as u128) as i32),
+            timeout_ms: timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as i32),
             outputs: Vec::new(),
+            free_outputs: Vec::new(),
+            in_flight: VecDeque::new(),
             captures: Vec::new(),
             plane_stride: Vec::new(),
             layout: None,
             streaming: false,
-            next_output: 0,
         })
     }
 
@@ -109,10 +115,13 @@ impl RequestKernel {
     }
 
     fn release(&mut self) {
+        let _ = self.finish_until(u64::MAX);
+        self.in_flight.clear();
         if self.streaming {
             self.stream(false);
         }
         self.outputs.clear();
+        self.free_outputs.clear();
         self.captures.clear();
         for kind in [BUF_TYPE_OUTPUT_MPLANE, BUF_TYPE_CAPTURE_MPLANE] {
             let mut req: RequestBuffers = zeroed();
@@ -146,7 +155,7 @@ impl RequestKernel {
             .collect()
     }
 
-    fn queue(
+    fn queue_buffer(
         &self,
         kind: u32,
         index: u32,
@@ -180,6 +189,33 @@ impl RequestKernel {
         buf.m.planes = info.as_mut_ptr();
         self.dev.check("VIDIOC_DQBUF", VIDIOC_DQBUF, &mut buf)?;
         Ok(buf)
+    }
+
+    fn finish_until(&mut self, id: u64) -> Result<()> {
+        while self.in_flight.front().is_some_and(|f| f.id <= id) {
+            let done = self.in_flight.pop_front().expect("front exists");
+            self.wait_request(done.request.as_raw_fd())?;
+            let out = self.dequeue(BUF_TYPE_OUTPUT_MPLANE, 1)?;
+            self.free_outputs.push(done.output);
+            let cap = self.dequeue(BUF_TYPE_CAPTURE_MPLANE, 2)?;
+            if pts_of(&cap.timestamp) as u64 != done.id {
+                return Err(Error::platform(
+                    0,
+                    format!(
+                        "the device finished picture {} when {} was expected",
+                        pts_of(&cap.timestamp),
+                        done.id
+                    ),
+                ));
+            }
+            if out.flags & BUF_FLAG_ERROR != 0 || cap.flags & BUF_FLAG_ERROR != 0 {
+                return Err(Error::platform(
+                    0,
+                    "the device flagged the decoded picture as an error",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn wait_request(&self, fd: RawFd) -> Result<()> {
@@ -248,8 +284,7 @@ impl Kernel for RequestKernel {
             out.fmt.pix_mp.height = plan.height;
             out.fmt.pix_mp.pixelformat = PIX_HEVC_SLICE;
             out.fmt.pix_mp.num_planes = 1;
-            out.fmt.pix_mp.plane_fmt[0].sizeimage =
-                MIN_OUTPUT_BYTES.max((plan.width * plan.height) as usize) as u32;
+            out.fmt.pix_mp.plane_fmt[0].sizeimage = plan.max_coded_bytes as u32;
         }
         self.dev.check("VIDIOC_S_FMT (output)", VIDIOC_S_FMT, &mut out)?;
         let mut cap: Format = zeroed();
@@ -278,10 +313,11 @@ impl Kernel for RequestKernel {
             bit_depth: plan.bit_depth,
             col_height,
         };
-        self.request_buffers(BUF_TYPE_OUTPUT_MPLANE, OUTPUT_BUFFERS)?;
-        for i in 0..OUTPUT_BUFFERS {
+        let outputs = self.request_buffers(BUF_TYPE_OUTPUT_MPLANE, plan.buffers as u32)?;
+        for i in 0..outputs {
             let mut maps = self.map_buffer(BUF_TYPE_OUTPUT_MPLANE, i, 1)?;
             self.outputs.push(maps.remove(0));
+            self.free_outputs.push(i);
         }
         let granted = self.request_buffers(BUF_TYPE_CAPTURE_MPLANE, plan.buffers as u32)? as usize;
         for i in 0..granted {
@@ -291,7 +327,6 @@ impl Kernel for RequestKernel {
         self.plane_stride = vec![pix.plane_fmt[0].bytesperline, pix.plane_fmt[1].bytesperline];
         self.stream(true);
         self.layout = Some(layout);
-        self.next_output = 0;
         Ok(CaptureFormat {
             pixel_format: format,
             layout,
@@ -301,7 +336,20 @@ impl Kernel for RequestKernel {
         })
     }
 
-    fn decode(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()> {
+    fn queue(&mut self, picture: &PictureControls, id: u64, capture: usize) -> Result<()> {
+        let busy = self
+            .in_flight
+            .iter()
+            .find(|f| f.capture == capture)
+            .map(|f| f.id);
+        if let Some(id) = busy {
+            self.finish_until(id)?;
+        }
+        if self.free_outputs.is_empty() {
+            if let Some(oldest) = self.in_flight.front().map(|f| f.id) {
+                self.finish_until(oldest)?;
+            }
+        }
         let request = self.alloc_request()?;
         let rfd = request.as_raw_fd();
         let mut sps = picture.sps;
@@ -324,10 +372,10 @@ impl Kernel for RequestKernel {
             ptr: slices.as_mut_ptr().cast(),
         });
         self.set_controls(CTRL_WHICH_REQUEST_VAL, rfd, &mut list)?;
-        let slot = self.next_output % self.outputs.len();
-        self.next_output += 1;
-        let map = &mut self.outputs[slot];
+        let slot = self.free_outputs.pop().expect("a free output buffer");
+        let map = &mut self.outputs[slot as usize];
         if picture.data.len() > map.len() {
+            self.free_outputs.push(slot);
             return Err(Error::resource_limit(format!(
                 "the picture data is {} bytes, the device output buffer holds {}",
                 picture.data.len(),
@@ -336,10 +384,10 @@ impl Kernel for RequestKernel {
         }
         map.bytes_mut()[..picture.data.len()].copy_from_slice(&picture.data);
         let stamp = timeval_of(id as i64);
-        self.queue(BUF_TYPE_CAPTURE_MPLANE, capture as u32, 2, 0, stamp, None)?;
-        self.queue(
+        self.queue_buffer(BUF_TYPE_CAPTURE_MPLANE, capture as u32, 2, 0, stamp, None)?;
+        self.queue_buffer(
             BUF_TYPE_OUTPUT_MPLANE,
-            slot as u32,
+            slot,
             1,
             picture.data.len() as u32,
             stamp,
@@ -352,16 +400,28 @@ impl Kernel for RequestKernel {
                 "MEDIA_REQUEST_IOC_QUEUE failed",
             ));
         }
-        self.wait_request(rfd)?;
-        let out = self.dequeue(BUF_TYPE_OUTPUT_MPLANE, 1)?;
-        let cap = self.dequeue(BUF_TYPE_CAPTURE_MPLANE, 2)?;
-        if out.flags & BUF_FLAG_ERROR != 0 || cap.flags & BUF_FLAG_ERROR != 0 {
-            return Err(Error::platform(
-                0,
-                "the device flagged the decoded picture as an error",
-            ));
-        }
+        self.in_flight.push_back(InFlight {
+            id,
+            request,
+            output: slot,
+            capture,
+        });
         Ok(())
+    }
+
+    fn complete(&mut self, id: u64) -> Result<()> {
+        self.finish_until(id)
+    }
+
+    fn min_capture_buffers(&self) -> usize {
+        let mut ctrl = Control {
+            id: CID_MIN_BUFFERS_FOR_CAPTURE,
+            value: 0,
+        };
+        match self.dev.call(VIDIOC_G_CTRL, &mut ctrl) {
+            Ok(()) if ctrl.value > 0 => ctrl.value as usize,
+            _ => 0,
+        }
     }
 
     fn planes(&self, capture: usize) -> (&[u8], &[u8]) {
