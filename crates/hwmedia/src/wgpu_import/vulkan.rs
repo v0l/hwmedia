@@ -215,6 +215,115 @@ pub(crate) fn import(
     Ok((PixelFormat::Nv12, planes))
 }
 
+pub(crate) fn import_buffer(
+    device: &wgpu::Device,
+    plane: &crate::DmaBufPlane,
+    owner: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+) -> Result<wgpu::Buffer> {
+    let hal = unsafe { device.as_hal::<Vulkan>() }
+        .ok_or_else(|| unsupported("the wgpu device is not a Vulkan device"))?;
+    let enabled = hal.enabled_device_extensions();
+    let missing: Vec<String> = [
+        ash::ext::external_memory_dma_buf::NAME,
+        ash::khr::external_memory_fd::NAME,
+    ]
+    .into_iter()
+    .filter(|name| !enabled.contains(name))
+    .map(|name| name.to_string_lossy().into_owned())
+    .collect();
+    if !missing.is_empty() {
+        return Err(unsupported(format!(
+            "the Vulkan device has no {} enabled, so a DMABuf cannot back a buffer",
+            missing.join(" or ")
+        )));
+    }
+    let size = unsafe { libc::lseek(plane.fd, 0, libc::SEEK_END) };
+    if size <= 0 {
+        return Err(Error::platform(
+            i64::from(size as i32),
+            "the DMABuf does not report its size through lseek",
+        ));
+    }
+    let size = size as u64;
+    let raw = hal.raw_device().clone();
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    let memory_fd = ash::khr::external_memory_fd::Device::new(instance, &raw);
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let info = vk::BufferCreateInfo::default()
+        .size(size)
+        .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .push_next(&mut external);
+    let buffer = unsafe { raw.create_buffer(&info, None) }.map_err(|e| os(e, "vkCreateBuffer"))?;
+    let destroy_buffer = || unsafe { raw.destroy_buffer(buffer, None) };
+    let requirements = unsafe { raw.get_buffer_memory_requirements(buffer) };
+    let fd = duplicate(plane.fd).inspect_err(|_| destroy_buffer())?;
+    let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
+    unsafe {
+        memory_fd.get_memory_fd_properties(
+            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+            fd.as_raw_fd(),
+            &mut fd_properties,
+        )
+    }
+    .map_err(|e| {
+        destroy_buffer();
+        os(e, "vkGetMemoryFdPropertiesKHR")
+    })?;
+    let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
+    let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let Some(type_index) = (0..properties.memory_type_count).find(|i| types & (1 << i) != 0) else {
+        destroy_buffer();
+        return Err(unsupported(format!(
+            "no Vulkan memory type accepts this DMABuf as a storage buffer (buffer types {:#x}, descriptor types {:#x})",
+            requirements.memory_type_bits, fd_properties.memory_type_bits
+        )));
+    };
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+    let raw_fd = fd.into_raw_fd();
+    let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+        .fd(raw_fd);
+    let allocate = vk::MemoryAllocateInfo::default()
+        .allocation_size(requirements.size.max(size))
+        .memory_type_index(type_index)
+        .push_next(&mut import_fd)
+        .push_next(&mut dedicated);
+    let memory = unsafe { raw.allocate_memory(&allocate, None) }.map_err(|e| {
+        unsafe { libc::close(raw_fd) };
+        destroy_buffer();
+        os(e, "vkAllocateMemory import")
+    })?;
+    unsafe { raw.bind_buffer_memory(buffer, memory, 0) }.map_err(|e| {
+        unsafe { raw.free_memory(memory, None) };
+        destroy_buffer();
+        os(e, "vkBindBufferMemory")
+    })?;
+    let cleanup_device = raw.clone();
+    let cleanup: wgpu::hal::DropCallback = Box::new(move || {
+        unsafe {
+            cleanup_device.destroy_buffer(buffer, None);
+            cleanup_device.free_memory(memory, None);
+        }
+        drop(owner);
+    });
+    let hal_buffer =
+        unsafe { wgpu::hal::vulkan::Buffer::from_raw_externally_owned(buffer, cleanup) };
+    Ok(unsafe {
+        device.create_buffer_from_hal::<Vulkan>(
+            hal_buffer,
+            &wgpu::BufferDescriptor {
+                label: Some("hwmedia dmabuf buffer"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            },
+        )
+    })
+}
+
 fn import_plane(
     device: &wgpu::Device,
     hal: &HalDevice,

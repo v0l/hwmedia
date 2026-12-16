@@ -279,6 +279,10 @@ name = "wgpu_import_linux"
 required-features = ["wgpu", "nvidia", "vaapi"]
 
 [[test]]
+name = "sand_detile"
+required-features = ["wgpu"]
+
+[[test]]
 name = "wgpu_import_windows"
 required-features = ["wgpu"]
 

@@ -3,6 +3,7 @@ mod d3d;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod metal;
 mod readback;
+pub mod sand;
 #[cfg(target_os = "linux")]
 mod vulkan;
 #[cfg(target_arch = "wasm32")]
