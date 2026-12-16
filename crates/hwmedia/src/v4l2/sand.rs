@@ -77,8 +77,8 @@ impl SandLayout {
             line.copy_from_slice(&plane[base..base + SAND128_COLUMN_BYTES]);
             if self.bit_depth > 8 {
                 let mut samples = [0u16; SAND128_COLUMN_BYTES * 3 / 4];
-                for (w, chunk) in line.chunks_exact(4).enumerate() {
-                    let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                for (w, chunk) in line.as_chunks::<4>().0.iter().enumerate() {
+                    let word = u32::from_le_bytes(*chunk);
                     samples[w * 3] = ((word & 0x3ff) as u16) << 6;
                     samples[w * 3 + 1] = (((word >> 10) & 0x3ff) as u16) << 6;
                     samples[w * 3 + 2] = (((word >> 20) & 0x3ff) as u16) << 6;
