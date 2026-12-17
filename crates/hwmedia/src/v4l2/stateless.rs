@@ -15,7 +15,6 @@ use crate::{
     VideoDecoderConfig, VideoFrame,
 };
 
-const OUTPUT_CAP: usize = 8;
 pub const STAGES_ENV: &str = "HWMEDIA_V4L2_STAGES";
 
 #[derive(Clone, Debug)]
@@ -143,6 +142,22 @@ struct DmaOwner {
 struct Active {
     key: (u32, u32, u8, u32),
     format: CaptureFormat,
+    pinned_buffers: usize,
+}
+
+fn requests_to_cover_latency(
+    decode_time: Option<Duration>,
+    frame_duration: Option<Duration>,
+    granted_slots: usize,
+) -> usize {
+    let slots = granted_slots.max(1);
+    match (decode_time, frame_duration) {
+        (Some(decode), Some(frame)) if !frame.is_zero() => {
+            let needed = decode.as_nanos().div_ceil(frame.as_nanos());
+            usize::try_from(needed).unwrap_or(slots).clamp(1, slots)
+        }
+        _ => slots,
+    }
 }
 
 pub struct StatelessDecoder<K: Kernel> {
@@ -162,6 +177,8 @@ pub struct StatelessDecoder<K: Kernel> {
     crop: Crop,
     color: ColorSpace,
     times: StageTimes,
+    frame_duration: Option<Duration>,
+    last_pts: Option<i64>,
 }
 
 impl<K: Kernel> StatelessDecoder<K> {
@@ -196,12 +213,44 @@ impl<K: Kernel> StatelessDecoder<K> {
             },
             color: ColorSpace::default(),
             times: StageTimes::default(),
+            frame_duration: None,
+            last_pts: None,
         };
         me.stream.ingest_side_data(&me.cfg.side_data);
         Ok(me)
     }
 
+    fn note_frame_duration(&mut self, chunk: &Chunk) {
+        let from_chunk = chunk
+            .duration_us
+            .or_else(|| self.last_pts.map(|last| chunk.pts_us - last));
+        self.last_pts = Some(chunk.pts_us);
+        if let Some(us) = from_chunk.and_then(|us| u64::try_from(us).ok()) {
+            if us > 0 {
+                self.frame_duration = Some(Duration::from_micros(us));
+            }
+        }
+    }
+
+    fn measured_decode_time(&self) -> Option<Duration> {
+        (self.times.pictures > 0)
+            .then(|| (self.times.queue + self.times.wait) / self.times.pictures)
+    }
+
+    fn output_queue_depth(&self) -> usize {
+        let granted_slots = self
+            .active
+            .as_ref()
+            .map_or(0, |a| a.format.buffers.saturating_sub(a.pinned_buffers));
+        requests_to_cover_latency(
+            self.measured_decode_time(),
+            self.frame_duration,
+            granted_slots,
+        )
+    }
+
     fn decode_access_unit(&mut self, chunk: &Chunk) -> Result<()> {
+        self.note_frame_duration(chunk);
         self.stream.ingest_side_data(&chunk.side_data);
         for unit in self.stream.units(&chunk.data, self.cfg.packaging) {
             match unit? {
@@ -243,8 +292,9 @@ impl<K: Kernel> StatelessDecoder<K> {
         self.drain_in_flight()?;
         self.tracker.frames.clear();
         self.pool = None;
-        let buffers =
-            sps.max_dec_pic_buffering as usize + 1 + OUTPUT_CAP + self.kernel.min_capture_buffers();
+        let pinned_buffers =
+            sps.max_dec_pic_buffering as usize + 1 + self.kernel.min_capture_buffers();
+        let buffers = pinned_buffers + sps.max_dec_pic_buffering as usize;
         let plan = Plan {
             width: sps.width,
             height: sps.height,
@@ -255,7 +305,11 @@ impl<K: Kernel> StatelessDecoder<K> {
         };
         let format = self.kernel.configure(&plan)?;
         self.pool = Some(Pool::new(format.buffers));
-        self.active = Some(Active { key, format });
+        self.active = Some(Active {
+            key,
+            format,
+            pinned_buffers,
+        });
         let (w, h) = sps.display_size();
         let (left, top) = sps.display_origin();
         self.crop = Crop {
@@ -463,7 +517,7 @@ impl<K: Kernel> Instance for StatelessDecoder<K> {
         if let Some(e) = &self.failed {
             return Err(SubmitError::Failed(e.clone(), input));
         }
-        if self.queued_outputs >= OUTPUT_CAP {
+        if self.pool.is_some() && self.queued_outputs >= self.output_queue_depth() {
             return Err(SubmitError::Full(input));
         }
         if let Some(pool) = &self.pool {
@@ -575,6 +629,7 @@ mod tests {
         chroma: Vec<Vec<u8>>,
         layout: SandLayout,
         pending: Vec<(u64, usize)>,
+        latency: Duration,
     }
 
     impl Fake {
@@ -589,6 +644,7 @@ mod tests {
                     col_height: 0,
                 },
                 pending: Vec::new(),
+                latency: Duration::ZERO,
             }
         }
     }
@@ -645,6 +701,9 @@ mod tests {
         }
 
         fn complete(&mut self, id: u64) -> Result<()> {
+            if !self.pending.is_empty() {
+                std::thread::sleep(self.latency);
+            }
             let (done, rest): (Vec<_>, Vec<_>) =
                 self.pending.drain(..).partition(|(p, _)| *p <= id);
             self.pending = rest;
@@ -815,7 +874,7 @@ mod tests {
         let sps = crate::parse::hevc::parse_sps(&sps_nal()).unwrap();
         assert_eq!(
             log.plans[0].buffers,
-            sps.max_dec_pic_buffering as usize + 1 + OUTPUT_CAP + 1
+            sps.max_dec_pic_buffering as usize * 2 + 1 + 1
         );
         assert_eq!(log.plans[0].max_coded_bytes, 320 * 240 * 3 / 2);
     }
@@ -826,6 +885,60 @@ mod tests {
             .find(|n| crate::parse::hevc::nal_type(n) == crate::parse::hevc::NAL_SPS)
             .unwrap()
             .to_vec()
+    }
+
+    #[test]
+    fn the_requests_in_flight_cover_decode_latency_over_frame_duration_rounded_up() {
+        let ms = Duration::from_millis;
+        assert_eq!(requests_to_cover_latency(Some(ms(5)), Some(ms(40)), 8), 1);
+        assert_eq!(requests_to_cover_latency(Some(ms(40)), Some(ms(40)), 8), 1);
+        assert_eq!(requests_to_cover_latency(Some(ms(41)), Some(ms(40)), 8), 2);
+        assert_eq!(requests_to_cover_latency(Some(ms(130)), Some(ms(40)), 8), 4);
+    }
+
+    #[test]
+    fn the_queue_depth_never_exceeds_the_granted_slots_and_falls_back_to_them_unmeasured() {
+        let ms = Duration::from_millis;
+        assert_eq!(requests_to_cover_latency(Some(ms(900)), Some(ms(40)), 3), 3);
+        assert_eq!(requests_to_cover_latency(None, Some(ms(40)), 5), 5);
+        assert_eq!(requests_to_cover_latency(Some(ms(10)), None, 5), 5);
+        assert_eq!(requests_to_cover_latency(Some(ms(10)), Some(ms(0)), 5), 5);
+        assert_eq!(requests_to_cover_latency(Some(ms(900)), Some(ms(40)), 0), 1);
+    }
+
+    fn depth_after_decoding(decode_latency: Duration) -> (usize, usize) {
+        let log = Arc::new(StdMutex::new(Log::default()));
+        let mut fake = Fake::new(log);
+        fake.latency = decode_latency;
+        let mut dec =
+            StatelessDecoder::new(fake, config(OutputPreference::Cpu(PixelFormat::Nv12))).unwrap();
+        let mut frames = Vec::new();
+        for chunk in units().into_iter().take(8) {
+            let mut c = chunk;
+            loop {
+                match dec.submit(c) {
+                    Ok(()) => break,
+                    Err(SubmitError::Full(back)) => {
+                        c = back;
+                        drain(&mut dec, &mut frames);
+                    }
+                    Err(SubmitError::Failed(e, _)) => panic!("{e}"),
+                }
+            }
+            drain(&mut dec, &mut frames);
+        }
+        let active = dec.active.as_ref().unwrap();
+        let granted = active.format.buffers - active.pinned_buffers;
+        (dec.output_queue_depth(), granted)
+    }
+
+    #[test]
+    fn a_slow_fake_decoder_needs_a_deeper_queue_than_a_fast_one() {
+        let (fast, fast_granted) = depth_after_decoding(Duration::ZERO);
+        let (slow, slow_granted) = depth_after_decoding(Duration::from_millis(130));
+        assert_eq!(fast, 1);
+        assert!(slow > fast, "slow {slow} fast {fast}");
+        assert!(slow <= slow_granted && fast <= fast_granted);
     }
 
     #[test]
