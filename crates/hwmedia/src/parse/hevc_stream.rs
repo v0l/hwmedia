@@ -60,8 +60,8 @@ impl HevcStream {
         let mut group: Vec<(SliceHeader, Vec<u8>)> = Vec::new();
         let mut group_sets: Option<(Sps, Pps)> = None;
         let flush = |group: &mut Vec<(SliceHeader, Vec<u8>)>,
-                         sets: &mut Option<(Sps, Pps)>,
-                         out: &mut Vec<Result<Unit>>| {
+                     sets: &mut Option<(Sps, Pps)>,
+                     out: &mut Vec<Result<Unit>>| {
             if let Some((sps, pps)) = sets.take() {
                 out.push(Ok(Unit::Picture(Box::new(CodedPicture {
                     sps,

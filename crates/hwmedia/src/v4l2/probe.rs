@@ -141,15 +141,16 @@ fn stateless_hevc_entry(probe: &NodeProbe) -> Result<(CodecCaps, StatelessNode),
             probe.decode_modes
         ));
     }
-    let Some(start_code) = probe
-        .start_codes
-        .first()
-        .copied()
-        .or(if probe.has(CID_HEVC_START_CODE) {
-            None
-        } else {
-            Some(START_CODE_NONE)
-        })
+    let Some(start_code) =
+        probe
+            .start_codes
+            .first()
+            .copied()
+            .or(if probe.has(CID_HEVC_START_CODE) {
+                None
+            } else {
+                Some(START_CODE_NONE)
+            })
     else {
         return Err("stateless HEVC decoder offers no start code mode".into());
     };
@@ -346,7 +347,9 @@ mod tests {
         let (entries, _) = entries_of(&p, hevc_only).unwrap();
         assert_eq!(entries[0].bit_depths, vec![8]);
         p.capture_formats = vec![PIX_NV12_COL128, PIX_P010];
-        assert!(entries_of(&p, hevc_only).unwrap_err().contains("no usable bit depth"));
+        assert!(entries_of(&p, hevc_only)
+            .unwrap_err()
+            .contains("no usable bit depth"));
     }
 
     #[test]
@@ -372,14 +375,18 @@ mod tests {
     fn slice_based_only_decoding_is_refused() {
         let mut p = pi_node();
         p.decode_modes = vec![0];
-        assert!(entries_of(&p, hevc_only).unwrap_err().contains("frame based"));
+        assert!(entries_of(&p, hevc_only)
+            .unwrap_err()
+            .contains("frame based"));
     }
 
     #[test]
     fn no_media_device_refuses_the_node() {
         let mut p = pi_node();
         p.media = None;
-        assert!(entries_of(&p, hevc_only).unwrap_err().contains("media device"));
+        assert!(entries_of(&p, hevc_only)
+            .unwrap_err()
+            .contains("media device"));
     }
 
     #[test]
@@ -403,7 +410,9 @@ mod tests {
             let mut p = pi_node();
             p.capture_formats = capture.to_vec();
             p.hevc_profile_menu = profiles.clone();
-            let got = entries_of(&p, hevc_only).ok().map(|(e, _)| e[0].bit_depths.clone());
+            let got = entries_of(&p, hevc_only)
+                .ok()
+                .map(|(e, _)| e[0].bit_depths.clone());
             assert_eq!(got, want, "capture {capture:?} profiles {profiles:?}");
         }
     }
@@ -428,13 +437,14 @@ mod tests {
     fn other_stateless_codecs_are_refused_with_a_reason() {
         let mut p = pi_node();
         p.output_formats = vec![PIX_H264_SLICE];
-        assert!(entries_of(&p, hevc_only).unwrap_err().contains("not implemented"));
+        assert!(entries_of(&p, hevc_only)
+            .unwrap_err()
+            .contains("not implemented"));
     }
 
     #[test]
     fn stateful_depths_come_from_the_nv12_formats_only() {
-        let (e, node) =
-            entries_of(&stateful(&[PIX_NM12, PIX_NV12, PIX_P010]), hevc_only).unwrap();
+        let (e, node) = entries_of(&stateful(&[PIX_NM12, PIX_NV12, PIX_P010]), hevc_only).unwrap();
         assert_eq!(e[0].bit_depths, vec![8]);
         assert!(node.is_none());
         assert!(entries_of(&stateful(&[PIX_P010]), hevc_only).is_err());

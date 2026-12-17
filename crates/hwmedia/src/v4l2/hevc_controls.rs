@@ -58,7 +58,10 @@ pub fn sps_control(sps: &Sps) -> HevcSps {
         | flag(sps.amp, SPS_FLAG_AMP_ENABLED)
         | flag(sps.sao, SPS_FLAG_SAMPLE_ADAPTIVE_OFFSET)
         | flag(sps.pcm, SPS_FLAG_PCM_ENABLED)
-        | flag(sps.pcm_loop_filter_disabled, SPS_FLAG_PCM_LOOP_FILTER_DISABLED)
+        | flag(
+            sps.pcm_loop_filter_disabled,
+            SPS_FLAG_PCM_LOOP_FILTER_DISABLED,
+        )
         | flag(sps.long_term_present, SPS_FLAG_LONG_TERM_REF_PICS_PRESENT)
         | flag(sps.temporal_mvp, SPS_FLAG_TEMPORAL_MVP_ENABLED)
         | flag(sps.strong_intra_smoothing, SPS_FLAG_STRONG_INTRA_SMOOTHING);
@@ -117,7 +120,10 @@ pub fn pps_control(pps: &Pps, sps: &Sps) -> HevcPps {
             pps.loop_filter_across_slices,
             PPS_FLAG_LOOP_FILTER_ACROSS_SLICES,
         )
-        | flag(pps.deblocking_override_enabled, PPS_FLAG_DEBLOCKING_OVERRIDE)
+        | flag(
+            pps.deblocking_override_enabled,
+            PPS_FLAG_DEBLOCKING_OVERRIDE,
+        )
         | flag(pps.deblocking_disabled, PPS_FLAG_DISABLE_DEBLOCKING)
         | flag(
             pps.lists_modification_present,
@@ -255,7 +261,11 @@ pub fn has_explicit_weights(sh: &SliceHeader) -> bool {
     let luma = w.delta_luma.iter().flatten().any(|v| *v != 0)
         || w.luma_offset.iter().flatten().any(|v| *v != 0);
     let chroma = w.delta_chroma.iter().flatten().flatten().any(|v| *v != 0)
-        || w.delta_chroma_offset.iter().flatten().flatten().any(|v| *v != 0);
+        || w.delta_chroma_offset
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|v| *v != 0);
     luma || chroma
 }
 

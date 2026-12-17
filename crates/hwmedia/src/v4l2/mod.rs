@@ -12,7 +12,7 @@ mod sys;
 use std::sync::Arc;
 
 use crate::{
-    Backend, Capabilities, Codec, CodecCaps, Error, Media, Direction, Result, VideoDecoder,
+    Backend, Capabilities, Codec, CodecCaps, Direction, Error, Media, Result, VideoDecoder,
     VideoDecoderConfig,
 };
 
@@ -112,7 +112,11 @@ impl Backend for V4l2Backend {
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
         self.capabilities()
             .check(Media::Video, Direction::Decode, &config)?;
-        if let Some(node) = self.stateless.as_ref().filter(|_| config.codec == Codec::Hevc) {
+        if let Some(node) = self
+            .stateless
+            .as_ref()
+            .filter(|_| config.codec == Codec::Hevc)
+        {
             let kernel = request::RequestKernel::open(
                 &self.path,
                 &node.media,

@@ -351,10 +351,8 @@ pub const VIDIOC_STREAMON: c_ulong = ioc(IOC_WRITE, 18, size_of::<c_int>());
 pub const VIDIOC_STREAMOFF: c_ulong = ioc(IOC_WRITE, 19, size_of::<c_int>());
 pub const VIDIOC_EXPBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 16, size_of::<ExportBuffer>());
 pub const VIDIOC_S_EXT_CTRLS: c_ulong = ioc(IOC_READ | IOC_WRITE, 72, size_of::<ExtControls>());
-pub const MEDIA_IOC_REQUEST_ALLOC: c_ulong = (IOC_READ << 30)
-    | ((size_of::<c_int>() as c_ulong) << 16)
-    | ((b'|' as c_ulong) << 8)
-    | 5;
+pub const MEDIA_IOC_REQUEST_ALLOC: c_ulong =
+    (IOC_READ << 30) | ((size_of::<c_int>() as c_ulong) << 16) | ((b'|' as c_ulong) << 8) | 5;
 pub const MEDIA_REQUEST_IOC_QUEUE: c_ulong = ((b'|' as c_ulong) << 8) | 0x80;
 pub const VIDIOC_G_CTRL: c_ulong = ioc(IOC_READ | IOC_WRITE, 27, size_of::<Control>());
 pub const VIDIOC_QUERYMENU: c_ulong = ioc(IOC_READ | IOC_WRITE, 37, size_of::<QueryMenu>());

@@ -2,11 +2,13 @@ use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
+use crate::sand::SandLayout;
 use crate::v4l2::device::{errno, Device, Mapped};
 use crate::v4l2::hevc_controls::PictureControls;
-use crate::v4l2::hevc_sys::{HevcDecodeParams, HevcPps, HevcScalingMatrix, HevcSliceParams, HevcSps};
+use crate::v4l2::hevc_sys::{
+    HevcDecodeParams, HevcPps, HevcScalingMatrix, HevcSliceParams, HevcSps,
+};
 use crate::v4l2::probe::{capture_bit_depth, DECODE_MODE_FRAME_BASED, STATELESS_CAPTURE_FORMATS};
-use crate::sand::SandLayout;
 use crate::v4l2::stateless::{CaptureFormat, DmaExport, Kernel, Plan};
 use crate::v4l2::sys::*;
 use crate::{Error, Layer, Result};
@@ -100,15 +102,21 @@ impl RequestKernel {
             reserved: [0],
             controls: list.as_mut_ptr(),
         };
-        self.dev.check("VIDIOC_S_EXT_CTRLS", VIDIOC_S_EXT_CTRLS, &mut set)
+        self.dev
+            .check("VIDIOC_S_EXT_CTRLS", VIDIOC_S_EXT_CTRLS, &mut set)
     }
 
     fn stream(&mut self, on: bool) {
         for kind in [BUF_TYPE_OUTPUT_MPLANE, BUF_TYPE_CAPTURE_MPLANE] {
             let mut k = kind as i32;
-            let _ = self
-                .dev
-                .call(if on { VIDIOC_STREAMON } else { VIDIOC_STREAMOFF }, &mut k);
+            let _ = self.dev.call(
+                if on {
+                    VIDIOC_STREAMON
+                } else {
+                    VIDIOC_STREAMOFF
+                },
+                &mut k,
+            );
         }
         self.streaming = on;
     }
@@ -147,7 +155,8 @@ impl RequestKernel {
         buf.memory = MEMORY_MMAP;
         buf.length = planes as u32;
         buf.m.planes = info.as_mut_ptr();
-        self.dev.check("VIDIOC_QUERYBUF", VIDIOC_QUERYBUF, &mut buf)?;
+        self.dev
+            .check("VIDIOC_QUERYBUF", VIDIOC_QUERYBUF, &mut buf)?;
         info.iter()
             .take(planes)
             .map(|p| Mapped::new(&self.dev, unsafe { p.m.mem_offset }, p.length as usize))
@@ -228,9 +237,15 @@ impl RequestKernel {
             1 => Ok(()),
             0 => Err(Error::platform(
                 0,
-                format!("the decode request did not finish within {} ms", self.timeout_ms),
+                format!(
+                    "the decode request did not finish within {} ms",
+                    self.timeout_ms
+                ),
             )),
-            _ => Err(Error::platform(i64::from(errno()), "poll on the decode request failed")),
+            _ => Err(Error::platform(
+                i64::from(errno()),
+                "poll on the decode request failed",
+            )),
         }
     }
 
@@ -285,15 +300,18 @@ impl Kernel for RequestKernel {
             out.fmt.pix_mp.num_planes = 1;
             out.fmt.pix_mp.plane_fmt[0].sizeimage = plan.max_coded_bytes as u32;
         }
-        self.dev.check("VIDIOC_S_FMT (output)", VIDIOC_S_FMT, &mut out)?;
+        self.dev
+            .check("VIDIOC_S_FMT (output)", VIDIOC_S_FMT, &mut out)?;
         let mut cap: Format = zeroed();
         cap.kind = BUF_TYPE_CAPTURE_MPLANE;
         cap.fmt.pix_mp.width = plan.width;
         cap.fmt.pix_mp.height = plan.height;
         cap.fmt.pix_mp.pixelformat = format;
         cap.fmt.pix_mp.num_planes = 2;
-        self.dev.check("VIDIOC_S_FMT (capture)", VIDIOC_S_FMT, &mut cap)?;
-        self.dev.check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut cap)?;
+        self.dev
+            .check("VIDIOC_S_FMT (capture)", VIDIOC_S_FMT, &mut cap)?;
+        self.dev
+            .check("VIDIOC_G_FMT (capture)", VIDIOC_G_FMT, &mut cap)?;
         let pix = unsafe { cap.fmt.pix_mp };
         let planes = usize::from(pix.num_planes);
         if pix.pixelformat != format || planes != 2 {
@@ -303,11 +321,8 @@ impl Kernel for RequestKernel {
             )));
         }
         let sizes = [pix.plane_fmt[0].sizeimage, pix.plane_fmt[1].sizeimage];
-        let col_height = SandLayout::col_height_from(
-            sizes[0] as usize,
-            plan.width as usize,
-            plan.bit_depth,
-        );
+        let col_height =
+            SandLayout::col_height_from(sizes[0] as usize, plan.width as usize, plan.bit_depth);
         let layout = SandLayout {
             bit_depth: plan.bit_depth,
             col_height,
@@ -470,7 +485,10 @@ mod tests {
             PIX_NV12_10_COL128,
         ];
         assert_eq!(pick_capture_format(8, &offered), Some(PIX_NV12_COL128_MP));
-        assert_eq!(pick_capture_format(10, &offered), Some(PIX_NV12_10_COL128_MP));
+        assert_eq!(
+            pick_capture_format(10, &offered),
+            Some(PIX_NV12_10_COL128_MP)
+        );
         assert_eq!(pick_capture_format(10, &[PIX_NV12_COL128_MP]), None);
         assert_eq!(pick_capture_format(8, &[PIX_NV12]), None);
         assert_eq!(pick_capture_format(12, &offered), None);

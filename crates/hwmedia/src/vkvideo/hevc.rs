@@ -7,9 +7,8 @@ use ash::vk;
 use crate::parse::bits::{split_annex_b, split_length_prefixed};
 use crate::parse::hevc::*;
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame,
-    NativeKind, OutputFormat, Packaging, Result, SideData, SubmitError, VideoDecoderConfig,
-    VideoFrame,
+    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame, NativeKind,
+    OutputFormat, Packaging, Result, SideData, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 use super::context::Context;

@@ -66,9 +66,9 @@ mod run {
     }
 
     fn fnv(bytes: &[u8]) -> u64 {
-        bytes
-            .iter()
-            .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
+        bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        })
     }
 
     fn describe_native(f: &hwmedia::VideoFrame, n: usize) {
@@ -123,10 +123,17 @@ mod run {
                 return 1;
             }
         };
-        println!("device {} media {:?}", backend.device(), backend.media_device());
+        println!(
+            "device {} media {:?}",
+            backend.device(),
+            backend.media_device()
+        );
         print!("{}", backend.capabilities().table());
         for e in backend.capabilities().entries {
-            println!("entry {} depths {:?} profiles {:?}", e.codec, e.bit_depths, e.profiles);
+            println!(
+                "entry {} depths {:?} profiles {:?}",
+                e.codec, e.bit_depths, e.profiles
+            );
         }
         let data = std::fs::read(&args[1]).expect("read stream");
         let units = access_units(&data);
@@ -150,8 +157,8 @@ mod run {
                 return 1;
             }
         };
-        let mut out = (args[2] != "-")
-            .then(|| std::fs::File::create(&args[2]).expect("create output"));
+        let mut out =
+            (args[2] != "-").then(|| std::fs::File::create(&args[2]).expect("create output"));
         let start = Instant::now();
         let deadline = start + Duration::from_secs(600);
         let (mut frames, mut bytes) = (0usize, 0usize);

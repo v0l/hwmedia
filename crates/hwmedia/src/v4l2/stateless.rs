@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use crate::parse::hevc::{Pps, Sps};
 use crate::parse::hevc_dpb::Tracker;
 use crate::parse::hevc_stream::{HevcStream, Unit};
+use crate::sand::{self, Crop, SandLayout};
 use crate::v4l2::hevc_controls::{has_explicit_weights, picture_controls, PictureControls};
 use crate::v4l2::hevc_sys::HevcSps;
-use crate::sand::{self, Crop, SandLayout};
 use crate::{
-    Chunk, ColorSpace, DmaBufPlane, Error, Event, FlushId, FrameData, Instance, Layer,
-    NativeFrame, NativeKind, OutputFormat, OutputPreference, PixelFormat, Result, SubmitError,
+    Chunk, ColorSpace, DmaBufPlane, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame,
+    NativeKind, OutputFormat, OutputPreference, PixelFormat, Result, SubmitError,
     VideoDecoderConfig, VideoFrame,
 };
 
@@ -101,11 +101,7 @@ struct Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.pool
-            .free
-            .lock()
-            .expect("pool lock")
-            .push(self.index);
+        self.pool.free.lock().expect("pool lock").push(self.index);
     }
 }
 
@@ -247,10 +243,8 @@ impl<K: Kernel> StatelessDecoder<K> {
         self.drain_in_flight()?;
         self.tracker.frames.clear();
         self.pool = None;
-        let buffers = sps.max_dec_pic_buffering as usize
-            + 1
-            + OUTPUT_CAP
-            + self.kernel.min_capture_buffers();
+        let buffers =
+            sps.max_dec_pic_buffering as usize + 1 + OUTPUT_CAP + self.kernel.min_capture_buffers();
         let plan = Plan {
             width: sps.width,
             height: sps.height,
@@ -845,7 +839,10 @@ mod tests {
         let _ = dec.submit(units().remove(0));
         let mut frames = Vec::new();
         let errors = drain(&mut dec, &mut frames);
-        assert!(errors.iter().any(|e| e.message.contains("P010")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.message.contains("P010")),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -863,7 +860,9 @@ mod tests {
         let mut frames = Vec::new();
         let errors = drain(&mut dec, &mut frames);
         assert!(
-            errors.iter().any(|e| e.message.contains("weighted prediction")),
+            errors
+                .iter()
+                .any(|e| e.message.contains("weighted prediction")),
             "{errors:?}"
         );
         assert!(log.lock().unwrap().decoded.len() < 24);

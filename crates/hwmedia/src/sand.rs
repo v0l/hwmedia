@@ -119,7 +119,15 @@ impl SandLayout {
         plane0_bytes / (probe.columns(width) * SAND128_COLUMN_BYTES).max(1)
     }
 
-    fn row(&self, plane: &[u8], lines: usize, y: usize, left: usize, width: usize, out: &mut Vec<u8>) {
+    fn row(
+        &self,
+        plane: &[u8],
+        lines: usize,
+        y: usize,
+        left: usize,
+        width: usize,
+        out: &mut Vec<u8>,
+    ) {
         let per = self.column_samples();
         let mut x = left;
         let end = left + width;
@@ -159,7 +167,8 @@ impl SandLayout {
         if self.wide() {
             let per_word = self.samples_per_word();
             let at = base + (xi / per_word) * WORD_BYTES;
-            let mut word = u32::from_le_bytes([plane[at], plane[at + 1], plane[at + 2], plane[at + 3]]);
+            let mut word =
+                u32::from_le_bytes([plane[at], plane[at + 1], plane[at + 2], plane[at + 3]]);
             let mask = (1u32 << self.sample_bits()) - 1;
             let shift = (xi % per_word) as u32 * self.sample_bits();
             word = (word & !(mask << shift)) | ((u32::from(value) & mask) << shift);
@@ -177,7 +186,14 @@ impl SandLayout {
         let mut out =
             Vec::with_capacity((crop.width * crop.height + chroma_width * chroma_rows) * bytes);
         for row in 0..crop.height {
-            self.row(luma, self.col_height, crop.top + row, crop.left, crop.width, &mut out);
+            self.row(
+                luma,
+                self.col_height,
+                crop.top + row,
+                crop.left,
+                crop.width,
+                &mut out,
+            );
         }
         for row in 0..chroma_rows {
             self.row(
@@ -231,7 +247,12 @@ mod tests {
     fn expect(src: &[u16], width: usize, c: Crop, wide: bool, chroma: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let (left, top, rows, w) = if chroma {
-            (c.left & !1, c.top / 2, c.height.div_ceil(2), c.width.div_ceil(2) * 2)
+            (
+                c.left & !1,
+                c.top / 2,
+                c.height.div_ceil(2),
+                c.width.div_ceil(2) * 2,
+            )
         } else {
             (c.left, c.top, c.height, c.width)
         };
@@ -251,13 +272,90 @@ mod tests {
     #[test]
     fn detile_inverts_the_column_layout_over_depths_sizes_and_crops() {
         let cases = [
-            (8u8, 320usize, 240usize, 240usize, Crop { left: 0, top: 0, width: 320, height: 240 }),
-            (8, 1920, 1088, 1088, Crop { left: 0, top: 0, width: 1920, height: 1080 }),
-            (8, 130, 66, 80, Crop { left: 2, top: 4, width: 100, height: 50 }),
-            (8, 128, 32, 32, Crop { left: 0, top: 0, width: 128, height: 32 }),
-            (10, 320, 240, 256, Crop { left: 0, top: 0, width: 320, height: 240 }),
-            (10, 200, 70, 96, Crop { left: 4, top: 2, width: 150, height: 61 }),
-            (10, 96, 16, 16, Crop { left: 0, top: 0, width: 96, height: 16 }),
+            (
+                8u8,
+                320usize,
+                240usize,
+                240usize,
+                Crop {
+                    left: 0,
+                    top: 0,
+                    width: 320,
+                    height: 240,
+                },
+            ),
+            (
+                8,
+                1920,
+                1088,
+                1088,
+                Crop {
+                    left: 0,
+                    top: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+            ),
+            (
+                8,
+                130,
+                66,
+                80,
+                Crop {
+                    left: 2,
+                    top: 4,
+                    width: 100,
+                    height: 50,
+                },
+            ),
+            (
+                8,
+                128,
+                32,
+                32,
+                Crop {
+                    left: 0,
+                    top: 0,
+                    width: 128,
+                    height: 32,
+                },
+            ),
+            (
+                10,
+                320,
+                240,
+                256,
+                Crop {
+                    left: 0,
+                    top: 0,
+                    width: 320,
+                    height: 240,
+                },
+            ),
+            (
+                10,
+                200,
+                70,
+                96,
+                Crop {
+                    left: 4,
+                    top: 2,
+                    width: 150,
+                    height: 61,
+                },
+            ),
+            (
+                10,
+                96,
+                16,
+                16,
+                Crop {
+                    left: 0,
+                    top: 0,
+                    width: 96,
+                    height: 16,
+                },
+            ),
         ];
         for (depth, width, rows, col_height, crop) in cases {
             let layout = SandLayout {
@@ -272,7 +370,14 @@ mod tests {
                 panic!("cpu frame expected");
             };
             let wide = depth > 8;
-            assert_eq!(format, if wide { PixelFormat::P010 } else { PixelFormat::Nv12 });
+            assert_eq!(
+                format,
+                if wide {
+                    PixelFormat::P010
+                } else {
+                    PixelFormat::Nv12
+                }
+            );
             let mut want = expect(&luma_src, width, crop, wide, false);
             want.extend(expect(&chroma_src, width, crop, wide, true));
             assert_eq!(planes[0].data, want, "{depth} bit {width}x{rows} {crop:?}");
@@ -292,12 +397,24 @@ mod tests {
         assert_eq!(drm_modifier(1088), 0x0700_0000_0004_4004);
         for (depth, col_height) in [(8u8, 736usize), (10, 1088), (10, 1664), (8, 16)] {
             let got = SandLayout::from_drm(drm_fourcc(depth), drm_modifier(col_height));
-            assert_eq!(got, Some(SandLayout { bit_depth: depth, col_height }));
+            assert_eq!(
+                got,
+                Some(SandLayout {
+                    bit_depth: depth,
+                    col_height
+                })
+            );
         }
         assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, 0), None);
         assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, drm_modifier(0)), None);
-        assert_eq!(SandLayout::from_drm(u32::from_le_bytes(*b"YU12"), drm_modifier(64)), None);
-        assert_eq!(SandLayout::from_drm(DRM_FORMAT_NV12, (7 << 56) | (64 << 8) | 2), None);
+        assert_eq!(
+            SandLayout::from_drm(u32::from_le_bytes(*b"YU12"), drm_modifier(64)),
+            None
+        );
+        assert_eq!(
+            SandLayout::from_drm(DRM_FORMAT_NV12, (7 << 56) | (64 << 8) | 2),
+            None
+        );
     }
 
     #[test]
@@ -308,6 +425,13 @@ mod tests {
         };
         assert_eq!(l.column_samples(), 96);
         assert_eq!(l.columns(97), 2);
-        assert_eq!(SandLayout { bit_depth: 8, col_height: 8 }.columns(129), 2);
+        assert_eq!(
+            SandLayout {
+                bit_depth: 8,
+                col_height: 8
+            }
+            .columns(129),
+            2
+        );
     }
 }

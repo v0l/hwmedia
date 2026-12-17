@@ -324,7 +324,10 @@ mod tests {
         let two_gops: Vec<i32> = (0..12).chain(0..12).collect();
         assert_eq!(shown, two_gops);
         assert!(refs > 50);
-        assert!(decoded.windows(2).any(|w| w[0] > w[1]), "stream has B pictures");
+        assert!(
+            decoded.windows(2).any(|w| w[0] > w[1]),
+            "stream has B pictures"
+        );
     }
 
     #[test]
