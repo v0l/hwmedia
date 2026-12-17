@@ -175,6 +175,10 @@ name = "v4l2_decode"
 required-features = ["v4l2"]
 
 [[example]]
+name = "v4l2_hevc"
+required-features = ["v4l2"]
+
+[[example]]
 name = "v4l2_probe"
 required-features = ["v4l2"]
 
@@ -199,6 +203,18 @@ name = "nvidia"
 required-features = ["nvidia"]
 
 [[test]]
+name = "nvidia_formats"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia_limits"
+required-features = ["nvidia"]
+
+[[test]]
+name = "nvidia_rate_control"
+required-features = ["nvidia"]
+
+[[test]]
 name = "nvidia_native"
 required-features = ["nvidia"]
 
@@ -212,7 +228,7 @@ required-features = ["nvidia"]
 
 [[test]]
 name = "nvidia_overlap_linux"
-required-features = ["wgpu", "nvidia"]
+required-features = ["wgpu", "nvidia", "vaapi"]
 
 [[test]]
 name = "vp9"

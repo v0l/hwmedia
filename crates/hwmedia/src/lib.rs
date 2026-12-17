@@ -17,7 +17,7 @@ mod instance;
 mod parse;
 mod present;
 #[cfg(any(
-    target_os = "linux",
+    all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"),
     target_os = "android",
     target_os = "windows",
     target_os = "macos",
