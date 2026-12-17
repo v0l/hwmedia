@@ -9,6 +9,10 @@ use hwmedia::{
     VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
+#[allow(dead_code)]
+#[path = "support/windows_hardware.rs"]
+mod windows_hardware;
+
 const W: u32 = 640;
 const H: u32 = 360;
 
@@ -74,23 +78,18 @@ fn key_chunk(codec: Codec) -> Chunk {
     chunk.expect("key chunk")
 }
 
-fn has_hardware(codec: &Codec) -> bool {
-    let probe = hwmedia::windows::backend();
-    let caps = probe.capabilities();
-    for direction in [hwmedia::Direction::Encode, hwmedia::Direction::Decode] {
-        if caps
-            .find(hwmedia::Media::Video, direction, codec)
-            .is_empty()
-        {
-            println!("skipped: no hardware {codec} {direction:?}");
-            return false;
+fn has_hardware(test: &str, codec: &Codec) -> bool {
+    match windows_hardware::media_foundation(codec) {
+        Ok(_) => true,
+        Err(reason) => {
+            windows_hardware::report_skip(test, &reason);
+            false
         }
     }
-    true
 }
 
 fn subject(codec: Codec) -> Option<Subject> {
-    if !has_hardware(&codec) {
+    if !has_hardware(&format!("windows_{codec}_conformance"), &codec) {
         return None;
     }
     let key = key_chunk(codec.clone());
@@ -147,7 +146,10 @@ fn decode_one(codec: Codec, output: hwmedia::OutputPreference) -> VideoFrame {
 #[test]
 fn windows_decoder_cpu_output_matches_the_gradient() {
     let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
-    if !has_hardware(&Codec::H264) {
+    if !has_hardware(
+        "windows_decoder_cpu_output_matches_the_gradient",
+        &Codec::H264,
+    ) {
         return;
     }
     let frame = decode_one(
@@ -175,7 +177,10 @@ fn windows_decoder_cpu_output_matches_the_gradient() {
 #[test]
 fn windows_decoder_native_output_is_a_shared_d3d11_handle() {
     let _serial = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
-    if !has_hardware(&Codec::H264) {
+    if !has_hardware(
+        "windows_decoder_native_output_is_a_shared_d3d11_handle",
+        &Codec::H264,
+    ) {
         return;
     }
     let frame = decode_one(Codec::H264, hwmedia::OutputPreference::Native);

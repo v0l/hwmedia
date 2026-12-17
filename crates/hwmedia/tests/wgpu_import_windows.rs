@@ -10,8 +10,8 @@ use hwmedia::{
     VideoEncoderInput, VideoFrame,
 };
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, LUID};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
@@ -19,8 +19,13 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
+    DXGI_SHARED_RESOURCE_WRITE,
 };
+
+#[allow(dead_code)]
+#[path = "support/windows_hardware.rs"]
+mod windows_hardware;
 
 const W: usize = 320;
 const H: usize = 240;
@@ -62,12 +67,20 @@ impl Drop for NtHandle {
     }
 }
 
-fn d3d11_device() -> ID3D11Device {
+fn d3d11_device(luid: u64) -> ID3D11Device {
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.expect("DXGI factory");
+    let adapter: IDXGIAdapter = unsafe {
+        factory.EnumAdapterByLuid(LUID {
+            LowPart: luid as u32,
+            HighPart: (luid >> 32) as i32,
+        })
+    }
+    .expect("the D3D12 adapter by luid");
     let mut device = None;
     unsafe {
         D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             None,
@@ -152,30 +165,58 @@ fn frame_of(native: NativeFrame) -> VideoFrame {
     }
 }
 
-fn dx12_device() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
-    let adapter = adapters
-        .into_iter()
-        .find(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu)
-        .expect("discrete DX12 adapter");
-    println!("adapter {}", adapter.get_info().name);
-    let features = wgpu::Features::TEXTURE_FORMAT_NV12;
-    assert!(
-        adapter.features().contains(features),
-        "adapter has no NV12 textures"
-    );
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: features,
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    luid: u64,
+}
+
+fn open(test: &str, want_luid: Option<u64>) -> Option<Gpu> {
+    let (adapter, luid) = match windows_hardware::hardware_dx12(want_luid) {
+        Ok(found) => found,
+        Err(reason) => {
+            windows_hardware::report_skip(test, &reason);
+            return None;
+        }
+    };
+    println!("adapter {} luid {luid:#x}", adapter.get_info().name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::TEXTURE_FORMAT_NV12,
         ..Default::default()
     }))
-    .expect("device")
+    .expect("device");
+    Some(Gpu {
+        device,
+        queue,
+        luid,
+    })
+}
+
+fn dx12_device(test: &str) -> Option<Gpu> {
+    open(test, None)
+}
+
+fn media_foundation_device(test: &str) -> Option<Gpu> {
+    match windows_hardware::media_foundation(&Codec::H264) {
+        Ok(luid) => open(test, luid),
+        Err(reason) => {
+            windows_hardware::report_skip(test, &reason);
+            None
+        }
+    }
 }
 
 #[test]
 fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
-    let (device, queue) = dx12_device();
-    let d3d11 = d3d11_device();
+    let Some(Gpu {
+        device,
+        queue,
+        luid,
+    }) = dx12_device("nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern")
+    else {
+        return;
+    };
+    let d3d11 = d3d11_device(luid);
     let source = pattern();
     let imported =
         import_to_wgpu(&device, &frame_of(shared_nv12(&d3d11, &source, true))).expect("import");
@@ -188,11 +229,19 @@ fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
 
 #[test]
 fn d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused() {
-    let (device, queue) = dx12_device();
+    let Some(Gpu {
+        device,
+        queue,
+        luid: adapter_luid,
+    }) = dx12_device("d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused")
+    else {
+        return;
+    };
     let identity = hwmedia::wgpu_import::device_identity(&device).expect("D3D12 identity");
     let luid = identity.luid.expect("adapter luid");
+    assert_eq!(luid, adapter_luid);
     println!("importing device {identity}");
-    let d3d11 = d3d11_device();
+    let d3d11 = d3d11_device(luid);
     let source = pattern();
     let make = |id: Option<hwmedia::DeviceIdentity>| {
         let mut native = shared_nv12(&d3d11, &source, true);
@@ -230,8 +279,15 @@ fn d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused() {
 
 #[test]
 fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
-    let (device, queue) = dx12_device();
-    let d3d11 = d3d11_device();
+    let Some(Gpu {
+        device,
+        queue,
+        luid,
+    }) = dx12_device("legacy_shared_handles_are_imported_with_exact_pixels_or_refused")
+    else {
+        return;
+    };
+    let d3d11 = d3d11_device(luid);
     let source = pattern();
     let native = shared_nv12(&d3d11, &source, false);
     match import_to_wgpu(&device, &frame_of(native)) {
@@ -250,7 +306,17 @@ fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
 
 #[test]
 fn frames_that_cannot_be_imported_are_refused() {
-    let (device, _queue) = dx12_device();
+    let Some(adapter) = windows_hardware::dx12_adapters().into_iter().next() else {
+        windows_hardware::report_skip(
+            "frames_that_cannot_be_imported_are_refused",
+            "no Direct3D 12 adapter",
+        );
+        return;
+    };
+    println!("adapter {:?}", adapter.get_info());
+    let (device, _queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("device");
     let cpu = VideoFrame {
         data: FrameData::Cpu {
             format: PixelFormat::Nv12,
@@ -379,7 +445,11 @@ fn decode_one(chunk: Chunk, output: OutputPreference) -> VideoFrame {
 
 #[test]
 fn media_foundation_native_frame_imports_and_matches_the_cpu_decode() {
-    let (device, queue) = dx12_device();
+    let Some(Gpu { device, queue, .. }) =
+        media_foundation_device("media_foundation_native_frame_imports_and_matches_the_cpu_decode")
+    else {
+        return;
+    };
     let chunk = key_chunk();
     let cpu = decode_one(chunk.clone(), OutputPreference::Cpu(PixelFormat::Nv12));
     let native = decode_one(chunk, OutputPreference::Native);
