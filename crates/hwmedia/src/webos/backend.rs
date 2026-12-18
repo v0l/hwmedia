@@ -119,6 +119,8 @@ impl WebosBackend {
             app_id: self.shared.app_id().to_string(),
             window: window_id,
             codec: config.decoder.codec.clone(),
+            width: config.decoder.width,
+            height: config.decoder.height,
         })?;
         api.load(&payload)?;
         let mut decoder =

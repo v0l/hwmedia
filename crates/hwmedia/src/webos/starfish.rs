@@ -28,6 +28,8 @@ pub struct LoadSetup {
     pub app_id: String,
     pub window: String,
     pub codec: Codec,
+    pub width: u32,
+    pub height: u32,
 }
 
 fn escape(text: &str) -> String {
@@ -60,13 +62,16 @@ pub fn load_payload(setup: &LoadSetup) -> Result<String> {
             "\"qBufferLevelAudio\":0,\"qBufferLevelVideo\":0,",
             "\"srcBufferLevelAudio\":{{\"minimum\":1,\"maximum\":{audio_max}}},",
             "\"srcBufferLevelVideo\":{{\"minimum\":1,\"maximum\":{video_max}}}}}}},",
-            "\"needAudio\":false,\"queryPosition\":false,\"lowDelayMode\":false}}}}]}}"
+            "\"needAudio\":false,\"queryPosition\":false,\"lowDelayMode\":false,",
+            "\"adaptiveStreaming\":{{\"audioOnly\":false,\"maxWidth\":{width},\"maxHeight\":{height}}}}}}}]}}"
         ),
         app = escape(&setup.app_id),
         window = escape(&setup.window),
         codec = codec,
         audio_max = SOURCE_BUFFER_AUDIO_MAX,
         video_max = SOURCE_BUFFER_VIDEO_MAX,
+        width = setup.width,
+        height = setup.height,
     ))
 }
 
@@ -105,6 +110,8 @@ mod tests {
             app_id: "org.tvbench.app".into(),
             window: "_Window_Id_1".into(),
             codec,
+            width: 1280,
+            height: 720,
         }
     }
 
@@ -117,6 +124,14 @@ mod tests {
         assert!(text.contains("\"video\":\"H265\""));
         assert!(text.contains("\"windowId\":\"_Window_Id_1\""));
         assert!(text.contains("\"appId\":\"org.tvbench.app\""));
+    }
+
+    #[test]
+    fn the_load_payload_tells_the_pipeline_the_stream_size_so_it_can_size_its_resources() {
+        let text = load_payload(&setup(Codec::Hevc)).unwrap();
+        assert!(text.contains(
+            "\"adaptiveStreaming\":{\"audioOnly\":false,\"maxWidth\":1280,\"maxHeight\":720}"
+        ));
     }
 
     #[test]
