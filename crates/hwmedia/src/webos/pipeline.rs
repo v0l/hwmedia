@@ -16,6 +16,8 @@ pub trait Pipeline: Send {
     fn load(&mut self, payload: &str) -> Result<()>;
     fn feed(&mut self, data: &[u8], pts_ns: u64) -> Result<FeedReply>;
     fn play(&mut self) -> Result<()>;
+    fn pause(&mut self) -> Result<()>;
+    fn resume(&mut self) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
     fn set_hdr(&mut self, payload: &str) -> Result<()>;
     fn render_queue(&mut self) -> Option<u32>;
@@ -267,6 +269,14 @@ impl Pipeline for StarfishApi {
 
     fn play(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    fn pause(&mut self) -> Result<()> {
+        self.call("_ZN17StarfishMediaAPIs5PauseEv").map(|_| ())
+    }
+
+    fn resume(&mut self) -> Result<()> {
+        self.call("_ZN17StarfishMediaAPIs4PlayEv").map(|_| ())
     }
 
     fn set_hdr(&mut self, payload: &str) -> Result<()> {

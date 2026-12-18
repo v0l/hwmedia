@@ -278,6 +278,16 @@ impl Instance for StarfishPresented {
 }
 
 impl PresentedInstance for StarfishPresented {
+    fn set_paused(&mut self, paused: bool) -> Result<()> {
+        if !self.played {
+            return Ok(());
+        }
+        if paused {
+            self.pipeline().pause()
+        } else {
+            self.pipeline().resume()
+        }
+    }
     fn displayed_pts_us(&self) -> Option<i64> {
         let base = self.base_pts?;
         let playtime = self.pipeline().playtime_ns()?;
@@ -317,6 +327,8 @@ mod tests {
         unloaded: u32,
         full: u32,
         hdr: Vec<String>,
+        paused: u32,
+        resumed: u32,
         playtime: Option<i64>,
         queue: Option<u32>,
     }
@@ -338,6 +350,14 @@ mod tests {
         }
         fn play(&mut self) -> Result<()> {
             self.0.lock().unwrap().played += 1;
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<()> {
+            self.0.lock().unwrap().paused += 1;
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<()> {
+            self.0.lock().unwrap().resumed += 1;
             Ok(())
         }
         fn flush(&mut self) -> Result<()> {
@@ -477,6 +497,19 @@ mod tests {
         assert_eq!(decoder.displayed_pts_us(), None);
         log.lock().unwrap().playtime = Some(2_500_000_000);
         assert_eq!(decoder.displayed_pts_us(), Some(3_500_000));
+    }
+
+    #[test]
+    fn pausing_and_resuming_reach_the_platform_pipeline_once_playing() {
+        let (mut decoder, log) = open();
+        decoder.set_paused(true).unwrap();
+        assert_eq!(log.lock().unwrap().paused, 0);
+        decoder.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
+        drain(&mut decoder);
+        decoder.set_paused(true).unwrap();
+        decoder.set_paused(false).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!((log.paused, log.resumed), (1, 1));
     }
 
     #[test]

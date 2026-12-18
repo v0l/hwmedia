@@ -173,6 +173,9 @@ pub trait PresentedInstance: Instance<Input = Chunk, Output = PresentEvent> {
     fn displayed_pts_us(&self) -> Option<i64> {
         None
     }
+    fn set_paused(&mut self, _paused: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub type PresentedVideoDecoder = dyn PresentedInstance;
