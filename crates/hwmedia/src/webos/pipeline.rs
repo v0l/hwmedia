@@ -1,9 +1,15 @@
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use libloading::Library;
 
 use crate::webos::starfish::{self, FeedReply, LIBRARY_ENV, LIBRARY_NAMES};
 use crate::{Error, Layer, Result};
+
+pub const EVENT_LOAD_COMPLETED: i32 = 0x16;
+pub const EVENT_INT_ERROR: i32 = 0x12;
+pub const EVENT_STR_ERROR: i32 = 0x13;
 
 pub trait Pipeline: Send {
     fn load(&mut self, payload: &str) -> Result<()>;
@@ -49,11 +55,80 @@ impl StdString {
     }
 }
 
-unsafe extern "C" fn on_event(_kind: c_int, _num: i64, _text: *const c_char, _data: *mut c_void) {}
+#[derive(Default)]
+pub struct Signals {
+    state: Mutex<SignalState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct SignalState {
+    load_completed: bool,
+    error: Option<String>,
+}
+
+impl Signals {
+    pub fn note(&self, kind: i32, text: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match kind {
+            EVENT_LOAD_COMPLETED => state.load_completed = true,
+            EVENT_INT_ERROR | EVENT_STR_ERROR => state.error = Some(text.to_string()),
+            _ => return,
+        }
+        self.changed.notify_all();
+    }
+
+    pub fn wait_loaded(&self, limit: Duration) -> Result<()> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, limit, |s| !s.load_completed && s.error.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = &state.error {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!("the Starfish media pipeline reported an error while loading: {error}"),
+            ));
+        }
+        if !state.load_completed {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!(
+                    "the Starfish media pipeline did not finish loading in {} ms",
+                    limit.as_millis()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn reset(&self) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = SignalState::default();
+    }
+}
+
+unsafe extern "C" fn on_event(kind: c_int, _num: i64, text: *const c_char, data: *mut c_void) {
+    if data.is_null() {
+        return;
+    }
+    let signals = &*(data as *const Signals);
+    let text = if text.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(text)
+            .to_string_lossy()
+            .chars()
+            .take(300)
+            .collect()
+    };
+    signals.note(kind, &text);
+}
 
 pub struct StarfishApi {
     lib: Library,
     object: Box<[u64; OBJECT_WORDS]>,
+    signals: Arc<Signals>,
+    load_wait: Duration,
     loaded: bool,
 }
 
@@ -100,6 +175,8 @@ impl StarfishApi {
         Ok(Self {
             lib,
             object,
+            signals: Arc::new(Signals::default()),
+            load_wait: Duration::from_secs(10),
             loaded: false,
         })
     }
@@ -119,9 +196,11 @@ impl Pipeline for StarfishApi {
         let load: LoadFn = sym(&self.lib, "_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_PvES2_")?;
         let payload = CString::new(payload)
             .map_err(|_| Error::invalid_config("the Starfish load payload holds a NUL byte"))?;
+        self.signals.reset();
         let this = self.this();
         self.call("_ZN17StarfishMediaAPIs16notifyForegroundEv")?;
-        let ok = unsafe { load(this, payload.as_ptr(), on_event, std::ptr::null_mut()) };
+        let data = Arc::as_ptr(&self.signals) as *mut c_void;
+        let ok = unsafe { load(this, payload.as_ptr(), on_event, data) };
         if !ok {
             return Err(Error::unsupported(
                 Layer::Backend,
@@ -129,6 +208,8 @@ impl Pipeline for StarfishApi {
             ));
         }
         self.loaded = true;
+        self.signals.wait_loaded(self.load_wait)?;
+        self.call("_ZN17StarfishMediaAPIs4PlayEv")?;
         Ok(())
     }
 
@@ -146,7 +227,7 @@ impl Pipeline for StarfishApi {
     }
 
     fn play(&mut self) -> Result<()> {
-        self.call("_ZN17StarfishMediaAPIs4PlayEv").map(|_| ())
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -177,5 +258,44 @@ impl Drop for StarfishApi {
         if let Ok(dtor) = sym::<Dtor>(&self.lib, "_ZN17StarfishMediaAPIsD1Ev") {
             unsafe { dtor(self.this()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_load_that_completes_unblocks_the_wait() {
+        let signals = Arc::new(Signals::default());
+        let other = signals.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            other.note(EVENT_LOAD_COMPLETED, "true");
+        });
+        signals.wait_loaded(Duration::from_secs(2)).unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_load_that_never_completes_is_a_clear_refusal_not_a_hang() {
+        let signals = Signals::default();
+        let err = signals.wait_loaded(Duration::from_millis(30)).unwrap_err();
+        assert!(err.to_string().contains("30 ms"), "{err}");
+    }
+
+    #[test]
+    fn an_error_event_while_loading_is_reported_with_its_text() {
+        let signals = Signals::default();
+        signals.note(EVENT_STR_ERROR, "no decoder core");
+        let err = signals.wait_loaded(Duration::from_secs(1)).unwrap_err();
+        assert!(err.to_string().contains("no decoder core"), "{err}");
+    }
+
+    #[test]
+    fn other_events_do_not_end_the_wait() {
+        let signals = Signals::default();
+        signals.note(0x04, "video info");
+        assert!(signals.wait_loaded(Duration::from_millis(20)).is_err());
     }
 }
