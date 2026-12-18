@@ -102,6 +102,21 @@ impl Signals {
         Ok(())
     }
 
+    pub fn load_completed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .load_completed
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .clone()
+    }
+
     pub fn reset(&self) {
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = SignalState::default();
     }
@@ -128,8 +143,8 @@ pub struct StarfishApi {
     lib: Library,
     object: Box<[u64; OBJECT_WORDS]>,
     signals: Arc<Signals>,
-    load_wait: Duration,
     loaded: bool,
+    playing: bool,
 }
 
 unsafe impl Send for StarfishApi {}
@@ -176,8 +191,8 @@ impl StarfishApi {
             lib,
             object,
             signals: Arc::new(Signals::default()),
-            load_wait: Duration::from_secs(10),
             loaded: false,
+            playing: false,
         })
     }
 
@@ -208,8 +223,6 @@ impl Pipeline for StarfishApi {
             ));
         }
         self.loaded = true;
-        self.signals.wait_loaded(self.load_wait)?;
-        self.call("_ZN17StarfishMediaAPIs4PlayEv")?;
         Ok(())
     }
 
@@ -223,6 +236,16 @@ impl Pipeline for StarfishApi {
         .expect("the feed payload holds no NUL");
         let mut out = StdString::empty();
         unsafe { feed(&mut out, self.this(), payload.as_ptr()) };
+        if let Some(error) = self.signals.error() {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!("the Starfish media pipeline reported an error: {error}"),
+            ));
+        }
+        if !self.playing && self.signals.load_completed() {
+            self.playing = true;
+            self.call("_ZN17StarfishMediaAPIs4PlayEv")?;
+        }
         Ok(starfish::parse_feed_reply(&out.text()))
     }
 
