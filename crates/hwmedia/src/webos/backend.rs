@@ -27,6 +27,12 @@ const V2_OPUS_RATES: [u32; 8] = [8000, 12000, 16000, 22050, 24000, 32000, 44100,
 
 pub const PIPELINE_ENV: &str = "HWMEDIA_WEBOS_PIPELINE";
 
+static LAST_STARFISH_REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn last_starfish_refusal() -> Option<String> {
+    LAST_STARFISH_REFUSAL.lock().ok().and_then(|r| r.clone())
+}
+
 pub struct WebosBackend {
     shared: Arc<Shared>,
     abi: Abi,
@@ -215,11 +221,15 @@ impl Backend for WebosBackend {
         if self.abi == Abi::V2 && std::env::var(PIPELINE_ENV).as_deref() != Ok("ndl") {
             match self.open_starfish(&config) {
                 Ok(decoder) => return Ok(decoder),
-                Err(reason) => self
-                    .starfish_refusal
-                    .lock()
-                    .map(|mut r| *r = Some(reason))
-                    .unwrap_or(()),
+                Err(reason) => {
+                    if let Ok(mut last) = LAST_STARFISH_REFUSAL.lock() {
+                        *last = Some(reason.to_string());
+                    }
+                    self.starfish_refusal
+                        .lock()
+                        .map(|mut r| *r = Some(reason))
+                        .unwrap_or(())
+                }
             }
         }
         self.shared.open_video(
