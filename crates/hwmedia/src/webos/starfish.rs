@@ -7,8 +7,14 @@ use crate::{Codec, Error, Layer, Result};
 pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_STARFISH";
 pub const LIBRARY_NAMES: [&str; 2] = ["libplayerAPIs.so.1", "libplayerAPIs.so"];
 
-const SOURCE_BUFFER_VIDEO_MAX: u32 = 1_048_576;
 const SOURCE_BUFFER_AUDIO_MAX: u32 = 32_768;
+const SOURCE_BUFFER_FRAMES: u64 = 2;
+const RAW_420_BYTES_PER_PIXEL_X2: u64 = 3;
+
+pub fn source_buffer_video_max(width: u32, height: u32) -> u32 {
+    let raw_frame = u64::from(width) * u64::from(height) * RAW_420_BYTES_PER_PIXEL_X2 / 2;
+    (raw_frame * SOURCE_BUFFER_FRAMES).clamp(1, u64::from(u32::MAX)) as u32
+}
 
 pub fn codec_name(codec: &Codec) -> Result<&'static str> {
     match codec {
@@ -69,7 +75,7 @@ pub fn load_payload(setup: &LoadSetup) -> Result<String> {
         window = escape(&setup.window),
         codec = codec,
         audio_max = SOURCE_BUFFER_AUDIO_MAX,
-        video_max = SOURCE_BUFFER_VIDEO_MAX,
+        video_max = source_buffer_video_max(setup.width, setup.height),
         width = setup.width,
         height = setup.height,
     ))
@@ -132,6 +138,23 @@ mod tests {
         assert!(text.contains(
             "\"adaptiveStreaming\":{\"audioOnly\":false,\"maxWidth\":1280,\"maxHeight\":720}"
         ));
+    }
+
+    #[test]
+    fn the_video_source_buffer_holds_two_raw_frames_of_the_stream_size() {
+        assert_eq!(source_buffer_video_max(1280, 720), 2_764_800);
+        assert_eq!(source_buffer_video_max(3840, 2160), 24_883_200);
+        assert!(source_buffer_video_max(3840, 2160) > 1_048_576);
+        assert_eq!(source_buffer_video_max(0, 0), 1);
+    }
+
+    #[test]
+    fn the_load_payload_sizes_the_source_buffer_from_the_stream() {
+        let mut s = setup(Codec::Hevc);
+        s.width = 3840;
+        s.height = 2160;
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains("\"srcBufferLevelVideo\":{\"minimum\":1,\"maximum\":24883200}"));
     }
 
     #[test]
