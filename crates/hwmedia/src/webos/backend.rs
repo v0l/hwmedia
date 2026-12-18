@@ -8,7 +8,12 @@ use crate::{
 
 use crate::webos::ffi::{Abi, Api};
 use crate::webos::instance::{audio_config_of, Kind, WebosPresented};
+use crate::webos::pipeline::{Pipeline, StarfishApi};
 use crate::webos::session::{AudioSetup, Shared, VideoSetup};
+use crate::webos::starfish::{self, LoadSetup};
+use crate::webos::starfish_instance::StarfishPresented;
+use crate::webos::starfish_window::StarfishPlacement;
+use crate::PresentedInstance;
 
 pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_NDL";
 pub const APP_ID_ENV: &str = "APPID";
@@ -20,11 +25,14 @@ const V1_SAMPLE_RATES: [u32; 11] = [
 ];
 const V2_OPUS_RATES: [u32; 8] = [8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
 
+pub const PIPELINE_ENV: &str = "HWMEDIA_WEBOS_PIPELINE";
+
 pub struct WebosBackend {
     shared: Arc<Shared>,
     abi: Abi,
     library: String,
     release: Option<String>,
+    starfish_refusal: std::sync::Mutex<Option<Error>>,
 }
 
 pub fn webos_release() -> Option<String> {
@@ -71,7 +79,46 @@ impl WebosBackend {
             abi,
             library: path.to_string(),
             release: webos_release(),
+            starfish_refusal: std::sync::Mutex::new(None),
         })
+    }
+
+    pub fn starfish_refusal(&self) -> Option<Error> {
+        self.starfish_refusal.lock().ok().and_then(|r| r.clone())
+    }
+
+    fn open_starfish(
+        &self,
+        config: &PresentedVideoDecoderConfig,
+    ) -> Result<Box<PresentedVideoDecoder>> {
+        let PresentTarget::Layer { window, .. } = &config.target else {
+            return Err(Error::unsupported(
+                Layer::Capability,
+                "the Starfish video pipeline takes a layer target",
+            ));
+        };
+        let size = (config.decoder.width, config.decoder.height);
+        let mut api = StarfishApi::open()?;
+        let (placement, window_id) = match window {
+            Some(id) => (StarfishPlacement::caller_owned(size), id.clone()),
+            None => {
+                let placement = self.shared.starfish_window(size)?;
+                let id = placement.window_id().ok_or_else(|| {
+                    Error::unsupported(Layer::Backend, "the Starfish video pipeline has no window")
+                })?;
+                (placement, id)
+            }
+        };
+        let payload = starfish::load_payload(&LoadSetup {
+            app_id: self.shared.app_id().to_string(),
+            window: window_id,
+            codec: config.decoder.codec.clone(),
+        })?;
+        api.load(&payload)?;
+        let mut decoder =
+            StarfishPresented::new(Box::new(api), Box::new(placement), config.target.clone());
+        decoder.set_target(config.target.clone())?;
+        Ok(Box::new(decoder))
     }
 
     pub fn abi(&self) -> Abi {
@@ -165,6 +212,16 @@ impl Backend for WebosBackend {
                 "the webos video decoder takes a layer target",
             ));
         };
+        if self.abi == Abi::V2 && std::env::var(PIPELINE_ENV).as_deref() != Ok("ndl") {
+            match self.open_starfish(&config) {
+                Ok(decoder) => return Ok(decoder),
+                Err(reason) => self
+                    .starfish_refusal
+                    .lock()
+                    .map(|mut r| *r = Some(reason))
+                    .unwrap_or(()),
+            }
+        }
         self.shared.open_video(
             VideoSetup {
                 codec: config.decoder.codec.clone(),

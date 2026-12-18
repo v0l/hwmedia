@@ -221,6 +221,27 @@ impl Shared {
         Ok(())
     }
 
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    pub fn starfish_window(
+        &self,
+        video: (u32, u32),
+    ) -> Result<crate::webos::starfish_window::StarfishPlacement> {
+        let mut core = self.core();
+        let sdl = match &core.sdl {
+            Some(sdl) => sdl.clone(),
+            None => {
+                crate::webos::exported::preflight(&self.sdl_candidates)?;
+                let sdl = Arc::new(Sdl::open(&self.sdl_candidates)?);
+                core.sdl = Some(sdl.clone());
+                sdl
+            }
+        };
+        crate::webos::starfish_window::StarfishPlacement::owned(sdl, video)
+    }
+
     fn create_window(&self, core: &mut Core) -> Result<ExportedWindow> {
         let sdl = match &core.sdl {
             Some(sdl) => sdl.clone(),
