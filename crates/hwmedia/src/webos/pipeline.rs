@@ -8,6 +8,7 @@ use crate::webos::starfish::{self, FeedReply, LIBRARY_ENV, LIBRARY_NAMES};
 use crate::{Error, Layer, Result};
 
 pub const EVENT_LOAD_COMPLETED: i32 = 0x16;
+pub const EVENT_FRAME_READY: i32 = 0x0;
 pub const EVENT_INT_ERROR: i32 = 0x12;
 pub const EVENT_STR_ERROR: i32 = 0x13;
 
@@ -30,7 +31,6 @@ type FeedFn = unsafe extern "C" fn(*mut StdString, *mut c_void, *const c_char);
 type Simple = unsafe extern "C" fn(*mut c_void) -> bool;
 type HdrFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
 type QueueLen = unsafe extern "C" fn(*mut c_void, *mut c_int) -> bool;
-type Playtime = unsafe extern "C" fn(*mut c_void) -> i64;
 
 const OBJECT_WORDS: usize = 700;
 
@@ -69,12 +69,19 @@ pub struct Signals {
 struct SignalState {
     load_completed: bool,
     error: Option<String>,
+    frame_ready: Option<i64>,
+    frames_ready: u64,
 }
 
 impl Signals {
-    pub fn note(&self, kind: i32, text: &str) {
+    pub fn note(&self, kind: i32, num: i64, text: &str) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match kind {
+            EVENT_FRAME_READY => {
+                state.frame_ready = Some(num);
+                state.frames_ready += 1;
+                return;
+            }
             EVENT_LOAD_COMPLETED => state.load_completed = true,
             EVENT_INT_ERROR | EVENT_STR_ERROR => state.error = Some(text.to_string()),
             _ => return,
@@ -106,6 +113,11 @@ impl Signals {
         Ok(())
     }
 
+    pub fn frame_ready(&self) -> Option<(i64, u64)> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.frame_ready.map(|pts| (pts, state.frames_ready))
+    }
+
     pub fn load_completed(&self) -> bool {
         self.state
             .lock()
@@ -126,7 +138,7 @@ impl Signals {
     }
 }
 
-unsafe extern "C" fn on_event(kind: c_int, _num: i64, text: *const c_char, data: *mut c_void) {
+unsafe extern "C" fn on_event(kind: c_int, num: i64, text: *const c_char, data: *mut c_void) {
     if data.is_null() {
         return;
     }
@@ -140,7 +152,7 @@ unsafe extern "C" fn on_event(kind: c_int, _num: i64, text: *const c_char, data:
             .take(300)
             .collect()
     };
-    signals.note(kind, &text);
+    signals.note(kind, num, &text);
 }
 
 pub struct StarfishApi {
@@ -289,8 +301,7 @@ impl Pipeline for StarfishApi {
         if !self.loaded {
             return None;
         }
-        let f: Playtime = sym(&self.lib, "_ZN17StarfishMediaAPIs18getCurrentPlaytimeEv").ok()?;
-        Some(unsafe { f(self.this()) })
+        self.signals.frame_ready().map(|(pts, _)| pts)
     }
 
     fn unload(&mut self) {
@@ -320,7 +331,7 @@ mod tests {
         let other = signals.clone();
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            other.note(EVENT_LOAD_COMPLETED, "true");
+            other.note(EVENT_LOAD_COMPLETED, 0, "true");
         });
         signals.wait_loaded(Duration::from_secs(2)).unwrap();
         t.join().unwrap();
@@ -336,7 +347,7 @@ mod tests {
     #[test]
     fn an_error_event_while_loading_is_reported_with_its_text() {
         let signals = Signals::default();
-        signals.note(EVENT_STR_ERROR, "no decoder core");
+        signals.note(EVENT_STR_ERROR, 0, "no decoder core");
         let err = signals.wait_loaded(Duration::from_secs(1)).unwrap_err();
         assert!(err.to_string().contains("no decoder core"), "{err}");
     }
@@ -344,7 +355,7 @@ mod tests {
     #[test]
     fn other_events_do_not_end_the_wait() {
         let signals = Signals::default();
-        signals.note(0x04, "video info");
+        signals.note(0x04, 0, "video info");
         assert!(signals.wait_loaded(Duration::from_millis(20)).is_err());
     }
 }
