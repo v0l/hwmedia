@@ -145,6 +145,10 @@ struct Active {
     pinned_buffers: usize,
 }
 
+fn requests_in_flight_bound(sps: &Sps) -> usize {
+    sps.max_num_reorder as usize + 1
+}
+
 fn requests_to_cover_latency(
     decode_time: Option<Duration>,
     frame_duration: Option<Duration>,
@@ -294,7 +298,7 @@ impl<K: Kernel> StatelessDecoder<K> {
         self.pool = None;
         let pinned_buffers =
             sps.max_dec_pic_buffering as usize + 1 + self.kernel.min_capture_buffers();
-        let buffers = pinned_buffers + sps.max_dec_pic_buffering as usize;
+        let buffers = pinned_buffers + requests_in_flight_bound(sps);
         let plan = Plan {
             width: sps.width,
             height: sps.height,
@@ -874,8 +878,9 @@ mod tests {
         let sps = crate::parse::hevc::parse_sps(&sps_nal()).unwrap();
         assert_eq!(
             log.plans[0].buffers,
-            sps.max_dec_pic_buffering as usize * 2 + 1 + 1
+            sps.max_dec_pic_buffering as usize + 1 + 1 + requests_in_flight_bound(&sps)
         );
+        assert!(requests_in_flight_bound(&sps) >= 2);
         assert_eq!(log.plans[0].max_coded_bytes, 320 * 240 * 3 / 2);
     }
 
