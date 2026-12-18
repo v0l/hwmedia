@@ -170,6 +170,9 @@ pub struct PresentedAudioDecoderConfig {
 pub trait PresentedInstance: Instance<Input = Chunk, Output = PresentEvent> {
     fn target(&self) -> &PresentTarget;
     fn set_target(&mut self, target: PresentTarget) -> Result<()>;
+    fn displayed_pts_us(&self) -> Option<i64> {
+        None
+    }
 }
 
 pub type PresentedVideoDecoder = dyn PresentedInstance;

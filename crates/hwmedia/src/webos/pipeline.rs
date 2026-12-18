@@ -18,6 +18,7 @@ pub trait Pipeline: Send {
     fn flush(&mut self) -> Result<()>;
     fn set_hdr(&mut self, payload: &str) -> Result<()>;
     fn render_queue(&mut self) -> Option<u32>;
+    fn playtime_ns(&mut self) -> Option<i64>;
     fn unload(&mut self);
 }
 
@@ -29,6 +30,7 @@ type FeedFn = unsafe extern "C" fn(*mut StdString, *mut c_void, *const c_char);
 type Simple = unsafe extern "C" fn(*mut c_void) -> bool;
 type HdrFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
 type QueueLen = unsafe extern "C" fn(*mut c_void, *mut c_int) -> bool;
+type Playtime = unsafe extern "C" fn(*mut c_void) -> i64;
 
 const OBJECT_WORDS: usize = 700;
 
@@ -281,6 +283,14 @@ impl Pipeline for StarfishApi {
         .ok()?;
         let mut len: c_int = 0;
         unsafe { f(self.this(), &mut len) }.then_some(len.max(0) as u32)
+    }
+
+    fn playtime_ns(&mut self) -> Option<i64> {
+        if !self.loaded {
+            return None;
+        }
+        let f: Playtime = sym(&self.lib, "_ZN17StarfishMediaAPIs18getCurrentPlaytimeEv").ok()?;
+        Some(unsafe { f(self.this()) })
     }
 
     fn unload(&mut self) {

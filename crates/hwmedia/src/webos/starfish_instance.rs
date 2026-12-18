@@ -67,6 +67,18 @@ impl StarfishPresented {
         self.backwards
     }
 
+    pub fn playtime_ns(&self) -> Option<i64> {
+        self.pipeline().playtime_ns()
+    }
+
+    pub fn last_sent_pts_us(&self) -> Option<i64> {
+        self.last_sent_pts
+    }
+
+    pub fn base_pts_us(&self) -> Option<i64> {
+        self.base_pts
+    }
+
     fn pipeline(&self) -> std::sync::MutexGuard<'_, Box<dyn Pipeline>> {
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -266,6 +278,12 @@ impl Instance for StarfishPresented {
 }
 
 impl PresentedInstance for StarfishPresented {
+    fn displayed_pts_us(&self) -> Option<i64> {
+        let base = self.base_pts?;
+        let playtime = self.pipeline().playtime_ns()?;
+        Some(base + playtime / starfish::NS_PER_US)
+    }
+
     fn target(&self) -> &PresentTarget {
         &self.target
     }
@@ -299,6 +317,7 @@ mod tests {
         unloaded: u32,
         full: u32,
         hdr: Vec<String>,
+        playtime: Option<i64>,
         queue: Option<u32>,
     }
 
@@ -331,6 +350,9 @@ mod tests {
         }
         fn render_queue(&mut self) -> Option<u32> {
             self.0.lock().unwrap().queue
+        }
+        fn playtime_ns(&mut self) -> Option<i64> {
+            self.0.lock().unwrap().playtime
         }
         fn unload(&mut self) {
             self.0.lock().unwrap().unloaded += 1;
@@ -439,6 +461,22 @@ mod tests {
         let sizes: Vec<usize> = log.lock().unwrap().fed.iter().map(|f| f.0).collect();
         assert_eq!(sizes, vec![3, 4, 5]);
         assert!(!events.iter().any(|e| matches!(e, Event::Error(_))));
+    }
+
+    #[test]
+    fn the_displayed_position_is_the_platform_playtime_on_the_chunk_clock() {
+        let (mut decoder, log) = open();
+        assert_eq!(decoder.displayed_pts_us(), None);
+        for n in 0..3i64 {
+            decoder
+                .submit(Chunk::new(vec![0; 4], 1_000_000 + n * 41_708, n == 0))
+                .unwrap();
+        }
+        drain(&mut decoder);
+        log.lock().unwrap().playtime = None;
+        assert_eq!(decoder.displayed_pts_us(), None);
+        log.lock().unwrap().playtime = Some(2_500_000_000);
+        assert_eq!(decoder.displayed_pts_us(), Some(3_500_000));
     }
 
     #[test]

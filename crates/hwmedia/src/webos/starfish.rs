@@ -165,9 +165,11 @@ pub fn hdr_payload(hdr: &HdrMetadata, color: &ColorSpace) -> Option<String> {
     ))
 }
 
+pub const NS_PER_US: i64 = 1000;
+
 pub fn pts_ns(pts_us: i64, base_us: i64) -> u64 {
     let relative = pts_us.saturating_sub(base_us).max(0) as u64;
-    relative.saturating_mul(1000)
+    relative.saturating_mul(NS_PER_US as u64)
 }
 
 #[cfg(test)]
