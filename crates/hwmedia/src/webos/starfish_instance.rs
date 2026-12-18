@@ -145,10 +145,10 @@ impl StarfishPresented {
                 self.queue.push_front(Item::Chunk { data, pts_us });
                 return false;
             }
-            Ok(FeedReply::Refused) => {
-                self.fail(Error::invalid_state(
-                    "the Starfish media pipeline refused a chunk",
-                ));
+            Ok(FeedReply::Refused(reply)) => {
+                self.fail(Error::invalid_state(format!(
+                    "the Starfish media pipeline refused a chunk: {reply:?}"
+                )));
                 return false;
             }
             Err(e) => {

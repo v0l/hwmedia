@@ -74,11 +74,11 @@ pub fn feed_payload(addr: usize, size: usize, pts_ns: u64) -> String {
     format!("{{\"bufferAddr\":\"{addr:#x}\",\"bufferSize\":{size},\"pts\":{pts_ns},\"esData\":1}}")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedReply {
     Accepted,
     BufferFull,
-    Refused,
+    Refused(String),
 }
 
 pub fn parse_feed_reply(text: &str) -> FeedReply {
@@ -87,7 +87,7 @@ pub fn parse_feed_reply(text: &str) -> FeedReply {
     } else if text.contains("Ok") {
         FeedReply::Accepted
     } else {
-        FeedReply::Refused
+        FeedReply::Refused(text.chars().take(200).collect())
     }
 }
 
@@ -184,8 +184,8 @@ mod tests {
         );
         assert_eq!(
             parse_feed_reply("{\"returnValue\":\"Fail\"}"),
-            FeedReply::Refused
+            FeedReply::Refused("{\"returnValue\":\"Fail\"}".into())
         );
-        assert_eq!(parse_feed_reply(""), FeedReply::Refused);
+        assert_eq!(parse_feed_reply(""), FeedReply::Refused(String::new()));
     }
 }
