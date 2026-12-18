@@ -16,6 +16,7 @@ pub trait Pipeline: Send {
     fn feed(&mut self, data: &[u8], pts_ns: u64) -> Result<FeedReply>;
     fn play(&mut self) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
+    fn set_hdr(&mut self, payload: &str) -> Result<()>;
     fn render_queue(&mut self) -> Option<u32>;
     fn unload(&mut self);
 }
@@ -26,6 +27,7 @@ type EventFn = unsafe extern "C" fn(c_int, i64, *const c_char, *mut c_void);
 type LoadFn = unsafe extern "C" fn(*mut c_void, *const c_char, EventFn, *mut c_void) -> bool;
 type FeedFn = unsafe extern "C" fn(*mut StdString, *mut c_void, *const c_char);
 type Simple = unsafe extern "C" fn(*mut c_void) -> bool;
+type HdrFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
 type QueueLen = unsafe extern "C" fn(*mut c_void, *mut c_int) -> bool;
 
 const OBJECT_WORDS: usize = 700;
@@ -251,6 +253,20 @@ impl Pipeline for StarfishApi {
 
     fn play(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    fn set_hdr(&mut self, payload: &str) -> Result<()> {
+        let set: HdrFn = sym(&self.lib, "_ZN17StarfishMediaAPIs10setHdrInfoEPKc")?;
+        let payload = CString::new(payload)
+            .map_err(|_| Error::invalid_config("the Starfish HDR payload holds a NUL byte"))?;
+        if unsafe { set(self.this(), payload.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(Error::unsupported(
+                Layer::Backend,
+                "the Starfish media pipeline refused the HDR metadata",
+            ))
+        }
     }
 
     fn flush(&mut self) -> Result<()> {

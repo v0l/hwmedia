@@ -298,6 +298,7 @@ mod tests {
         flushed: u32,
         unloaded: u32,
         full: u32,
+        hdr: Vec<String>,
         queue: Option<u32>,
     }
 
@@ -322,6 +323,10 @@ mod tests {
         }
         fn flush(&mut self) -> Result<()> {
             self.0.lock().unwrap().flushed += 1;
+            Ok(())
+        }
+        fn set_hdr(&mut self, payload: &str) -> Result<()> {
+            self.0.lock().unwrap().hdr.push(payload.to_string());
             Ok(())
         }
         fn render_queue(&mut self) -> Option<u32> {

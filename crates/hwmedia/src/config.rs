@@ -1,5 +1,7 @@
 use crate::caps::CodecCaps;
-use crate::codec::{ChromaFormat, Codec, ColorSpace, Packaging, RateControl, SideData};
+use crate::codec::{
+    ChromaFormat, Codec, ColorSpace, HdrMetadata, Packaging, RateControl, SideData,
+};
 use crate::device::DeviceTarget;
 use crate::error::{Error, Result};
 use crate::frame::{PixelFormat, SampleFormat};
@@ -23,6 +25,7 @@ pub struct VideoDecoderConfig {
     pub bit_depth: u8,
     pub chroma: ChromaFormat,
     pub color: ColorSpace,
+    pub hdr: Option<HdrMetadata>,
     pub packaging: Packaging,
     pub side_data: Vec<SideData>,
     pub low_latency: bool,

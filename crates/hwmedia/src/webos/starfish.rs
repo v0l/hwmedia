@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use crate::{Codec, Error, Layer, Result};
+use crate::{
+    Codec, ColorSpace, Error, HdrMetadata, Layer, Matrix, Primaries, Range, Result, Transfer,
+};
 
 pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_STARFISH";
 pub const LIBRARY_NAMES: [&str; 2] = ["libplayerAPIs.so.1", "libplayerAPIs.so"];
@@ -102,6 +104,67 @@ pub fn parse_feed_reply(text: &str) -> FeedReply {
     }
 }
 
+const CHROMATICITY_UNIT: f32 = 50_000.0;
+const LUMINANCE_UNIT: f32 = 10_000.0;
+
+fn chromaticity(value: f32) -> i64 {
+    (value * CHROMATICITY_UNIT).round() as i64
+}
+
+fn luminance_units(nits: f32) -> i64 {
+    (nits * LUMINANCE_UNIT).round() as i64
+}
+
+pub fn hdr_payload(hdr: &HdrMetadata, color: &ColorSpace) -> Option<String> {
+    if !matches!(color.transfer, Transfer::Pq | Transfer::Hlg) {
+        return None;
+    }
+    let kind = if color.transfer == Transfer::Hlg {
+        "HLG"
+    } else {
+        "HDR10"
+    };
+    let m = hdr.mastering.unwrap_or_default();
+    Some(format!(
+        concat!(
+            "{{\"hdrType\":\"{kind}\",\"sei\":{{",
+            "\"displayPrimariesX0\":{gx},\"displayPrimariesY0\":{gy},",
+            "\"displayPrimariesX1\":{bx},\"displayPrimariesY1\":{by},",
+            "\"displayPrimariesX2\":{rx},\"displayPrimariesY2\":{ry},",
+            "\"whitePointX\":{wx},\"whitePointY\":{wy},",
+            "\"minDisplayMasteringLuminance\":{min},\"maxDisplayMasteringLuminance\":{max},",
+            "\"maxContentLightLevel\":{cll},\"maxPicAverageLightLevel\":{fall}}},",
+            "\"vui\":{{\"transferCharacteristics\":{trc},\"colorPrimaries\":{prim},",
+            "\"matrixCoeffs\":{matrix},\"videoFullRangeFlag\":{full}}}}}"
+        ),
+        kind = kind,
+        gx = chromaticity(m.green[0]),
+        gy = chromaticity(m.green[1]),
+        bx = chromaticity(m.blue[0]),
+        by = chromaticity(m.blue[1]),
+        rx = chromaticity(m.red[0]),
+        ry = chromaticity(m.red[1]),
+        wx = chromaticity(m.white[0]),
+        wy = chromaticity(m.white[1]),
+        min = luminance_units(m.min_luminance),
+        max = m.max_luminance.round() as i64,
+        cll = hdr.max_content_light_level.unwrap_or(0),
+        fall = hdr.max_frame_average_light_level.unwrap_or(0),
+        trc = if color.transfer == Transfer::Hlg {
+            18
+        } else {
+            16
+        },
+        prim = if color.primaries == Primaries::Bt2020 {
+            9
+        } else {
+            1
+        },
+        matrix = if color.matrix == Matrix::Bt2020 { 9 } else { 1 },
+        full = color.range == Range::Full,
+    ))
+}
+
 pub fn pts_ns(pts_us: i64, base_us: i64) -> u64 {
     let relative = pts_us.saturating_sub(base_us).max(0) as u64;
     relative.saturating_mul(1000)
@@ -155,6 +218,52 @@ mod tests {
         s.height = 2160;
         let text = load_payload(&s).unwrap();
         assert!(text.contains("\"srcBufferLevelVideo\":{\"minimum\":1,\"maximum\":24883200}"));
+    }
+
+    #[test]
+    fn hdr10_metadata_goes_to_the_pipeline_with_its_units() {
+        let hdr = HdrMetadata {
+            mastering: Some(crate::MasteringDisplay {
+                red: [0.708, 0.292],
+                green: [0.170, 0.797],
+                blue: [0.131, 0.046],
+                white: [0.3127, 0.3290],
+                max_luminance: 1000.0,
+                min_luminance: 0.005,
+            }),
+            max_content_light_level: Some(1000),
+            max_frame_average_light_level: Some(400),
+        };
+        let color = ColorSpace {
+            primaries: Primaries::Bt2020,
+            transfer: Transfer::Pq,
+            matrix: Matrix::Bt2020,
+            range: Range::Limited,
+        };
+        let text = hdr_payload(&hdr, &color).unwrap();
+        assert!(text.contains("\"hdrType\":\"HDR10\""));
+        assert!(text.contains("\"displayPrimariesX2\":35400,\"displayPrimariesY2\":14600"));
+        assert!(text.contains("\"whitePointX\":15635,\"whitePointY\":16450"));
+        assert!(text
+            .contains("\"minDisplayMasteringLuminance\":50,\"maxDisplayMasteringLuminance\":1000"));
+        assert!(text.contains("\"maxContentLightLevel\":1000,\"maxPicAverageLightLevel\":400"));
+        assert!(text.contains("\"transferCharacteristics\":16,\"colorPrimaries\":9,\"matrixCoeffs\":9,\"videoFullRangeFlag\":false"));
+    }
+
+    #[test]
+    fn hlg_is_named_and_sdr_has_no_hdr_payload() {
+        let hlg = ColorSpace {
+            transfer: Transfer::Hlg,
+            ..ColorSpace::default()
+        };
+        let text = hdr_payload(&HdrMetadata::default(), &hlg).unwrap();
+        assert!(text.contains("\"hdrType\":\"HLG\""));
+        assert!(text.contains("\"transferCharacteristics\":18"));
+        let sdr = ColorSpace {
+            transfer: Transfer::Bt709,
+            ..ColorSpace::default()
+        };
+        assert_eq!(hdr_payload(&HdrMetadata::default(), &sdr), None);
     }
 
     #[test]

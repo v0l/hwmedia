@@ -123,6 +123,14 @@ impl WebosBackend {
             height: config.decoder.height,
         })?;
         api.load(&payload)?;
+        if let Some(text) = config
+            .decoder
+            .hdr
+            .as_ref()
+            .and_then(|hdr| starfish::hdr_payload(hdr, &config.decoder.color))
+        {
+            api.set_hdr(&text)?;
+        }
         let mut decoder =
             StarfishPresented::new(Box::new(api), Box::new(placement), config.target.clone());
         decoder.set_target(config.target.clone())?;
