@@ -78,10 +78,11 @@ impl StarfishPresented {
     }
 
     fn can_feed(&self) -> bool {
-        if self.stream == Stream::Audio {
+        let mut session = lock(&self.session);
+        if self.stream == Stream::Audio || session.has_audio() {
             return true;
         }
-        match lock(&self.session).render_queue() {
+        match session.render_queue() {
             Some(pending) => pending < RENDER_QUEUE_LIMIT,
             None => true,
         }
@@ -432,6 +433,25 @@ mod tests {
         assert_eq!(
             log.fed,
             vec![(Stream::Audio, 16, 0), (Stream::Video, 4, 41_708_000)]
+        );
+    }
+
+    #[test]
+    fn video_waits_for_the_render_queue_only_while_the_app_paces_it() {
+        let (mut alone, log) = open();
+        log.lock().unwrap().queue = Some(RENDER_QUEUE_LIMIT);
+        alone.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
+        drain(&mut alone);
+        assert!(log.lock().unwrap().fed.is_empty(), "video only: held back");
+
+        let (mut video, _audio, log) = open_both();
+        log.lock().unwrap().queue = Some(RENDER_QUEUE_LIMIT);
+        video.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
+        drain(&mut video);
+        assert_eq!(
+            log.lock().unwrap().fed.len(),
+            1,
+            "with audio the platform syncs and its full buffer is the only brake"
         );
     }
 
