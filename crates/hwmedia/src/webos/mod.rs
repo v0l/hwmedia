@@ -9,6 +9,7 @@ mod pipeline;
 mod session;
 pub mod starfish;
 mod starfish_instance;
+mod starfish_session;
 mod starfish_window;
 pub mod stream;
 

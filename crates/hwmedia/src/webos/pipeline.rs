@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use libloading::Library;
 
-use crate::webos::starfish::{self, FeedReply, LIBRARY_ENV, LIBRARY_NAMES};
+use crate::webos::starfish::{self, FeedReply, Stream, LIBRARY_ENV, LIBRARY_NAMES};
 use crate::{Error, Layer, Result};
 
 pub const EVENT_LOAD_COMPLETED: i32 = 0x16;
@@ -14,7 +14,7 @@ pub const EVENT_STR_ERROR: i32 = 0x13;
 
 pub trait Pipeline: Send {
     fn load(&mut self, payload: &str) -> Result<()>;
-    fn feed(&mut self, data: &[u8], pts_ns: u64) -> Result<FeedReply>;
+    fn feed(&mut self, data: &[u8], pts_ns: u64, stream: Stream) -> Result<FeedReply>;
     fn play(&mut self) -> Result<()>;
     fn pause(&mut self) -> Result<()>;
     fn resume(&mut self) -> Result<()>;
@@ -244,12 +244,13 @@ impl Pipeline for StarfishApi {
         Ok(())
     }
 
-    fn feed(&mut self, data: &[u8], pts_ns: u64) -> Result<FeedReply> {
+    fn feed(&mut self, data: &[u8], pts_ns: u64, stream: Stream) -> Result<FeedReply> {
         let feed: FeedFn = sym(&self.lib, "_ZN17StarfishMediaAPIs4FeedB5cxx11EPKc")?;
         let payload = CString::new(starfish::feed_payload(
             data.as_ptr() as usize,
             data.len(),
             pts_ns,
+            stream,
         ))
         .expect("the feed payload holds no NUL");
         let mut out = StdString::empty();

@@ -8,10 +8,11 @@ use crate::{
 
 use crate::webos::ffi::{Abi, Api};
 use crate::webos::instance::{audio_config_of, Kind, WebosPresented};
-use crate::webos::pipeline::{Pipeline, StarfishApi};
+use crate::webos::pipeline::StarfishApi;
 use crate::webos::session::{AudioSetup, Shared, VideoSetup};
-use crate::webos::starfish::{self, LoadSetup};
+use crate::webos::starfish::{self, LoadSetup, PcmSetup};
 use crate::webos::starfish_instance::StarfishPresented;
+use crate::webos::starfish_session::{lock, Session, SharedSession};
 use crate::webos::starfish_window::StarfishPlacement;
 use crate::PresentedInstance;
 
@@ -26,6 +27,7 @@ const V1_SAMPLE_RATES: [u32; 11] = [
 const V2_OPUS_RATES: [u32; 8] = [8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
 
 pub const PIPELINE_ENV: &str = "HWMEDIA_WEBOS_PIPELINE";
+const STARFISH_PCM_MAX_CHANNELS: u16 = 6;
 
 static LAST_STARFISH_REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -39,6 +41,7 @@ pub struct WebosBackend {
     library: String,
     release: Option<String>,
     starfish_refusal: std::sync::Mutex<Option<Error>>,
+    starfish_session: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Session>>>,
 }
 
 pub fn webos_release() -> Option<String> {
@@ -86,7 +89,17 @@ impl WebosBackend {
             library: path.to_string(),
             release: webos_release(),
             starfish_refusal: std::sync::Mutex::new(None),
+            starfish_session: std::sync::Mutex::new(std::sync::Weak::new()),
         })
+    }
+
+    fn waiting_starfish_session(&self) -> Option<SharedSession> {
+        let session = self.starfish_session.lock().ok()?.upgrade()?;
+        let open = {
+            let s = lock(&session);
+            s.video_is_open() && !s.is_loaded() && !s.has_audio()
+        };
+        open.then_some(session)
     }
 
     pub fn starfish_refusal(&self) -> Option<Error> {
@@ -104,7 +117,6 @@ impl WebosBackend {
             ));
         };
         let size = (config.decoder.width, config.decoder.height);
-        let mut api = StarfishApi::open()?;
         let (placement, window_id) = match window {
             Some(id) => (StarfishPlacement::caller_owned(size), id.clone()),
             None => {
@@ -115,24 +127,27 @@ impl WebosBackend {
                 (placement, id)
             }
         };
-        let payload = starfish::load_payload(&LoadSetup {
+        let setup = LoadSetup {
             app_id: self.shared.app_id().to_string(),
             window: window_id,
             codec: config.decoder.codec.clone(),
             width: config.decoder.width,
             height: config.decoder.height,
-        })?;
-        api.load(&payload)?;
-        if let Some(text) = config
+            audio: None,
+        };
+        starfish::load_payload(&setup)?;
+        let api = StarfishApi::open()?;
+        let hdr = config
             .decoder
             .hdr
             .as_ref()
-            .and_then(|hdr| starfish::hdr_payload(hdr, &config.decoder.color))
-        {
-            api.set_hdr(&text)?;
+            .and_then(|hdr| starfish::hdr_payload(hdr, &config.decoder.color));
+        let session = Session::shared(Box::new(api), setup, hdr);
+        if let Ok(mut slot) = self.starfish_session.lock() {
+            *slot = Arc::downgrade(&session);
         }
         let mut decoder =
-            StarfishPresented::new(Box::new(api), Box::new(placement), config.target.clone());
+            StarfishPresented::video(session, Box::new(placement), config.target.clone());
         decoder.set_target(config.target.clone())?;
         Ok(Box::new(decoder))
     }
@@ -211,6 +226,13 @@ impl Backend for WebosBackend {
                 caps.entries.push(self.video_entry(Codec::Av1, 3840, 2160));
                 caps.entries
                     .push(self.audio_entry(Codec::Opus, &V2_OPUS_RATES, 6));
+                if self.waiting_starfish_session().is_some() {
+                    caps.entries.push(self.audio_entry(
+                        Codec::Other(starfish::PCM_CODEC.into()),
+                        &[],
+                        STARFISH_PCM_MAX_CHANNELS,
+                    ));
+                }
             }
         }
         caps
@@ -268,6 +290,18 @@ impl Backend for WebosBackend {
     ) -> Result<Box<PresentedAudioDecoder>> {
         self.capabilities()
             .check(Media::Audio, Direction::Decode, &config)?;
+        if config.decoder.codec == Codec::Other(starfish::PCM_CODEC.into()) {
+            let session = self.waiting_starfish_session().ok_or_else(|| {
+                Error::invalid_state(
+                    "PCM audio joins the Starfish video pipeline: open the video decoder first and the audio decoder before the first video chunk",
+                )
+            })?;
+            lock(&session).add_audio(PcmSetup {
+                sample_rate: config.decoder.sample_rate,
+                channels: config.decoder.channels,
+            })?;
+            return Ok(Box::new(StarfishPresented::audio(session, config.target)));
+        }
         self.shared.open_audio(AudioSetup {
             codec: config.decoder.codec.clone(),
             sample_rate: config.decoder.sample_rate,

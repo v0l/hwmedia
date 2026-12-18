@@ -31,6 +31,58 @@ pub fn codec_name(codec: &Codec) -> Result<&'static str> {
     }
 }
 
+pub const PCM_CODEC: &str = "pcm_s16le";
+pub const PCM_BYTES_PER_SAMPLE: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmSetup {
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Video,
+    Audio,
+}
+
+impl Stream {
+    pub fn es_data(self) -> u8 {
+        match self {
+            Stream::Video => 1,
+            Stream::Audio => 2,
+        }
+    }
+}
+
+pub fn pcm_channel_mode(channels: u16) -> Result<&'static str> {
+    match channels {
+        1 => Ok("mono"),
+        2 => Ok("stereo"),
+        6 => Ok("6-channel"),
+        other => Err(Error::unsupported(
+            Layer::Backend,
+            format!("the Starfish media pipeline has no {other} channel PCM mode"),
+        )),
+    }
+}
+
+fn audio_part(audio: Option<&PcmSetup>) -> Result<(String, String)> {
+    let Some(pcm) = audio else {
+        return Ok((String::new(), String::new()));
+    };
+    let codec = ",\"audio\":\"PCM\"".to_string();
+    let info = format!(
+        concat!(
+            "\"pcmInfo\":{{\"channelMode\":\"{mode}\",\"format\":\"S16LE\",",
+            "\"sampleRate\":{khz},\"bitsPerSample\":16,\"layout\":\"interleaved\"}},"
+        ),
+        mode = pcm_channel_mode(pcm.channels)?,
+        khz = f64::from(pcm.sample_rate) / 1000.0,
+    );
+    Ok((codec, info))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadSetup {
     pub app_id: String,
@@ -38,6 +90,7 @@ pub struct LoadSetup {
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
+    pub audio: Option<PcmSetup>,
 }
 
 fn escape(text: &str) -> String {
@@ -57,15 +110,16 @@ fn escape(text: &str) -> String {
 
 pub fn load_payload(setup: &LoadSetup) -> Result<String> {
     let codec = codec_name(&setup.codec)?;
+    let (audio_codec, audio_info) = audio_part(setup.audio.as_ref())?;
     Ok(format!(
         concat!(
             "{{\"args\":[{{\"mediaTransportType\":\"BUFFERSTREAM\",\"option\":{{",
             "\"appId\":\"{app}\",\"windowId\":\"{window}\",",
             "\"externalStreamingInfo\":{{\"contents\":{{",
-            "\"codec\":{{\"video\":\"{codec}\"}},",
+            "\"codec\":{{\"video\":\"{codec}\"{audio_codec}}},{audio_info}",
             "\"esInfo\":{{\"pauseAtDecodeTime\":true,\"ptsToDecode\":0,\"seperatedPTS\":true}},",
             "\"format\":\"RAW\",\"provider\":\"Chrome\"}},",
-            "\"streamQualityInfo\":true,",
+            "\"streamQualityInfo\":true,\"audioSync\":{audio_sync},",
             "\"bufferingCtrInfo\":{{\"bufferMaxLevel\":0,\"bufferMinLevel\":0,\"preBufferByte\":0,",
             "\"qBufferLevelAudio\":0,\"qBufferLevelVideo\":0,",
             "\"srcBufferLevelAudio\":{{\"minimum\":1,\"maximum\":{audio_max}}},",
@@ -76,6 +130,9 @@ pub fn load_payload(setup: &LoadSetup) -> Result<String> {
         app = escape(&setup.app_id),
         window = escape(&setup.window),
         codec = codec,
+        audio_codec = audio_codec,
+        audio_info = audio_info,
+        audio_sync = setup.audio.is_some(),
         audio_max = SOURCE_BUFFER_AUDIO_MAX,
         video_max = source_buffer_video_max(setup.width, setup.height),
         width = setup.width,
@@ -83,8 +140,11 @@ pub fn load_payload(setup: &LoadSetup) -> Result<String> {
     ))
 }
 
-pub fn feed_payload(addr: usize, size: usize, pts_ns: u64) -> String {
-    format!("{{\"bufferAddr\":\"{addr:#x}\",\"bufferSize\":{size},\"pts\":{pts_ns},\"esData\":1}}")
+pub fn feed_payload(addr: usize, size: usize, pts_ns: u64, stream: Stream) -> String {
+    format!(
+        "{{\"bufferAddr\":\"{addr:#x}\",\"bufferSize\":{size},\"pts\":{pts_ns},\"esData\":{}}}",
+        stream.es_data()
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,7 +243,50 @@ mod tests {
             codec,
             width: 1280,
             height: 720,
+            audio: None,
         }
+    }
+
+    #[test]
+    fn a_load_with_audio_names_pcm_and_asks_the_platform_to_sync_it() {
+        let mut s = setup(Codec::Hevc);
+        s.audio = Some(PcmSetup {
+            sample_rate: 48_000,
+            channels: 2,
+        });
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"PCM\"}"));
+        assert!(text.contains(concat!(
+            "\"pcmInfo\":{\"channelMode\":\"stereo\",\"format\":\"S16LE\",",
+            "\"sampleRate\":48,\"bitsPerSample\":16,\"layout\":\"interleaved\"}"
+        )));
+        assert!(text.contains("\"audioSync\":true"));
+    }
+
+    #[test]
+    fn a_video_only_load_has_no_audio_and_no_audio_sync() {
+        let text = load_payload(&setup(Codec::Hevc)).unwrap();
+        assert!(text.contains("\"codec\":{\"video\":\"H265\"}"));
+        assert!(!text.contains("pcmInfo"));
+        assert!(text.contains("\"audioSync\":false"));
+    }
+
+    #[test]
+    fn pcm_channel_counts_the_platform_cannot_name_are_refused() {
+        assert_eq!(pcm_channel_mode(6).unwrap(), "6-channel");
+        assert!(pcm_channel_mode(8).is_err());
+        let mut s = setup(Codec::Hevc);
+        s.audio = Some(PcmSetup {
+            sample_rate: 48_000,
+            channels: 8,
+        });
+        assert!(load_payload(&s).is_err());
+    }
+
+    #[test]
+    fn audio_chunks_are_fed_as_the_second_elementary_stream() {
+        assert!(feed_payload(0x10, 4, 0, Stream::Audio).ends_with("\"esData\":2}"));
+        assert!(feed_payload(0x10, 4, 0, Stream::Video).ends_with("\"esData\":1}"));
     }
 
     #[test]
@@ -308,7 +411,7 @@ mod tests {
     #[test]
     fn the_feed_payload_carries_address_size_and_nanosecond_pts() {
         assert_eq!(
-            feed_payload(0x1000, 27180, 5_005_000),
+            feed_payload(0x1000, 27180, 5_005_000, Stream::Video),
             "{\"bufferAddr\":\"0x1000\",\"bufferSize\":27180,\"pts\":5005000,\"esData\":1}"
         );
     }

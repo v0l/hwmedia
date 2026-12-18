@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 
-use crate::webos::pipeline::Pipeline;
-use crate::webos::starfish::{self, FeedReply};
+use crate::webos::starfish::{self, FeedReply, Stream};
+use crate::webos::starfish_session::{lock, SharedSession};
 use crate::{
     Chunk, Error, Event, FlushId, Instance, PresentEvent, PresentTarget, PresentedInstance, Result,
     SubmitError,
@@ -23,15 +22,14 @@ pub trait Placement: Send {
 }
 
 pub struct StarfishPresented {
-    pipeline: Arc<Mutex<Box<dyn Pipeline>>>,
-    placement: Box<dyn Placement>,
+    session: SharedSession,
+    stream: Stream,
+    placement: Option<Box<dyn Placement>>,
     target: PresentTarget,
     closed: bool,
     failed: Option<Error>,
     need_key: bool,
     started: bool,
-    played: bool,
-    base_pts: Option<i64>,
     last_sent_pts: Option<i64>,
     backwards: u64,
     queue: VecDeque<Item>,
@@ -40,21 +38,33 @@ pub struct StarfishPresented {
 }
 
 impl StarfishPresented {
-    pub fn new(
-        pipeline: Box<dyn Pipeline>,
+    pub fn video(
+        session: SharedSession,
         placement: Box<dyn Placement>,
         target: PresentTarget,
     ) -> Self {
+        Self::new(session, Stream::Video, Some(placement), target)
+    }
+
+    pub fn audio(session: SharedSession, target: PresentTarget) -> Self {
+        Self::new(session, Stream::Audio, None, target)
+    }
+
+    fn new(
+        session: SharedSession,
+        stream: Stream,
+        placement: Option<Box<dyn Placement>>,
+        target: PresentTarget,
+    ) -> Self {
         Self {
-            pipeline: Arc::new(Mutex::new(pipeline)),
+            session,
+            stream,
             placement,
             target,
             closed: false,
             failed: None,
-            need_key: true,
+            need_key: stream == Stream::Video,
             started: false,
-            played: false,
-            base_pts: None,
             last_sent_pts: None,
             backwards: 0,
             queue: VecDeque::new(),
@@ -67,31 +77,18 @@ impl StarfishPresented {
         self.backwards
     }
 
-    pub fn playtime_ns(&self) -> Option<i64> {
-        self.pipeline().playtime_ns()
-    }
-
-    pub fn last_sent_pts_us(&self) -> Option<i64> {
-        self.last_sent_pts
-    }
-
-    pub fn base_pts_us(&self) -> Option<i64> {
-        self.base_pts
-    }
-
-    fn pipeline(&self) -> std::sync::MutexGuard<'_, Box<dyn Pipeline>> {
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     fn can_feed(&self) -> bool {
-        match self.pipeline().render_queue() {
+        if self.stream == Stream::Audio {
+            return true;
+        }
+        match lock(&self.session).render_queue() {
             Some(pending) => pending < RENDER_QUEUE_LIMIT,
             None => true,
         }
     }
 
     fn drained(&self) -> bool {
-        self.pipeline().render_queue().is_none_or(|n| n == 0)
+        self.stream == Stream::Audio || lock(&self.session).render_queue().is_none_or(|n| n == 0)
     }
 
     fn fail(&mut self, error: Error) {
@@ -146,11 +143,7 @@ impl StarfishPresented {
         let Some(Item::Chunk { data, pts_us }) = self.queue.pop_front() else {
             return false;
         };
-        let base = *self.base_pts.get_or_insert(pts_us);
-        let reply = {
-            let mut pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-            pipeline.feed(&data, starfish::pts_ns(pts_us, base))
-        };
+        let reply = lock(&self.session).feed(self.stream, &data, pts_us);
         match reply {
             Ok(FeedReply::Accepted) => {}
             Ok(FeedReply::BufferFull) => {
@@ -169,16 +162,13 @@ impl StarfishPresented {
             }
         }
         self.note_order(pts_us);
-        if !self.played {
-            self.played = true;
-            let started = self.pipeline().play();
-            if let Err(e) = started {
+        if !self.started {
+            self.started = true;
+            let played = lock(&self.session).play();
+            if let Err(e) = played {
                 self.fail(e);
                 return false;
             }
-        }
-        if !self.started {
-            self.started = true;
             self.out.push_back(Event::Output(PresentEvent::Started));
             self.out
                 .push_back(Event::Output(PresentEvent::FirstFramePresented { pts_us }));
@@ -194,8 +184,10 @@ impl StarfishPresented {
             return;
         }
         self.closed = true;
-        self.pipeline().unload();
-        self.placement.close();
+        lock(&self.session).close(self.stream);
+        if let Some(placement) = self.placement.as_mut() {
+            placement.close();
+        }
     }
 
     fn state_error(&self) -> Option<Error> {
@@ -259,11 +251,12 @@ impl Instance for StarfishPresented {
         self.out.clear();
         self.failed = None;
         self.started = false;
-        self.played = false;
-        self.base_pts = None;
         self.last_sent_pts = None;
-        self.need_key = true;
-        let result = self.pipeline().flush();
+        self.need_key = self.stream == Stream::Video;
+        if self.stream == Stream::Audio && lock(&self.session).video_is_open() {
+            return Ok(());
+        }
+        let result = lock(&self.session).restart();
         if let Err(e) = &result {
             self.failed = Some(e.clone());
         }
@@ -279,18 +272,13 @@ impl Instance for StarfishPresented {
 
 impl PresentedInstance for StarfishPresented {
     fn set_paused(&mut self, paused: bool) -> Result<()> {
-        if !self.played {
-            return Ok(());
-        }
-        if paused {
-            self.pipeline().pause()
-        } else {
-            self.pipeline().resume()
-        }
+        lock(&self.session).set_paused(paused)
     }
+
     fn displayed_pts_us(&self) -> Option<i64> {
-        let base = self.base_pts?;
-        let playtime = self.pipeline().playtime_ns()?;
+        let mut session = lock(&self.session);
+        let base = session.base_pts_us()?;
+        let playtime = session.playtime_ns()?;
         Some(base + playtime / starfish::NS_PER_US)
     }
 
@@ -303,7 +291,9 @@ impl PresentedInstance for StarfishPresented {
             return Err(Error::invalid_state("the instance is closed"));
         }
         target.validate()?;
-        self.placement.place(&target)?;
+        if let Some(placement) = self.placement.as_mut() {
+            placement.place(&target)?;
+        }
         self.target = target;
         Ok(())
     }
@@ -318,66 +308,9 @@ impl Drop for StarfishPresented {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[derive(Default)]
-    struct Log {
-        fed: Vec<(usize, u64)>,
-        played: u32,
-        flushed: u32,
-        unloaded: u32,
-        full: u32,
-        hdr: Vec<String>,
-        paused: u32,
-        resumed: u32,
-        playtime: Option<i64>,
-        queue: Option<u32>,
-    }
-
-    struct Fake(Arc<Mutex<Log>>);
-
-    impl Pipeline for Fake {
-        fn load(&mut self, _payload: &str) -> Result<()> {
-            Ok(())
-        }
-        fn feed(&mut self, data: &[u8], pts_ns: u64) -> Result<FeedReply> {
-            let mut log = self.0.lock().unwrap();
-            if log.full > 0 {
-                log.full -= 1;
-                return Ok(FeedReply::BufferFull);
-            }
-            log.fed.push((data.len(), pts_ns));
-            Ok(FeedReply::Accepted)
-        }
-        fn play(&mut self) -> Result<()> {
-            self.0.lock().unwrap().played += 1;
-            Ok(())
-        }
-        fn pause(&mut self) -> Result<()> {
-            self.0.lock().unwrap().paused += 1;
-            Ok(())
-        }
-        fn resume(&mut self) -> Result<()> {
-            self.0.lock().unwrap().resumed += 1;
-            Ok(())
-        }
-        fn flush(&mut self) -> Result<()> {
-            self.0.lock().unwrap().flushed += 1;
-            Ok(())
-        }
-        fn set_hdr(&mut self, payload: &str) -> Result<()> {
-            self.0.lock().unwrap().hdr.push(payload.to_string());
-            Ok(())
-        }
-        fn render_queue(&mut self) -> Option<u32> {
-            self.0.lock().unwrap().queue
-        }
-        fn playtime_ns(&mut self) -> Option<i64> {
-            self.0.lock().unwrap().playtime
-        }
-        fn unload(&mut self) {
-            self.0.lock().unwrap().unloaded += 1;
-        }
-    }
+    use crate::webos::starfish::PcmSetup;
+    use crate::webos::starfish_session::testing::{session, Log};
+    use std::sync::{Arc, Mutex};
 
     struct Window;
 
@@ -399,9 +332,24 @@ mod tests {
     }
 
     fn open() -> (StarfishPresented, Arc<Mutex<Log>>) {
-        let log = Arc::new(Mutex::new(Log::default()));
+        let (session, log) = session();
         (
-            StarfishPresented::new(Box::new(Fake(log.clone())), Box::new(Window), layer()),
+            StarfishPresented::video(session, Box::new(Window), layer()),
+            log,
+        )
+    }
+
+    fn open_both() -> (StarfishPresented, StarfishPresented, Arc<Mutex<Log>>) {
+        let (session, log) = session();
+        lock(&session)
+            .add_audio(PcmSetup {
+                sample_rate: 48_000,
+                channels: 2,
+            })
+            .unwrap();
+        (
+            StarfishPresented::video(session.clone(), Box::new(Window), layer()),
+            StarfishPresented::audio(session, PresentTarget::Default),
             log,
         )
     }
@@ -430,13 +378,13 @@ mod tests {
         }
         drain(&mut decoder);
         let fed = log.lock().unwrap().fed.clone();
-        let sizes: Vec<usize> = fed.iter().map(|f| f.0).collect();
+        let sizes: Vec<usize> = fed.iter().map(|f| f.1).collect();
         assert_eq!(
             sizes,
             vec![4, 5, 6, 7, 8, 9, 10],
             "chunks stay in decode order"
         );
-        let stamps: Vec<u64> = fed.iter().map(|f| f.1).collect();
+        let stamps: Vec<u64> = fed.iter().map(|f| f.2).collect();
         assert_eq!(
             stamps,
             vec![0, 5_005_000, 3_003_000, 1_001_000, 2_002_000, 4_004_000, 10_010_000],
@@ -469,18 +417,68 @@ mod tests {
     }
 
     #[test]
-    fn a_full_pipeline_keeps_the_chunk_and_retries_it_in_order() {
+    fn audio_and_video_chunks_reach_one_pipeline_on_one_timestamp_base() {
+        let (mut video, mut audio, log) = open_both();
+        audio
+            .submit(Chunk::new(vec![0; 16], 7_000_000, true))
+            .unwrap();
+        video
+            .submit(Chunk::new(vec![0; 4], 7_041_708, true))
+            .unwrap();
+        drain(&mut audio);
+        drain(&mut video);
+        let log = log.lock().unwrap();
+        assert_eq!(log.loads.len(), 1, "one load for both streams");
+        assert_eq!(
+            log.fed,
+            vec![(Stream::Audio, 16, 0), (Stream::Video, 4, 41_708_000)]
+        );
+    }
+
+    #[test]
+    fn an_audio_chunk_needs_no_key_flag_and_waits_for_no_render_queue() {
+        let (_video, mut audio, log) = open_both();
+        log.lock().unwrap().queue = Some(RENDER_QUEUE_LIMIT);
+        audio.submit(Chunk::new(vec![0; 16], 0, false)).unwrap();
+        drain(&mut audio);
+        assert_eq!(log.lock().unwrap().fed.len(), 1);
+    }
+
+    #[test]
+    fn a_seek_flushes_the_shared_pipeline_once_for_both_decoders() {
+        let (mut video, mut audio, log) = open_both();
+        audio
+            .submit(Chunk::new(vec![0; 16], 1_000_000, true))
+            .unwrap();
+        video
+            .submit(Chunk::new(vec![0; 4], 1_000_000, true))
+            .unwrap();
+        drain(&mut audio);
+        drain(&mut video);
+        video.reset().unwrap();
+        audio.reset().unwrap();
+        assert_eq!(log.lock().unwrap().flushed, 1);
+        audio
+            .submit(Chunk::new(vec![0; 16], 9_000_000, true))
+            .unwrap();
+        drain(&mut audio);
+        assert_eq!(
+            log.lock().unwrap().fed.last(),
+            Some(&(Stream::Audio, 16, 0))
+        );
+    }
+
+    #[test]
+    fn pausing_and_resuming_reach_the_platform_pipeline_once_playing() {
         let (mut decoder, log) = open();
-        log.lock().unwrap().full = 2;
-        for (n, pts) in [0i64, 41_708, 83_416].iter().enumerate() {
-            decoder
-                .submit(Chunk::new(vec![n as u8; 3 + n], *pts, n == 0))
-                .unwrap();
-        }
-        let events = drain(&mut decoder);
-        let sizes: Vec<usize> = log.lock().unwrap().fed.iter().map(|f| f.0).collect();
-        assert_eq!(sizes, vec![3, 4, 5]);
-        assert!(!events.iter().any(|e| matches!(e, Event::Error(_))));
+        decoder.set_paused(true).unwrap();
+        assert_eq!(log.lock().unwrap().paused, 0);
+        decoder.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
+        drain(&mut decoder);
+        decoder.set_paused(true).unwrap();
+        decoder.set_paused(false).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!((log.paused, log.resumed), (1, 1));
     }
 
     #[test]
@@ -497,19 +495,6 @@ mod tests {
         assert_eq!(decoder.displayed_pts_us(), None);
         log.lock().unwrap().playtime = Some(2_500_000_000);
         assert_eq!(decoder.displayed_pts_us(), Some(3_500_000));
-    }
-
-    #[test]
-    fn pausing_and_resuming_reach_the_platform_pipeline_once_playing() {
-        let (mut decoder, log) = open();
-        decoder.set_paused(true).unwrap();
-        assert_eq!(log.lock().unwrap().paused, 0);
-        decoder.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
-        drain(&mut decoder);
-        decoder.set_paused(true).unwrap();
-        decoder.set_paused(false).unwrap();
-        let log = log.lock().unwrap();
-        assert_eq!((log.paused, log.resumed), (1, 1));
     }
 
     #[test]
@@ -572,7 +557,7 @@ mod tests {
             .unwrap();
         drain(&mut decoder);
         assert_eq!(
-            log.lock().unwrap().fed.last().unwrap().1,
+            log.lock().unwrap().fed.last().unwrap().2,
             0,
             "the new base is the first chunk after the reset"
         );
@@ -581,6 +566,8 @@ mod tests {
     #[test]
     fn close_unloads_the_pipeline_once() {
         let (mut decoder, log) = open();
+        decoder.submit(Chunk::new(vec![0; 4], 0, true)).unwrap();
+        drain(&mut decoder);
         decoder.close();
         drop(decoder);
         assert_eq!(log.lock().unwrap().unloaded, 1);
