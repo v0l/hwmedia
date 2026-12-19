@@ -117,6 +117,8 @@ impl WebosBackend {
             ));
         };
         let size = (config.decoder.width, config.decoder.height);
+        starfish::codec_name(&config.decoder.codec)?;
+        let api = StarfishApi::open()?;
         let (placement, window_id) = match window {
             Some(id) => (StarfishPlacement::caller_owned(size), id.clone()),
             None => {
@@ -136,7 +138,6 @@ impl WebosBackend {
             audio: None,
         };
         starfish::load_payload(&setup)?;
-        let api = StarfishApi::open()?;
         let hdr = config
             .decoder
             .hdr
