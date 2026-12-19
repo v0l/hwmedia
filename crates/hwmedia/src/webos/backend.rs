@@ -42,6 +42,7 @@ pub struct WebosBackend {
     release: Option<String>,
     starfish_refusal: std::sync::Mutex<Option<Error>>,
     starfish_session: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Session>>>,
+    starfish_present: std::sync::OnceLock<bool>,
 }
 
 pub fn webos_release() -> Option<String> {
@@ -90,6 +91,7 @@ impl WebosBackend {
             release: webos_release(),
             starfish_refusal: std::sync::Mutex::new(None),
             starfish_session: std::sync::Mutex::new(std::sync::Weak::new()),
+            starfish_present: std::sync::OnceLock::new(),
         })
     }
 
@@ -100,6 +102,16 @@ impl WebosBackend {
             s.video_is_open() && !s.is_loaded() && !s.has_audio()
         };
         open.then_some(session)
+    }
+
+    fn starfish_takes_audio(&self) -> bool {
+        if std::env::var(PIPELINE_ENV).as_deref() == Ok("ndl") {
+            return false;
+        }
+        self.waiting_starfish_session().is_some()
+            || *self
+                .starfish_present
+                .get_or_init(crate::webos::pipeline::library_present)
     }
 
     pub fn starfish_refusal(&self) -> Option<Error> {
@@ -227,7 +239,7 @@ impl Backend for WebosBackend {
                 caps.entries.push(self.video_entry(Codec::Av1, 3840, 2160));
                 caps.entries
                     .push(self.audio_entry(Codec::Opus, &V2_OPUS_RATES, 6));
-                if self.waiting_starfish_session().is_some() {
+                if self.starfish_takes_audio() {
                     for format in AudioFormat::ALL {
                         let rates: &[u32] = if format.is_bitstream() {
                             &starfish::DOLBY_SAMPLE_RATES

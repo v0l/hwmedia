@@ -184,6 +184,14 @@ fn candidates() -> Vec<String> {
     LIBRARY_NAMES.iter().map(|s| s.to_string()).collect()
 }
 
+pub fn library_present() -> bool {
+    candidates().iter().any(|name| {
+        unsafe { Library::new(name) }.is_ok_and(|lib| {
+            sym::<LoadFn>(&lib, "_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_PvES2_").is_ok()
+        })
+    })
+}
+
 impl StarfishApi {
     pub fn open() -> Result<Self> {
         let mut last = None;

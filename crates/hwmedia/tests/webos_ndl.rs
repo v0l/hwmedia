@@ -150,6 +150,22 @@ fn probe_on_a_normal_box_is_a_clean_error_and_the_default_backend_is_empty() {
 }
 
 #[test]
+fn the_starfish_audio_formats_are_listed_only_where_its_library_loads() {
+    let _g = serial();
+    std::env::set_var("HWMEDIA_WEBOS_STARFISH", "/nonexistent/libplayerAPIs.so.1");
+    let v2 = WebosBackend::with_library(&build(Flavor::V2)).unwrap();
+    let caps = v2.capabilities();
+    for name in ["pcm_s16le", "ac3", "eac3"] {
+        assert!(
+            !caps.can_present(Media::Audio, &Codec::Other(name.into())),
+            "{name} offered with no Starfish library"
+        );
+    }
+    assert!(caps.can_present(Media::Audio, &Codec::Opus));
+    std::env::remove_var("HWMEDIA_WEBOS_STARFISH");
+}
+
+#[test]
 fn capability_tables_differ_per_abi_and_never_offer_frames() {
     let _g = serial();
     let v1 = WebosBackend::with_library(&build(Flavor::V1)).unwrap();
