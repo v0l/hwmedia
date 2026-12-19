@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::webos::pipeline::Pipeline;
-use crate::webos::starfish::{self, FeedReply, LoadSetup, PcmSetup, Stream};
+use crate::webos::starfish::{self, FeedReply, LoadSetup, Stream, StreamAudio};
 use crate::{Error, Result};
 
 pub struct Session {
@@ -39,7 +39,7 @@ impl Session {
         }))
     }
 
-    pub fn add_audio(&mut self, pcm: PcmSetup) -> Result<()> {
+    pub fn add_audio(&mut self, audio: StreamAudio) -> Result<()> {
         if self.audio_open {
             return Err(Error::invalid_state(
                 "one presented audio decoder is already open on this pipeline",
@@ -50,8 +50,8 @@ impl Session {
                 "the Starfish media pipeline is already loaded without audio, open the audio decoder before the first video chunk",
             ));
         }
-        starfish::pcm_channel_mode(pcm.channels)?;
-        self.setup.audio = Some(pcm);
+        audio.validate()?;
+        self.setup.audio = Some(audio);
         self.audio_open = true;
         Ok(())
     }
@@ -228,7 +228,8 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    const STEREO: PcmSetup = PcmSetup {
+    const STEREO: StreamAudio = StreamAudio {
+        format: starfish::AudioFormat::Pcm,
         sample_rate: 48_000,
         channels: 2,
     };

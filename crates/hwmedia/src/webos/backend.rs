@@ -10,7 +10,7 @@ use crate::webos::ffi::{Abi, Api};
 use crate::webos::instance::{audio_config_of, Kind, WebosPresented};
 use crate::webos::pipeline::StarfishApi;
 use crate::webos::session::{AudioSetup, Shared, VideoSetup};
-use crate::webos::starfish::{self, LoadSetup, PcmSetup};
+use crate::webos::starfish::{self, AudioFormat, LoadSetup, StreamAudio};
 use crate::webos::starfish_instance::StarfishPresented;
 use crate::webos::starfish_session::{lock, Session, SharedSession};
 use crate::webos::starfish_window::StarfishPlacement;
@@ -228,11 +228,18 @@ impl Backend for WebosBackend {
                 caps.entries
                     .push(self.audio_entry(Codec::Opus, &V2_OPUS_RATES, 6));
                 if self.waiting_starfish_session().is_some() {
-                    caps.entries.push(self.audio_entry(
-                        Codec::Other(starfish::PCM_CODEC.into()),
-                        &[],
-                        STARFISH_PCM_MAX_CHANNELS,
-                    ));
+                    for format in AudioFormat::ALL {
+                        let rates: &[u32] = if format.is_bitstream() {
+                            &starfish::DOLBY_SAMPLE_RATES
+                        } else {
+                            &[]
+                        };
+                        caps.entries.push(self.audio_entry(
+                            format.codec(),
+                            rates,
+                            format.max_channels().unwrap_or(STARFISH_PCM_MAX_CHANNELS),
+                        ));
+                    }
                 }
             }
         }
@@ -291,13 +298,14 @@ impl Backend for WebosBackend {
     ) -> Result<Box<PresentedAudioDecoder>> {
         self.capabilities()
             .check(Media::Audio, Direction::Decode, &config)?;
-        if config.decoder.codec == Codec::Other(starfish::PCM_CODEC.into()) {
+        if let Some(format) = AudioFormat::of(&config.decoder.codec) {
             let session = self.waiting_starfish_session().ok_or_else(|| {
                 Error::invalid_state(
-                    "PCM audio joins the Starfish video pipeline: open the video decoder first and the audio decoder before the first video chunk",
+                    "audio joins the Starfish video pipeline: open the video decoder first and the audio decoder before the first video chunk",
                 )
             })?;
-            lock(&session).add_audio(PcmSetup {
+            lock(&session).add_audio(StreamAudio {
+                format,
                 sample_rate: config.decoder.sample_rate,
                 channels: config.decoder.channels,
             })?;

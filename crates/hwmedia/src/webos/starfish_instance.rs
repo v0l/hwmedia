@@ -309,7 +309,7 @@ impl Drop for StarfishPresented {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::webos::starfish::PcmSetup;
+    use crate::webos::starfish::{AudioFormat, StreamAudio};
     use crate::webos::starfish_session::testing::{session, Log};
     use std::sync::{Arc, Mutex};
 
@@ -343,7 +343,8 @@ mod tests {
     fn open_both() -> (StarfishPresented, StarfishPresented, Arc<Mutex<Log>>) {
         let (session, log) = session();
         lock(&session)
-            .add_audio(PcmSetup {
+            .add_audio(StreamAudio {
+                format: AudioFormat::Pcm,
                 sample_rate: 48_000,
                 channels: 2,
             })

@@ -33,11 +33,80 @@ pub fn codec_name(codec: &Codec) -> Result<&'static str> {
 
 pub const PCM_CODEC: &str = "pcm_s16le";
 pub const PCM_BYTES_PER_SAMPLE: usize = 2;
+pub const AC3_CODEC: &str = "ac3";
+pub const EAC3_CODEC: &str = "eac3";
+pub const AC3_MAX_CHANNELS: u16 = 6;
+pub const EAC3_MAX_CHANNELS: u16 = 8;
+pub const DOLBY_SAMPLE_RATES: [u32; 3] = [32_000, 44_100, 48_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PcmSetup {
+pub enum AudioFormat {
+    Pcm,
+    Ac3,
+    Eac3,
+}
+
+impl AudioFormat {
+    pub const ALL: [AudioFormat; 3] = [AudioFormat::Pcm, AudioFormat::Ac3, AudioFormat::Eac3];
+
+    pub fn codec(self) -> Codec {
+        Codec::Other(
+            match self {
+                AudioFormat::Pcm => PCM_CODEC,
+                AudioFormat::Ac3 => AC3_CODEC,
+                AudioFormat::Eac3 => EAC3_CODEC,
+            }
+            .into(),
+        )
+    }
+
+    pub fn of(codec: &Codec) -> Option<AudioFormat> {
+        AudioFormat::ALL.into_iter().find(|f| f.codec() == *codec)
+    }
+
+    pub fn is_bitstream(self) -> bool {
+        self != AudioFormat::Pcm
+    }
+
+    pub fn max_channels(self) -> Option<u16> {
+        match self {
+            AudioFormat::Pcm => None,
+            AudioFormat::Ac3 => Some(AC3_MAX_CHANNELS),
+            AudioFormat::Eac3 => Some(EAC3_MAX_CHANNELS),
+        }
+    }
+
+    fn pipeline_name(self) -> &'static str {
+        match self {
+            AudioFormat::Pcm => "PCM",
+            AudioFormat::Ac3 => "AC3",
+            AudioFormat::Eac3 => "AC3 PLUS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamAudio {
+    pub format: AudioFormat,
     pub sample_rate: u32,
     pub channels: u16,
+}
+
+impl StreamAudio {
+    pub fn validate(&self) -> Result<()> {
+        match self.format.max_channels() {
+            None => pcm_channel_mode(self.channels).map(|_| ()),
+            Some(max) if self.channels > max => Err(Error::unsupported(
+                Layer::Backend,
+                format!(
+                    "{} carries up to {max} channels and the stream has {}",
+                    self.format.pipeline_name(),
+                    self.channels
+                ),
+            )),
+            Some(_) => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,19 +136,28 @@ pub fn pcm_channel_mode(channels: u16) -> Result<&'static str> {
     }
 }
 
-fn audio_part(audio: Option<&PcmSetup>) -> Result<(String, String)> {
-    let Some(pcm) = audio else {
+fn audio_part(audio: Option<&StreamAudio>) -> Result<(String, String)> {
+    let Some(audio) = audio else {
         return Ok((String::new(), String::new()));
     };
-    let codec = ",\"audio\":\"PCM\"".to_string();
-    let info = format!(
-        concat!(
-            "\"pcmInfo\":{{\"channelMode\":\"{mode}\",\"format\":\"S16LE\",",
-            "\"sampleRate\":{khz},\"bitsPerSample\":16,\"layout\":\"interleaved\"}},"
+    audio.validate()?;
+    let codec = format!(",\"audio\":\"{}\"", audio.format.pipeline_name());
+    let khz = f64::from(audio.sample_rate) / 1000.0;
+    let info = match audio.format {
+        AudioFormat::Pcm => format!(
+            concat!(
+                "\"pcmInfo\":{{\"channelMode\":\"{mode}\",\"format\":\"S16LE\",",
+                "\"sampleRate\":{khz},\"bitsPerSample\":16,\"layout\":\"interleaved\"}},"
+            ),
+            mode = pcm_channel_mode(audio.channels)?,
+            khz = khz,
         ),
-        mode = pcm_channel_mode(pcm.channels)?,
-        khz = f64::from(pcm.sample_rate) / 1000.0,
-    );
+        AudioFormat::Ac3 => String::new(),
+        AudioFormat::Eac3 => format!(
+            "\"ac3PlusInfo\":{{\"channels\":{},\"frequency\":{khz}}},",
+            audio.channels
+        ),
+    };
     Ok((codec, info))
 }
 
@@ -90,7 +168,7 @@ pub struct LoadSetup {
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
-    pub audio: Option<PcmSetup>,
+    pub audio: Option<StreamAudio>,
 }
 
 fn escape(text: &str) -> String {
@@ -250,7 +328,8 @@ mod tests {
     #[test]
     fn a_load_with_audio_names_pcm_and_asks_the_platform_to_sync_it() {
         let mut s = setup(Codec::Hevc);
-        s.audio = Some(PcmSetup {
+        s.audio = Some(StreamAudio {
+            format: AudioFormat::Pcm,
             sample_rate: 48_000,
             channels: 2,
         });
@@ -276,11 +355,58 @@ mod tests {
         assert_eq!(pcm_channel_mode(6).unwrap(), "6-channel");
         assert!(pcm_channel_mode(8).is_err());
         let mut s = setup(Codec::Hevc);
-        s.audio = Some(PcmSetup {
+        s.audio = Some(StreamAudio {
+            format: AudioFormat::Pcm,
             sample_rate: 48_000,
             channels: 8,
         });
         assert!(load_payload(&s).is_err());
+    }
+
+    #[test]
+    fn a_dolby_bitstream_is_loaded_under_the_pipeline_name_with_its_channels_and_rate() {
+        let mut s = setup(Codec::Hevc);
+        s.audio = Some(StreamAudio {
+            format: AudioFormat::Eac3,
+            sample_rate: 48_000,
+            channels: 6,
+        });
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"AC3 PLUS\"}"));
+        assert!(text.contains("\"ac3PlusInfo\":{\"channels\":6,\"frequency\":48},\"esInfo\""));
+        assert!(text.contains("\"audioSync\":true"));
+        assert!(!text.contains("pcmInfo"));
+        s.audio = Some(StreamAudio {
+            format: AudioFormat::Ac3,
+            sample_rate: 44_100,
+            channels: 6,
+        });
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"AC3\"},\"esInfo\""));
+    }
+
+    #[test]
+    fn every_audio_format_maps_to_one_codec_and_back_and_refuses_too_many_channels() {
+        for format in AudioFormat::ALL {
+            assert_eq!(AudioFormat::of(&format.codec()), Some(format));
+            assert_eq!(format.is_bitstream(), format.max_channels().is_some());
+            if let Some(max) = format.max_channels() {
+                let over = StreamAudio {
+                    format,
+                    sample_rate: 48_000,
+                    channels: max + 1,
+                };
+                let why = over.validate().unwrap_err().to_string();
+                assert!(why.contains(&format!("up to {max} channels")), "{why}");
+                assert!(StreamAudio {
+                    channels: max,
+                    ..over
+                }
+                .validate()
+                .is_ok());
+            }
+        }
+        assert_eq!(AudioFormat::of(&Codec::Aac), None);
     }
 
     #[test]
