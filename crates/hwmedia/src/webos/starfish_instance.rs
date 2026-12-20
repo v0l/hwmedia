@@ -343,11 +343,7 @@ mod tests {
     fn open_both() -> (StarfishPresented, StarfishPresented, Arc<Mutex<Log>>) {
         let (session, log) = session();
         lock(&session)
-            .add_audio(StreamAudio {
-                format: AudioFormat::Pcm,
-                sample_rate: 48_000,
-                channels: 2,
-            })
+            .add_audio(StreamAudio::new(AudioFormat::Pcm, 48_000, 2))
             .unwrap();
         (
             StarfishPresented::video(session.clone(), Box::new(Window), layer()),

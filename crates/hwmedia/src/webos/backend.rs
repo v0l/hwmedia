@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use crate::{
-    Backend, Capabilities, ClockOwner, Codec, CodecCaps, Direction, Error, Implementation, Layer,
-    Media, OutputModes, PresentCaps, PresentTarget, PresentTargetKind, PresentedAudioDecoder,
-    PresentedAudioDecoderConfig, PresentedVideoDecoder, PresentedVideoDecoderConfig, Result,
+    Backend, Capabilities, Codec, Direction, Error, Layer, Media, PresentTarget,
+    PresentedAudioDecoder, PresentedAudioDecoderConfig, PresentedVideoDecoder,
+    PresentedVideoDecoderConfig, Result,
 };
 
+use crate::webos::device::{self, DeviceReading};
 use crate::webos::ffi::{Abi, Api};
 use crate::webos::instance::{audio_config_of, Kind, WebosPresented};
+use crate::webos::offer;
 use crate::webos::pipeline::StarfishApi;
 use crate::webos::session::{AudioSetup, Shared, VideoSetup};
 use crate::webos::starfish::{self, AudioFormat, LoadSetup, StreamAudio};
@@ -27,7 +29,10 @@ const V1_SAMPLE_RATES: [u32; 11] = [
 const V2_OPUS_RATES: [u32; 8] = [8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
 
 pub const PIPELINE_ENV: &str = "HWMEDIA_WEBOS_PIPELINE";
-const STARFISH_PCM_MAX_CHANNELS: u16 = 6;
+const NDL_OPUS_CHANNELS: u16 = 6;
+const NDL_V1_MAX_WIDTH: u32 = 1920;
+const NDL_V1_MAX_HEIGHT: u32 = 1080;
+const NDL_V1_AAC_CHANNELS: u16 = 2;
 
 static LAST_STARFISH_REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -43,6 +48,7 @@ pub struct WebosBackend {
     starfish_refusal: std::sync::Mutex<Option<Error>>,
     starfish_session: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Session>>>,
     starfish_present: std::sync::OnceLock<bool>,
+    device: std::sync::OnceLock<DeviceReading>,
 }
 
 pub fn webos_release() -> Option<String> {
@@ -92,6 +98,7 @@ impl WebosBackend {
             starfish_refusal: std::sync::Mutex::new(None),
             starfish_session: std::sync::Mutex::new(std::sync::Weak::new()),
             starfish_present: std::sync::OnceLock::new(),
+            device: std::sync::OnceLock::new(),
         })
     }
 
@@ -148,6 +155,7 @@ impl WebosBackend {
             width: config.decoder.width,
             height: config.decoder.height,
             audio: None,
+            dolby_vision: self.dolby_vision_for(&config.decoder),
         };
         starfish::load_payload(&setup)?;
         let hdr = config
@@ -181,39 +189,35 @@ impl WebosBackend {
         self.shared.api.multichannel_pcm_callback
     }
 
-    fn video_entry(&self, codec: Codec, width: u32, height: u32) -> CodecCaps {
-        let mut entry = CodecCaps::new(
-            Media::Video,
-            Direction::Decode,
-            codec,
-            Implementation::Hardware,
-        );
-        entry.max_width = width;
-        entry.max_height = height;
-        entry.max_instances = 1;
-        entry.bit_depths = vec![8, 10];
-        entry.output = OutputModes::present_only(PresentCaps {
-            targets: vec![PresentTargetKind::Layer],
-            clocks: vec![ClockOwner::Platform],
-        });
-        entry
+    pub fn device(&self) -> &DeviceReading {
+        self.device.get_or_init(|| {
+            let started = std::time::Instant::now();
+            let reading = device::read_device();
+            log::info!(
+                "webos: read the TV in {} ms: {}",
+                started.elapsed().as_millis(),
+                offer::summary(&reading)
+            );
+            reading
+        })
     }
 
-    fn audio_entry(&self, codec: Codec, rates: &[u32], channels: u16) -> CodecCaps {
-        let mut entry = CodecCaps::new(
-            Media::Audio,
-            Direction::Decode,
-            codec,
-            Implementation::Hardware,
-        );
-        entry.sample_rates = rates.to_vec();
-        entry.max_channels = channels;
-        entry.max_instances = 1;
-        entry.output = OutputModes::present_only(PresentCaps {
-            targets: vec![PresentTargetKind::Default],
-            clocks: vec![ClockOwner::Platform],
-        });
-        entry
+    fn dolby_vision_for(&self, decoder: &crate::VideoDecoderConfig) -> Option<crate::DolbyVision> {
+        let dv = decoder.dolby_vision?;
+        let offered = self
+            .capabilities()
+            .find(Media::Video, Direction::Decode, &decoder.codec)
+            .iter()
+            .any(|e| e.hdr.contains(&crate::HdrFormat::DolbyVision));
+        if !offered {
+            log::info!(
+                "webos: Dolby Vision profile {} is not signalled: the TV does not list Dolby Vision for {}",
+                dv.profile,
+                decoder.codec
+            );
+            return None;
+        }
+        Some(dv)
     }
 }
 
@@ -226,32 +230,31 @@ impl Backend for WebosBackend {
         let mut caps = Capabilities::empty("webos");
         match self.abi {
             Abi::V1 => {
-                let mut h264 = self.video_entry(Codec::H264, 1920, 1080);
+                let mut h264 = offer::video_entry(Codec::H264, NDL_V1_MAX_WIDTH, NDL_V1_MAX_HEIGHT);
                 h264.bit_depths = vec![8];
                 caps.entries.push(h264);
-                caps.entries
-                    .push(self.audio_entry(Codec::Aac, &V1_SAMPLE_RATES, 2));
+                caps.entries.push(offer::audio_entry(
+                    Codec::Aac,
+                    &V1_SAMPLE_RATES,
+                    NDL_V1_AAC_CHANNELS,
+                ));
             }
             Abi::V2 => {
-                caps.entries.push(self.video_entry(Codec::H264, 3840, 2160));
-                caps.entries.push(self.video_entry(Codec::Hevc, 3840, 2160));
-                caps.entries.push(self.video_entry(Codec::Vp9, 3840, 2160));
-                caps.entries.push(self.video_entry(Codec::Av1, 3840, 2160));
-                caps.entries
-                    .push(self.audio_entry(Codec::Opus, &V2_OPUS_RATES, 6));
+                let reading = self.device();
+                caps.entries.extend(offer::starfish_video_entries(reading));
+                let opus_channels = reading
+                    .codec_file
+                    .as_ref()
+                    .ok()
+                    .and_then(|f| f.audio("OPUS"))
+                    .map_or(NDL_OPUS_CHANNELS, |a| a.channels.min(NDL_OPUS_CHANNELS));
+                caps.entries.push(offer::audio_entry(
+                    Codec::Opus,
+                    &V2_OPUS_RATES,
+                    opus_channels,
+                ));
                 if self.starfish_takes_audio() {
-                    for format in AudioFormat::ALL {
-                        let rates: &[u32] = if format.is_bitstream() {
-                            &starfish::DOLBY_SAMPLE_RATES
-                        } else {
-                            &[]
-                        };
-                        caps.entries.push(self.audio_entry(
-                            format.codec(),
-                            rates,
-                            format.max_channels().unwrap_or(STARFISH_PCM_MAX_CHANNELS),
-                        ));
-                    }
+                    caps.entries.extend(offer::starfish_audio_entries(reading));
                 }
             }
         }
@@ -317,9 +320,14 @@ impl Backend for WebosBackend {
                 )
             })?;
             lock(&session).add_audio(StreamAudio {
-                format,
-                sample_rate: config.decoder.sample_rate,
-                channels: config.decoder.channels,
+                max_channels: self
+                    .capabilities()
+                    .find(Media::Audio, Direction::Decode, &config.decoder.codec)
+                    .iter()
+                    .map(|e| e.max_channels)
+                    .find(|c| *c != 0),
+                object_audio: config.decoder.object_audio,
+                ..StreamAudio::new(format, config.decoder.sample_rate, config.decoder.channels)
             })?;
             return Ok(Box::new(StarfishPresented::audio(session, config.target)));
         }

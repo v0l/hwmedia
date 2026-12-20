@@ -52,6 +52,8 @@ pub struct CodecCaps {
     pub secure: bool,
     pub hdr: Vec<HdrFormat>,
     pub device: Option<DeviceIdentity>,
+    pub unverified: Option<String>,
+    pub object_audio: Option<bool>,
 }
 
 impl CodecCaps {
@@ -85,6 +87,8 @@ impl CodecCaps {
             secure: false,
             hdr: Vec::new(),
             device: None,
+            unverified: None,
+            object_audio: None,
         }
     }
 }

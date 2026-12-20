@@ -130,6 +130,7 @@ fn decode(codec: Codec, chunks: Vec<Chunk>, format: SampleFormat) -> Vec<AudioDa
             side_data,
             sample_format: Some(format),
             allow_not_hardware: true,
+            object_audio: false,
         })
         .expect("open decoder");
     let out = drive(decoder.as_mut(), chunks);
@@ -305,6 +306,7 @@ fn opus_stream_decodes_to_the_right_length_and_pitch() {
             side_data: Vec::new(),
             sample_format: None,
             allow_not_hardware: true,
+            object_audio: false,
         })
         .expect("open opus decoder");
     let decoded = drive(decoder.as_mut(), chunks);

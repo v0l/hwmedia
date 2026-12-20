@@ -2,9 +2,11 @@
 
 pub mod adts;
 mod backend;
+pub mod device;
 mod exported;
 mod ffi;
 mod instance;
+pub mod offer;
 mod pipeline;
 mod session;
 pub mod starfish;

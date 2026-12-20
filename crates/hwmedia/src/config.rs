@@ -1,6 +1,6 @@
 use crate::caps::CodecCaps;
 use crate::codec::{
-    ChromaFormat, Codec, ColorSpace, HdrMetadata, Packaging, RateControl, SideData,
+    ChromaFormat, Codec, ColorSpace, DolbyVision, HdrMetadata, Packaging, RateControl, SideData,
 };
 use crate::device::DeviceTarget;
 use crate::error::{Error, Result};
@@ -26,6 +26,7 @@ pub struct VideoDecoderConfig {
     pub chroma: ChromaFormat,
     pub color: ColorSpace,
     pub hdr: Option<HdrMetadata>,
+    pub dolby_vision: Option<DolbyVision>,
     pub packaging: Packaging,
     pub side_data: Vec<SideData>,
     pub low_latency: bool,
@@ -64,6 +65,7 @@ pub struct AudioDecoderConfig {
     pub side_data: Vec<SideData>,
     pub sample_format: Option<SampleFormat>,
     pub allow_not_hardware: bool,
+    pub object_audio: bool,
 }
 
 #[derive(Clone, Debug, Default)]

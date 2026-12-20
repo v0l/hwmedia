@@ -211,6 +211,7 @@ pub mod testing {
             width: 1280,
             height: 720,
             audio: None,
+            dolby_vision: None,
         }
     }
 
@@ -232,6 +233,8 @@ mod tests {
         format: starfish::AudioFormat::Pcm,
         sample_rate: 48_000,
         channels: 2,
+        max_channels: None,
+        object_audio: false,
     };
 
     #[test]

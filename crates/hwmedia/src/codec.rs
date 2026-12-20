@@ -176,3 +176,21 @@ pub struct HdrMetadata {
     pub max_content_light_level: Option<u32>,
     pub max_frame_average_light_level: Option<u32>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DolbyVision {
+    pub profile: u8,
+    pub level: u8,
+    pub enhancement_layer: bool,
+    pub base_compatibility: u8,
+}
+
+impl DolbyVision {
+    pub fn track_type(&self) -> &'static str {
+        if self.enhancement_layer {
+            "dual"
+        } else {
+            "single"
+        }
+    }
+}

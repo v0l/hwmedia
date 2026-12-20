@@ -21,12 +21,14 @@ default = ["nvidia", "vaapi", "v4l2", "webos"]
 nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
 vaapi = ["dep:libloading"]
 v4l2 = []
-webos = ["dep:libloading"]
+webos = ["dep:libloading", "dep:serde_json", "dep:log"]
 conformance = []
 wgpu = ["dep:wgpu", "dep:ash", "dep:libc", "dep:objc2", "dep:objc2-metal"]
 
 [dependencies]
 wgpu = { version = "30", optional = true }
+serde_json = { version = "1", optional = true }
+log = { version = "0.4", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = { version = "0.6", optional = true }

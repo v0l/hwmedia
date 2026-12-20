@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 
 use crate::{
-    Codec, ColorSpace, Error, HdrMetadata, Layer, Matrix, Primaries, Range, Result, Transfer,
+    Codec, ColorSpace, DolbyVision, Error, HdrMetadata, Layer, Matrix, Primaries, Range, Result,
+    Transfer,
 };
 
 pub const LIBRARY_ENV: &str = "HWMEDIA_WEBOS_STARFISH";
@@ -35,19 +36,27 @@ pub const PCM_CODEC: &str = "pcm_s16le";
 pub const PCM_BYTES_PER_SAMPLE: usize = 2;
 pub const AC3_CODEC: &str = "ac3";
 pub const EAC3_CODEC: &str = "eac3";
-pub const AC3_MAX_CHANNELS: u16 = 6;
-pub const EAC3_MAX_CHANNELS: u16 = 8;
+pub const DTS_CODEC: &str = "dts";
 pub const DOLBY_SAMPLE_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+pub const DTS_SAMPLE_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+pub const ATMOS_IMMERSIVE: &str = "ATMOS";
+pub const ATMOS_EXTRA_CHANNELS: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioFormat {
     Pcm,
     Ac3,
     Eac3,
+    Dts,
 }
 
 impl AudioFormat {
-    pub const ALL: [AudioFormat; 3] = [AudioFormat::Pcm, AudioFormat::Ac3, AudioFormat::Eac3];
+    pub const ALL: [AudioFormat; 4] = [
+        AudioFormat::Pcm,
+        AudioFormat::Ac3,
+        AudioFormat::Eac3,
+        AudioFormat::Dts,
+    ];
 
     pub fn codec(self) -> Codec {
         Codec::Other(
@@ -55,6 +64,7 @@ impl AudioFormat {
                 AudioFormat::Pcm => PCM_CODEC,
                 AudioFormat::Ac3 => AC3_CODEC,
                 AudioFormat::Eac3 => EAC3_CODEC,
+                AudioFormat::Dts => DTS_CODEC,
             }
             .into(),
         )
@@ -68,19 +78,33 @@ impl AudioFormat {
         self != AudioFormat::Pcm
     }
 
-    pub fn max_channels(self) -> Option<u16> {
+    pub fn sample_rates(self) -> &'static [u32] {
         match self {
-            AudioFormat::Pcm => None,
-            AudioFormat::Ac3 => Some(AC3_MAX_CHANNELS),
-            AudioFormat::Eac3 => Some(EAC3_MAX_CHANNELS),
+            AudioFormat::Pcm => &[],
+            AudioFormat::Ac3 | AudioFormat::Eac3 => &DOLBY_SAMPLE_RATES,
+            AudioFormat::Dts => &DTS_SAMPLE_RATES,
         }
     }
 
-    fn pipeline_name(self) -> &'static str {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            AudioFormat::Pcm => "PCM",
+            AudioFormat::Ac3 => "AC3",
+            AudioFormat::Eac3 => "EAC3",
+            AudioFormat::Dts => "DTS",
+        }
+    }
+
+    pub fn carries_object_audio(self) -> bool {
+        self == AudioFormat::Eac3
+    }
+
+    pub fn pipeline_name(self) -> &'static str {
         match self {
             AudioFormat::Pcm => "PCM",
             AudioFormat::Ac3 => "AC3",
             AudioFormat::Eac3 => "AC3 PLUS",
+            AudioFormat::Dts => "DTS",
         }
     }
 }
@@ -90,21 +114,52 @@ pub struct StreamAudio {
     pub format: AudioFormat,
     pub sample_rate: u32,
     pub channels: u16,
+    pub max_channels: Option<u16>,
+    pub object_audio: bool,
 }
 
 impl StreamAudio {
+    pub fn new(format: AudioFormat, sample_rate: u32, channels: u16) -> StreamAudio {
+        StreamAudio {
+            format,
+            sample_rate,
+            channels,
+            max_channels: None,
+            object_audio: false,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
-        match self.format.max_channels() {
-            None => pcm_channel_mode(self.channels).map(|_| ()),
-            Some(max) if self.channels > max => Err(Error::unsupported(
+        if let Some(max) = self.max_channels.filter(|max| self.channels > *max) {
+            return Err(Error::unsupported(
                 Layer::Backend,
                 format!(
-                    "{} carries up to {max} channels and the stream has {}",
+                    "{} carries up to {max} channels by the TV's codec list and the stream has {}",
                     self.format.pipeline_name(),
                     self.channels
                 ),
-            )),
-            Some(_) => Ok(()),
+            ));
+        }
+        if self.object_audio && !self.format.carries_object_audio() {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!(
+                    "the Starfish media pipeline has no object audio flag for {}",
+                    self.format.pipeline_name()
+                ),
+            ));
+        }
+        if self.format == AudioFormat::Pcm {
+            pcm_channel_mode(self.channels)?;
+        }
+        Ok(())
+    }
+
+    fn signalled_channels(&self) -> u16 {
+        if self.object_audio {
+            self.channels + ATMOS_EXTRA_CHANNELS
+        } else {
+            self.channels
         }
     }
 }
@@ -155,10 +210,32 @@ fn audio_part(audio: Option<&StreamAudio>) -> Result<(String, String)> {
         AudioFormat::Ac3 => String::new(),
         AudioFormat::Eac3 => format!(
             "\"ac3PlusInfo\":{{\"channels\":{},\"frequency\":{khz}}},",
+            audio.signalled_channels()
+        ),
+        AudioFormat::Dts => format!(
+            "\"dtsInfo\":{{\"channels\":{},\"frequency\":{khz}}},",
             audio.channels
         ),
     };
-    Ok((codec, info))
+    let immersive = if audio.object_audio {
+        format!("\"immersive\":\"{ATMOS_IMMERSIVE}\",")
+    } else {
+        String::new()
+    };
+    Ok((codec, info + &immersive))
+}
+
+pub const DOLBY_VISION_ENCRYPTION: &str = "clear";
+
+fn dolby_vision_part(dv: Option<&DolbyVision>) -> String {
+    dv.map(|dv| {
+        format!(
+            "\"DolbyHdrInfo\":{{\"encryptionType\":\"{DOLBY_VISION_ENCRYPTION}\",\"profileId\":{},\"trackType\":\"{}\"}},",
+            dv.profile,
+            dv.track_type()
+        )
+    })
+    .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +246,7 @@ pub struct LoadSetup {
     pub width: u32,
     pub height: u32,
     pub audio: Option<StreamAudio>,
+    pub dolby_vision: Option<DolbyVision>,
 }
 
 fn escape(text: &str) -> String {
@@ -189,12 +267,13 @@ fn escape(text: &str) -> String {
 pub fn load_payload(setup: &LoadSetup) -> Result<String> {
     let codec = codec_name(&setup.codec)?;
     let (audio_codec, audio_info) = audio_part(setup.audio.as_ref())?;
+    let dolby_vision = dolby_vision_part(setup.dolby_vision.as_ref());
     Ok(format!(
         concat!(
             "{{\"args\":[{{\"mediaTransportType\":\"BUFFERSTREAM\",\"option\":{{",
             "\"appId\":\"{app}\",\"windowId\":\"{window}\",",
             "\"externalStreamingInfo\":{{\"contents\":{{",
-            "\"codec\":{{\"video\":\"{codec}\"{audio_codec}}},{audio_info}",
+            "\"codec\":{{\"video\":\"{codec}\"{audio_codec}}},{audio_info}{dolby_vision}",
             "\"esInfo\":{{\"pauseAtDecodeTime\":true,\"ptsToDecode\":0,\"seperatedPTS\":true}},",
             "\"format\":\"RAW\",\"provider\":\"Chrome\"}},",
             "\"streamQualityInfo\":true,\"audioSync\":{audio_sync},",
@@ -210,6 +289,7 @@ pub fn load_payload(setup: &LoadSetup) -> Result<String> {
         codec = codec,
         audio_codec = audio_codec,
         audio_info = audio_info,
+        dolby_vision = dolby_vision,
         audio_sync = setup.audio.is_some(),
         audio_max = SOURCE_BUFFER_AUDIO_MAX,
         video_max = source_buffer_video_max(setup.width, setup.height),
@@ -322,17 +402,14 @@ mod tests {
             width: 1280,
             height: 720,
             audio: None,
+            dolby_vision: None,
         }
     }
 
     #[test]
     fn a_load_with_audio_names_pcm_and_asks_the_platform_to_sync_it() {
         let mut s = setup(Codec::Hevc);
-        s.audio = Some(StreamAudio {
-            format: AudioFormat::Pcm,
-            sample_rate: 48_000,
-            channels: 2,
-        });
+        s.audio = Some(StreamAudio::new(AudioFormat::Pcm, 48_000, 2));
         let text = load_payload(&s).unwrap();
         assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"PCM\"}"));
         assert!(text.contains(concat!(
@@ -355,46 +432,92 @@ mod tests {
         assert_eq!(pcm_channel_mode(6).unwrap(), "6-channel");
         assert!(pcm_channel_mode(8).is_err());
         let mut s = setup(Codec::Hevc);
-        s.audio = Some(StreamAudio {
-            format: AudioFormat::Pcm,
-            sample_rate: 48_000,
-            channels: 8,
-        });
+        s.audio = Some(StreamAudio::new(AudioFormat::Pcm, 48_000, 8));
         assert!(load_payload(&s).is_err());
     }
 
     #[test]
     fn a_dolby_bitstream_is_loaded_under_the_pipeline_name_with_its_channels_and_rate() {
         let mut s = setup(Codec::Hevc);
-        s.audio = Some(StreamAudio {
-            format: AudioFormat::Eac3,
-            sample_rate: 48_000,
-            channels: 6,
-        });
+        s.audio = Some(StreamAudio::new(AudioFormat::Eac3, 48_000, 6));
         let text = load_payload(&s).unwrap();
         assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"AC3 PLUS\"}"));
         assert!(text.contains("\"ac3PlusInfo\":{\"channels\":6,\"frequency\":48},\"esInfo\""));
         assert!(text.contains("\"audioSync\":true"));
         assert!(!text.contains("pcmInfo"));
-        s.audio = Some(StreamAudio {
-            format: AudioFormat::Ac3,
-            sample_rate: 44_100,
-            channels: 6,
-        });
+        assert!(!text.contains("immersive"));
+        s.audio = Some(StreamAudio::new(AudioFormat::Ac3, 44_100, 6));
         let text = load_payload(&s).unwrap();
         assert!(text.contains("\"codec\":{\"video\":\"H265\",\"audio\":\"AC3\"},\"esInfo\""));
     }
 
     #[test]
-    fn every_audio_format_maps_to_one_codec_and_back_and_refuses_too_many_channels() {
+    fn atmos_in_dd_plus_is_flagged_immersive_with_two_more_channels() {
+        let mut s = setup(Codec::Hevc);
+        s.audio = Some(StreamAudio {
+            object_audio: true,
+            ..StreamAudio::new(AudioFormat::Eac3, 48_000, 6)
+        });
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains(
+            "\"ac3PlusInfo\":{\"channels\":8,\"frequency\":48},\"immersive\":\"ATMOS\",\"esInfo\""
+        ));
+        s.audio = Some(StreamAudio {
+            object_audio: true,
+            ..StreamAudio::new(AudioFormat::Ac3, 48_000, 6)
+        });
+        assert!(load_payload(&s)
+            .unwrap_err()
+            .to_string()
+            .contains("no object audio flag for AC3"));
+    }
+
+    #[test]
+    fn dts_is_loaded_with_its_channels_and_rate() {
+        let mut s = setup(Codec::Hevc);
+        s.audio = Some(StreamAudio::new(AudioFormat::Dts, 48_000, 6));
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains("\"audio\":\"DTS\"}"));
+        assert!(text.contains("\"dtsInfo\":{\"channels\":6,\"frequency\":48},\"esInfo\""));
+    }
+
+    #[test]
+    fn dolby_vision_goes_to_the_pipeline_with_profile_and_layers() {
+        let mut s = setup(Codec::Hevc);
+        s.dolby_vision = Some(DolbyVision {
+            profile: 8,
+            level: 6,
+            enhancement_layer: false,
+            base_compatibility: 1,
+        });
+        let text = load_payload(&s).unwrap();
+        assert!(text.contains(
+            "\"DolbyHdrInfo\":{\"encryptionType\":\"clear\",\"profileId\":8,\"trackType\":\"single\"},\"esInfo\""
+        ));
+        s.dolby_vision = Some(DolbyVision {
+            profile: 7,
+            level: 6,
+            enhancement_layer: true,
+            base_compatibility: 6,
+        });
+        assert!(load_payload(&s)
+            .unwrap()
+            .contains("\"profileId\":7,\"trackType\":\"dual\""));
+        assert!(!load_payload(&setup(Codec::Hevc))
+            .unwrap()
+            .contains("DolbyHdrInfo"));
+    }
+
+    #[test]
+    fn every_audio_format_maps_to_one_codec_and_back_and_refuses_more_channels_than_the_tv_lists() {
         for format in AudioFormat::ALL {
             assert_eq!(AudioFormat::of(&format.codec()), Some(format));
-            assert_eq!(format.is_bitstream(), format.max_channels().is_some());
-            if let Some(max) = format.max_channels() {
+            assert_eq!(format.is_bitstream(), !format.sample_rates().is_empty());
+            let max = 2;
+            {
                 let over = StreamAudio {
-                    format,
-                    sample_rate: 48_000,
-                    channels: max + 1,
+                    max_channels: Some(max),
+                    ..StreamAudio::new(format, 48_000, max + 1)
                 };
                 let why = over.validate().unwrap_err().to_string();
                 assert!(why.contains(&format!("up to {max} channels")), "{why}");
