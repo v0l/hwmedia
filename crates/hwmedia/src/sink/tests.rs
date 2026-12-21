@@ -293,7 +293,7 @@ const NAMED_FACTS: [(&str, &str); 14] = [
     ("EDID_DESCRIPTORS", "EDID descriptor offsets, EDID layout"),
 ];
 
-const MORE_NAMED_FACTS: [(&str, &str); 5] = [
+const MORE_NAMED_FACTS: [(&str, &str); 8] = [
     ("ALL", "the platform list, shape only"),
     (
         "PROC_BITS",
@@ -304,6 +304,18 @@ const MORE_NAMED_FACTS: [(&str, &str); 5] = [
     (
         "BASIC_AUDIO_SAD",
         "CTA-861 basic audio implies 2 channel PCM 32 44.1 48 kHz",
+    ),
+    (
+        "DIRECT_PROFILES_API",
+        "AudioManager.getDirectProfilesForAttributes was added in API 33",
+    ),
+    (
+        "DEVICE_PROFILES_API",
+        "AudioDeviceInfo.getAudioProfiles was added in API 31",
+    ),
+    (
+        "DIRECT_PLAYBACK_API",
+        "AudioTrack.isDirectPlaybackSupported was added in API 29",
     ),
 ];
 

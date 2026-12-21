@@ -6,12 +6,14 @@ use hwmedia::sink::{self, Eld, OutputKind, Sink, SinkReading};
 const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR]\n\
   no source: read the sink of this machine\n\
   --eld-proc FILE: parse a recorded /proc/asound/cardN/eld#C.D text\n\
+  --android-recording FILE: read every output of a recorded Android audio system (tests/fixtures/sink/android_*.txt)
   --webos-dir DIR: build the webOS reading from recorded getSoundOutput.json and getARCState.json\n\
 exit codes: 0 read in full, 2 read with something unread, 3 not read, 1 bad usage\n";
 
 enum Source {
     Machine,
     EldProc(String),
+    AndroidRecording(String),
     WebosDir(String),
 }
 
@@ -47,6 +49,18 @@ fn from_webos_dir(_: &str) -> Result<SinkReading, String> {
     Err("this build has no webOS support".into())
 }
 
+fn from_android_recording(file: &str) -> Result<SinkReading, String> {
+    let recording = sink::android_recorded::Recorded::parse(&read_text(Path::new(file))?)?;
+    let readings = sink::android::read_all(&recording);
+    for extra in readings.iter().skip(1) {
+        println!("other output:\n{}", sink::text(extra));
+    }
+    readings
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no reading".to_string())
+}
+
 fn parse(args: &[String]) -> Result<(Source, bool), String> {
     let mut source = Source::Machine;
     let mut json = false;
@@ -56,6 +70,11 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
             "--json" => json = true,
             "--eld-proc" => {
                 source = Source::EldProc(it.next().ok_or("--eld-proc needs a file")?.clone())
+            }
+            "--android-recording" => {
+                source = Source::AndroidRecording(
+                    it.next().ok_or("--android-recording needs a file")?.clone(),
+                )
             }
             "--webos-dir" => {
                 source = Source::WebosDir(it.next().ok_or("--webos-dir needs a directory")?.clone())
@@ -79,6 +98,7 @@ fn main() -> ExitCode {
     let reading = match source {
         Source::Machine => Ok(sink::read()),
         Source::EldProc(file) => from_eld_proc(&file),
+        Source::AndroidRecording(file) => from_android_recording(&file),
         Source::WebosDir(dir) => from_webos_dir(&dir),
     };
     let reading = match reading {

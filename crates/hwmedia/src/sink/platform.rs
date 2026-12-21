@@ -66,11 +66,22 @@ pub fn read_on(platform: Platform) -> SinkReading {
     match platform {
         Platform::Web => browser_reading(),
         Platform::Linux => linux(),
+        Platform::Android => android(),
         other => Reading::Unread(format!(
             "the {} sink reader is not written yet",
             other.name()
         )),
     }
+}
+
+#[cfg(target_os = "android")]
+fn android() -> SinkReading {
+    super::android::read_with(&*super::android::system())
+}
+
+#[cfg(not(target_os = "android"))]
+fn android() -> SinkReading {
+    Reading::Unread("the Android sink reader runs only on an Android build".into())
 }
 
 #[cfg(all(target_os = "linux", feature = "webos"))]

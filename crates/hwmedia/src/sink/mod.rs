@@ -1,5 +1,10 @@
 use std::fmt::Write as _;
 
+pub mod android;
+#[cfg(target_os = "android")]
+mod android_jni;
+pub mod android_recorded;
+mod android_table;
 mod eld;
 mod platform;
 
@@ -265,5 +270,7 @@ pub fn fully_read(reading: &SinkReading) -> bool {
     }
 }
 
+#[cfg(test)]
+mod android_tests;
 #[cfg(test)]
 mod tests;

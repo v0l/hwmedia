@@ -174,6 +174,10 @@ const SPEAKER_CHANNELS: [(u8, u32); 7] = [
 
 const SAD_RATES_HZ: [u32; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
 
+pub(super) fn sad_rates_hz() -> &'static [u32] {
+    &SAD_RATES_HZ
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorDetail {
     Read,

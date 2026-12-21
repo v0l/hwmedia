@@ -1,0 +1,1 @@
+no_java_vm the app passed no JavaVM and Context
