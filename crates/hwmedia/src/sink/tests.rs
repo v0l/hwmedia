@@ -501,7 +501,7 @@ fn a_usb_card_is_usb_with_pcm_formats_only() {
 
 #[test]
 fn the_recorded_workstation_reads_usb_analogue_spdif_and_idle_hdmi() {
-    let readings = asound("ripper");
+    let readings = asound("usb_audio_interface");
     let kinds: Vec<&OutputKind> = sinks(&readings).iter().map(|s| &s.kind).collect();
     assert!(kinds.contains(&&OutputKind::Usb));
     assert!(kinds.contains(&&OutputKind::Speakers));
@@ -559,7 +559,7 @@ fn kind_name(kind: &OutputKind) -> &'static str {
 }
 
 fn linux_fixture_readings() -> Vec<SinkReading> {
-    let readings = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
+    let readings = ["monitor", "receiver", "spdif_only", "usb_dac", "usb_audio_interface"]
         .iter()
         .flat_map(|d| asound(d));
     #[cfg(feature = "pipewire")]
