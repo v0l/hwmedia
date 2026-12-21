@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 
 - Audio output readers that say which bitstream formats a sink really takes: Linux (ALSA ELD and the DRM EDID, plus PipeWire and bluez profiles behind the default `pipewire` feature with a time budget given by the caller), Android, Windows (WASAPI), Apple (CoreAudio) and webOS. `cargo run --example sink` prints them.
@@ -52,5 +54,6 @@ First release. One crate, `hwmedia`, that finds the backend for the machine at r
 - MediaCodec on an emulator only.
 - webOS and V4L2 are not verified on a TV.
 
-[Unreleased]: https://github.com/v0l/hwmedia/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/v0l/hwmedia/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/v0l/hwmedia/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/v0l/hwmedia/releases/tag/v0.1.0
