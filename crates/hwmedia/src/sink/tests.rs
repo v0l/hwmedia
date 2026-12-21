@@ -293,7 +293,23 @@ const NAMED_FACTS: [(&str, &str); 14] = [
     ("EDID_DESCRIPTORS", "EDID descriptor offsets, EDID layout"),
 ];
 
-const MORE_NAMED_FACTS: [(&str, &str); 5] = [
+const MORE_NAMED_FACTS: [(&str, &str); 9] = [
+    (
+        "PRODUCED_KINDS",
+        "the output kinds the Linux reader can name, checked by a test",
+    ),
+    (
+        "REFUSED_KINDS",
+        "the output kinds the Linux reader refuses, each with its reason",
+    ),
+    (
+        "CODEC_PCM_ONLY",
+        "HDA codec widget format names that mean linear PCM",
+    ),
+    (
+        "SPDIF_NAME_MARKS",
+        "ALSA PCM names that mark an S/PDIF device",
+    ),
     ("ALL", "the platform list, shape only"),
     (
         "PROC_BITS",
@@ -346,5 +362,196 @@ fn every_sink_literal_is_a_named_format_fact() {
             found.iter().any(|n| n == name),
             "{name} is gone, drop it from the list"
         );
+    }
+}
+
+fn asound(name: &str) -> Vec<SinkReading> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sink/asound");
+    let missing = root.join("no-drm");
+    let dir = root.join(name);
+    crate::sink::read_asound(&LinuxPaths {
+        asound: &dir,
+        drm: &missing,
+    })
+}
+
+fn sinks(readings: &[SinkReading]) -> Vec<&Sink> {
+    readings.iter().filter_map(|r| r.read()).collect()
+}
+
+fn unread(readings: &[SinkReading]) -> Vec<&str> {
+    readings.iter().filter_map(|r| r.unread_reason()).collect()
+}
+
+#[test]
+fn a_monitor_with_a_valid_eld_is_an_hdmi_sink_with_its_name_and_pcm() {
+    let readings = asound("monitor");
+    let sinks = sinks(&readings);
+    assert_eq!(sinks.len(), 1);
+    assert_eq!(sinks[0].kind, OutputKind::Hdmi);
+    assert!(sinks[0].name.contains("DP MONITOR"), "{}", sinks[0].name);
+    assert!(sinks[0].source.contains("eld#0.0"));
+    assert_eq!(sinks[0].entry(EldFormat::Lpcm).unwrap().max_channels, 2);
+    assert!(sinks[0].entry(EldFormat::Ac3).is_none());
+}
+
+#[test]
+fn a_receiver_with_object_audio_lists_every_bitstream() {
+    let readings = asound("receiver");
+    let sinks = sinks(&readings);
+    assert_eq!(sinks.len(), 1);
+    let sink = sinks[0];
+    assert_eq!(sink.kind, OutputKind::Hdmi);
+    assert!(sink.entry(EldFormat::Ac3).is_some());
+    assert!(sink.entry(EldFormat::Dts).is_some());
+    assert_eq!(sink.entry(EldFormat::Eac3).unwrap().max_channels, 8);
+    assert!(matches!(
+        sink.entry(EldFormat::TrueHd).unwrap().object_audio,
+        Reading::Unread(_)
+    ));
+}
+
+#[test]
+fn ports_without_a_monitor_are_one_unread_with_the_count() {
+    let readings = asound("no_monitor");
+    assert!(sinks(&readings).is_empty());
+    let why = unread(&readings);
+    assert_eq!(why.len(), 1);
+    assert!(
+        why[0].contains("2 of 2 HDMI ports have no monitor"),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn a_missing_asound_dir_is_unread_with_the_reason() {
+    let readings = asound("does_not_exist");
+    assert_eq!(readings.len(), 1);
+    assert!(
+        readings[0]
+            .unread_reason()
+            .unwrap()
+            .contains("no ALSA here")
+    );
+}
+
+#[test]
+fn a_card_with_only_an_spdif_pcm_is_spdif_with_the_receiver_unread() {
+    let readings = asound("spdif_only");
+    let sinks = sinks(&readings);
+    assert_eq!(sinks.len(), 1);
+    assert_eq!(sinks[0].kind, OutputKind::Spdif);
+    assert!(matches!(&sinks[0].bitstream, Bitstream::Unread(_)));
+    assert!(!fully_read(&readings[0]));
+}
+
+#[test]
+fn a_usb_card_is_usb_with_pcm_formats_only() {
+    let readings = asound("usb_dac");
+    let sinks = sinks(&readings);
+    assert_eq!(sinks.len(), 1);
+    assert_eq!(sinks[0].kind, OutputKind::Usb);
+    assert!(sinks[0].name.contains("1235:8202"));
+    assert!(matches!(&sinks[0].bitstream, Bitstream::Absent(why) if why.contains("linear PCM")));
+}
+
+#[test]
+fn the_recorded_workstation_reads_usb_analogue_spdif_and_idle_hdmi() {
+    let readings = asound("ripper");
+    let kinds: Vec<&OutputKind> = sinks(&readings).iter().map(|s| &s.kind).collect();
+    assert!(kinds.contains(&&OutputKind::Usb));
+    assert!(kinds.contains(&&OutputKind::Speakers));
+    assert!(kinds.contains(&&OutputKind::Spdif));
+    assert!(!kinds.contains(&&OutputKind::Hdmi));
+    assert!(
+        unread(&readings)
+            .iter()
+            .any(|w| w.contains("no monitor with audio"))
+    );
+}
+
+#[test]
+fn a_drm_edid_gives_the_hdmi_sink_the_descriptor_bytes() {
+    let dir = std::env::temp_dir().join(format!("hwmedia-sink-drm-{}", std::process::id()));
+    let connector = dir.join("card0-HDMI-A-1");
+    std::fs::create_dir_all(&connector).unwrap();
+    let sads: Vec<u8> = sad(10, 8, 0x06, 1).to_vec();
+    let mut base = vec![0u8; 128];
+    base[54..58].copy_from_slice(&[0, 0, 0, 0xfc]);
+    let mut text = b"AV RECEIVER\n".to_vec();
+    text.resize(13, b' ');
+    base[59..72].copy_from_slice(&text);
+    base[126] = 1;
+    let mut cta = vec![0x02, 0x03, 0, 0x40, (1 << 5) | sads.len() as u8];
+    cta.extend(&sads);
+    cta[2] = cta.len() as u8;
+    cta.resize(128, 0);
+    base.extend(cta);
+    std::fs::write(connector.join("edid"), &base).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sink/asound/receiver");
+    let readings = crate::sink::read_asound(&LinuxPaths {
+        asound: &root,
+        drm: &dir,
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    let sink = sinks(&readings)[0];
+    assert!(sink.source.contains("edid"), "{}", sink.source);
+    assert_eq!(
+        sink.entry(EldFormat::Eac3).unwrap().object_audio,
+        Reading::Read(true)
+    );
+}
+
+fn kind_name(kind: &OutputKind) -> &'static str {
+    match kind {
+        OutputKind::Speakers => "Speakers",
+        OutputKind::Hdmi => "Hdmi",
+        OutputKind::Spdif => "Spdif",
+        OutputKind::Usb => "Usb",
+        OutputKind::Bluetooth => "Bluetooth",
+        OutputKind::Browser => "Browser",
+        OutputKind::Other(_) => "Other",
+    }
+}
+
+#[test]
+fn every_output_kind_is_produced_or_refused_by_the_linux_reader() {
+    let source =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sink/mod.rs"))
+            .unwrap();
+    let body = source
+        .split("pub enum OutputKind {")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    let variants: Vec<&str> = body
+        .lines()
+        .map(|l| l.trim().trim_end_matches(','))
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split('(').next().unwrap())
+        .collect();
+    assert!(variants.len() >= 7, "{variants:?}");
+    for variant in variants {
+        let produced = super::linux::PRODUCED_KINDS.contains(&variant);
+        let refused = super::linux::REFUSED_KINDS
+            .iter()
+            .any(|(k, _)| *k == variant);
+        assert!(
+            produced ^ refused,
+            "{variant} must be produced or refused by the Linux reader, not both or neither"
+        );
+    }
+    for (name, why) in super::linux::REFUSED_KINDS {
+        assert!(!why.is_empty(), "{name}");
+    }
+    for produced in super::linux::PRODUCED_KINDS {
+        let seen = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
+            .iter()
+            .flat_map(|d| asound(d))
+            .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
+            .any(|k| k == produced);
+        assert!(seen, "no fixture makes the Linux reader produce {produced}");
     }
 }

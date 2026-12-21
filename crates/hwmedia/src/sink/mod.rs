@@ -1,10 +1,14 @@
 use std::fmt::Write as _;
 
 mod eld;
+mod linux;
 mod platform;
 
 pub use eld::{DescriptorDetail, Eld, EldFormat, EldLayout, EldSad};
-pub use platform::{Platform, browser_reading, read, read_on};
+pub use linux::{
+    ASOUND_DIR, DRM_DIR, LinuxPaths, PRODUCED_KINDS, REFUSED_KINDS, read_all as read_asound,
+};
+pub use platform::{Platform, browser_reading, read, read_all, read_on};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading<T> {
@@ -33,6 +37,7 @@ pub enum OutputKind {
     Speakers,
     Hdmi,
     Spdif,
+    Usb,
     Bluetooth,
     Browser,
     Other(String),
@@ -44,6 +49,7 @@ impl OutputKind {
             OutputKind::Speakers => "speakers",
             OutputKind::Hdmi => "hdmi",
             OutputKind::Spdif => "spdif",
+            OutputKind::Usb => "usb",
             OutputKind::Bluetooth => "bluetooth",
             OutputKind::Browser => "browser",
             OutputKind::Other(name) => name,

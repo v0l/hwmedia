@@ -1,18 +1,20 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hwmedia::sink::{self, Eld, OutputKind, Sink, SinkReading};
+use hwmedia::sink::{self, Eld, LinuxPaths, OutputKind, Sink, SinkReading};
 
-const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR]\n\
-  no source: read the sink of this machine\n\
+const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | --asound DIR [--drm DIR]]\n\
+  no source: read every output of this machine\n\
   --eld-proc FILE: parse a recorded /proc/asound/cardN/eld#C.D text\n\
   --webos-dir DIR: build the webOS reading from recorded getSoundOutput.json and getARCState.json\n\
-exit codes: 0 read in full, 2 read with something unread, 3 not read, 1 bad usage\n";
+  --asound DIR: read a recorded copy of /proc/asound (and --drm DIR for a copy of /sys/class/drm)\n\
+exit codes: 0 all read in full, 2 read with something unread, 3 nothing read, 1 bad usage\n";
 
 enum Source {
     Machine,
     EldProc(String),
     WebosDir(String),
+    Asound(String, Option<String>),
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
@@ -60,6 +62,21 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
             "--webos-dir" => {
                 source = Source::WebosDir(it.next().ok_or("--webos-dir needs a directory")?.clone())
             }
+            "--asound" => {
+                let dir = it.next().ok_or("--asound needs a directory")?.clone();
+                let drm = match source {
+                    Source::Asound(_, drm) => drm,
+                    _ => None,
+                };
+                source = Source::Asound(dir, drm);
+            }
+            "--drm" => {
+                let dir = it.next().ok_or("--drm needs a directory")?.clone();
+                source = match source {
+                    Source::Asound(asound, _) => Source::Asound(asound, Some(dir)),
+                    _ => return Err("--drm goes after --asound".into()),
+                };
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -76,13 +93,20 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let reading = match source {
-        Source::Machine => Ok(sink::read()),
-        Source::EldProc(file) => from_eld_proc(&file),
-        Source::WebosDir(dir) => from_webos_dir(&dir),
+    let readings = match source {
+        Source::Machine => Ok(sink::read_all()),
+        Source::EldProc(file) => from_eld_proc(&file).map(|r| vec![r]),
+        Source::WebosDir(dir) => from_webos_dir(&dir).map(|r| vec![r]),
+        Source::Asound(asound, drm) => {
+            let drm = drm.unwrap_or_else(|| "/nonexistent-drm".into());
+            Ok(sink::read_asound(&LinuxPaths {
+                asound: Path::new(&asound),
+                drm: Path::new(&drm),
+            }))
+        }
     };
-    let reading = match reading {
-        Ok(reading) => reading,
+    let readings = match readings {
+        Ok(readings) => readings,
         Err(why) => {
             log::error!("{why}");
             eprintln!("{why}");
@@ -90,13 +114,20 @@ fn main() -> ExitCode {
         }
     };
     if json {
-        println!("{}", sink::json(&reading));
+        let items: Vec<String> = readings.iter().map(sink::json).collect();
+        println!("[{}]", items.join(","));
     } else {
-        print!("{}", sink::text(&reading));
+        for reading in &readings {
+            print!("{}", sink::text(reading));
+        }
     }
-    match (&reading, sink::fully_read(&reading)) {
-        (hwmedia::sink::Reading::Unread(_), _) => ExitCode::from(3),
-        (_, false) => ExitCode::from(2),
-        (_, true) => ExitCode::SUCCESS,
+    let read_any = readings.iter().any(|r| r.read().is_some());
+    let all_full = readings.iter().all(sink::fully_read);
+    if !read_any {
+        ExitCode::from(3)
+    } else if !all_full {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
     }
 }
