@@ -1,10 +1,15 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use hwmedia::fake::{FakeBackend, Script};
 use hwmedia::{
     first_accepted, Backend, Capabilities, Codec, CodecCaps, Direction, EmptyBackend, EncodeProbe,
-    Implementation, LinuxBackend, Media, RejectionKind, VideoEncoderConfig,
+    Implementation, Media, RejectionKind, VideoEncoderConfig,
 };
+#[cfg(target_os = "linux")]
+use hwmedia::LinuxBackend;
+
+const BUDGET: Duration = Duration::from_secs(5);
 
 fn encode_entry(codec: Codec, max_width: u32, max_height: u32, max_fps: u32) -> CodecCaps {
     let mut entry = CodecCaps::new(
@@ -46,7 +51,7 @@ fn config(codec: Codec, width: u32, height: u32, fps: u32) -> VideoEncoderConfig
 fn accepted_size_reports_limits_and_measured_throughput() {
     let backend = fake(vec![encode_entry(Codec::H264, 1920, 1080, 60)]);
     let cfg = config(Codec::H264, 1280, 720, 30);
-    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg)));
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
     let chosen = first_accepted(&found).expect("accepted");
     assert_eq!(chosen.limits.as_ref().unwrap().max_width, 1920);
     let t = chosen.throughput.expect("measured");
@@ -58,7 +63,7 @@ fn accepted_size_reports_limits_and_measured_throughput() {
 fn oversize_is_rejected_with_the_width_reason_and_no_open() {
     let backend = fake(vec![encode_entry(Codec::H264, 1920, 1080, 60)]);
     let cfg = config(Codec::H264, 3840, 2160, 30);
-    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg)));
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
     assert!(first_accepted(&found).is_none());
     let rejection = found[0].rejection.as_ref().unwrap();
     assert_eq!(rejection.kind, RejectionKind::Unsupported);
@@ -74,6 +79,27 @@ fn frame_rate_above_the_limit_is_rejected() {
     let rejection = found[0].rejection.as_ref().unwrap();
     assert!(
         rejection.reason.contains("frame rate"),
+        "{}",
+        rejection.reason
+    );
+}
+
+#[test]
+fn exceeding_the_callers_budget_is_too_slow_and_names_both_times() {
+    let mut caps = Capabilities::empty("fake");
+    caps.entries = vec![encode_entry(Codec::H264, 1920, 1080, 60)];
+    let mut script = Script::new(caps);
+    script.latency_polls = u32::MAX;
+    let backend = FakeBackend::shared(script);
+    let cfg = config(Codec::H264, 640, 360, 30);
+    let probe = EncodeProbe::for_config(&cfg, Duration::ZERO);
+    let found = backend.probe_video_encoder(&cfg, Some(probe));
+    let rejection = found[0].rejection.as_ref().unwrap();
+    assert_eq!(rejection.kind, RejectionKind::TooSlow);
+    assert!(
+        rejection
+            .reason
+            .contains("within the 0 ms budget the caller gave, took"),
         "{}",
         rejection.reason
     );
@@ -111,20 +137,21 @@ fn scripted_failure_is_a_driver_refusal() {
     script.fail_at_submit = Some(1);
     let backend = FakeBackend::shared(script);
     let cfg = config(Codec::H264, 640, 360, 30);
-    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg)));
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
     assert_eq!(
         found[0].rejection.as_ref().unwrap().kind,
         RejectionKind::DriverRefuses
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn linux_backend_lists_each_part_in_order_with_its_verdict() {
     let wide = fake(vec![encode_entry(Codec::H264, 4096, 4096, 60)]);
     let narrow = fake(vec![encode_entry(Codec::H264, 640, 480, 60)]);
     let backend = LinuxBackend::from_parts(vec![narrow, wide]);
     let cfg = config(Codec::H264, 1920, 1080, 30);
-    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg)));
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
     assert_eq!(found.len(), 2);
     assert!(!found[0].accepted());
     assert!(found[1].accepted());

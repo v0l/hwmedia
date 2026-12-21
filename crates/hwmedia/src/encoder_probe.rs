@@ -58,23 +58,26 @@ pub struct EncodeThroughput {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EncodeProbe {
     pub frames: u32,
-    pub timeout: Duration,
+    pub budget: Duration,
 }
 
 impl EncodeProbe {
-    pub fn for_config(config: &VideoEncoderConfig) -> Self {
+    pub fn for_config(config: &VideoEncoderConfig, budget: Duration) -> Self {
         let num = u64::from(config.frame_rate_num.max(1));
         let den = u64::from(config.frame_rate_den.max(1));
         let frames = num.div_ceil(den).max(1) as u32;
-        let realtime = Duration::from_micros(u64::from(frames) * den * 1_000_000 / num);
-        Self {
-            frames,
-            timeout: realtime * REALTIME_TIMEOUT_FACTOR,
-        }
+        Self { frames, budget }
     }
 }
 
-const REALTIME_TIMEOUT_FACTOR: u32 = 10;
+fn over_budget(probe: EncodeProbe, elapsed: Duration) -> Error {
+    Error::resource_limit(format!(
+        "did not finish {} frames within the {} ms budget the caller gave, took {} ms",
+        probe.frames,
+        probe.budget.as_millis(),
+        elapsed.as_millis()
+    ))
+}
 
 #[derive(Clone, Debug)]
 pub struct EncoderCandidate {
@@ -204,7 +207,7 @@ pub fn measure_encode(
     probe: EncodeProbe,
 ) -> Result<EncodeThroughput> {
     let started = Instant::now();
-    let expired = || started.elapsed() > probe.timeout;
+    let expired = || started.elapsed() > probe.budget;
     let mut outputs = 0u32;
     for index in 0..probe.frames {
         let mut input = VideoEncoderInput {
@@ -219,10 +222,7 @@ pub fn measure_encode(
                     input = full.into_input();
                     drain(encoder, &mut outputs)?;
                     if expired() {
-                        return Err(Error::platform(
-                            -1,
-                            "encoder did not accept a frame within the probe timeout",
-                        ));
+                        return Err(over_budget(probe, started.elapsed()));
                     }
                 }
             }
@@ -232,10 +232,7 @@ pub fn measure_encode(
     encoder.flush()?;
     while !drain(encoder, &mut outputs)? {
         if expired() {
-            return Err(Error::platform(
-                -1,
-                "encoder did not finish within the probe timeout",
-            ));
+            return Err(over_budget(probe, started.elapsed()));
         }
     }
     let elapsed = started.elapsed().max(Duration::from_nanos(1));
@@ -316,8 +313,12 @@ fn probe_entry<B: Backend + ?Sized>(
     encoder.close();
     match measured {
         Err(e) => {
+            let kind = match e.kind {
+                ErrorKind::ResourceLimit => RejectionKind::TooSlow,
+                _ => RejectionKind::DriverRefuses,
+            };
             candidate.rejection = Some(Rejection {
-                kind: RejectionKind::DriverRefuses,
+                kind,
                 reason: e.message,
             });
         }
