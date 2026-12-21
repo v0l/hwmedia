@@ -181,6 +181,7 @@ fn an_output_the_dump_cannot_be_matched_to_is_unread_never_a_card_wide_verdict()
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn the_pw_dump_budget_comes_from_the_caller_and_none_means_no_run() {
     let why = super::pipewire::dump_system(None).unwrap_err();
     assert_eq!(why, "no time budget given for the PipeWire read");
