@@ -293,7 +293,31 @@ const NAMED_FACTS: [(&str, &str); 14] = [
     ("EDID_DESCRIPTORS", "EDID descriptor offsets, EDID layout"),
 ];
 
-const MORE_NAMED_FACTS: [(&str, &str); 5] = [
+const MORE_NAMED_FACTS: [(&str, &str); 11] = [
+    (
+        "NOT_RECORDED",
+        "status a recorded reading returns for a property it never captured",
+    ),
+    (
+        "FOURCC_LINEAR_PCM",
+        "CoreAudio kAudioFormatLinearPCM four character code",
+    ),
+    (
+        "AC3_IDS",
+        "CoreAudio AC-3 physical format ids, 48 kHz IEC 60958",
+    ),
+    (
+        "EAC3_IDS",
+        "CoreAudio E-AC-3 physical format ids at 192 kHz, mpv issue 18783",
+    ),
+    (
+        "TRUEHD_IDS",
+        "CoreAudio MAT physical format ids at 768 kHz, mpv issue 18783",
+    ),
+    (
+        "OBJECT_AUDIO_IDS",
+        "CoreAudio ids that name Atmos, mpv issue 18783",
+    ),
     ("ALL", "the platform list, shape only"),
     (
         "PROC_BITS",

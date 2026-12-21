@@ -3,8 +3,10 @@ use std::process::ExitCode;
 
 use hwmedia::sink::{self, Eld, OutputKind, Sink, SinkReading};
 
-const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR]\n\
+const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | --coreaudio-file FILE | --record-coreaudio]\n\
   no source: read the sink of this machine\n\
+  --coreaudio-file FILE: read the default output of recorded CoreAudio property answers\n\
+  --record-coreaudio: macOS only, print the live CoreAudio answers in the recorded format\n\
   --eld-proc FILE: parse a recorded /proc/asound/cardN/eld#C.D text\n\
   --webos-dir DIR: build the webOS reading from recorded getSoundOutput.json and getARCState.json\n\
 exit codes: 0 read in full, 2 read with something unread, 3 not read, 1 bad usage\n";
@@ -13,6 +15,24 @@ enum Source {
     Machine,
     EldProc(String),
     WebosDir(String),
+    CoreAudioFile(String),
+    RecordCoreAudio,
+}
+
+fn from_coreaudio_file(file: &str) -> Result<SinkReading, String> {
+    let api = sink::RecordedApi::parse(&read_text(Path::new(file))?)?;
+    Ok(sink::coreaudio_read_default(&api))
+}
+
+#[cfg(target_os = "macos")]
+fn record_coreaudio() -> Result<(), String> {
+    print!("{}", sink::coreaudio_record(&sink::HalApi));
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn record_coreaudio() -> Result<(), String> {
+    Err("recording CoreAudio needs macOS".into())
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
@@ -60,6 +80,11 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
             "--webos-dir" => {
                 source = Source::WebosDir(it.next().ok_or("--webos-dir needs a directory")?.clone())
             }
+            "--record-coreaudio" => source = Source::RecordCoreAudio,
+            "--coreaudio-file" => {
+                source =
+                    Source::CoreAudioFile(it.next().ok_or("--coreaudio-file needs a file")?.clone())
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -80,6 +105,16 @@ fn main() -> ExitCode {
         Source::Machine => Ok(sink::read()),
         Source::EldProc(file) => from_eld_proc(&file),
         Source::WebosDir(dir) => from_webos_dir(&dir),
+        Source::CoreAudioFile(file) => from_coreaudio_file(&file),
+        Source::RecordCoreAudio => {
+            return match record_coreaudio() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::from(1)
+                }
+            };
+        }
     };
     let reading = match reading {
         Ok(reading) => reading,

@@ -66,6 +66,7 @@ pub fn read_on(platform: Platform) -> SinkReading {
     match platform {
         Platform::Web => browser_reading(),
         Platform::Linux => linux(),
+        Platform::Apple => apple(),
         other => Reading::Unread(format!(
             "the {} sink reader is not written yet",
             other.name()
@@ -84,6 +85,23 @@ fn linux() -> SinkReading {
 #[cfg(not(all(target_os = "linux", feature = "webos")))]
 fn linux() -> SinkReading {
     Reading::Unread("the Linux sink reader is not written yet".into())
+}
+
+#[cfg(target_os = "macos")]
+fn apple() -> SinkReading {
+    super::apple::read_default(&super::coreaudio::HalApi)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apple() -> SinkReading {
+    if cfg!(target_os = "ios") {
+        Reading::Unread(
+            "iOS and tvOS have no CoreAudio device list; AVAudioSession gives routes and channel counts and no list of encoded formats, so a bitstream route is not read"
+                .into(),
+        )
+    } else {
+        Reading::Unread("the Apple sink reader needs CoreAudio on macOS, iOS or tvOS".into())
+    }
 }
 
 pub fn browser_reading() -> SinkReading {
