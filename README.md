@@ -56,6 +56,10 @@ cargo test --workspace --all-features
 
 Most tests live in the repository, not in the published crate, and the large fixtures stay out of it too. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API.
 
+## Release
+
+A release is `cargo publish` from a clean checkout of the tagged commit plus the tag push; the tag run checks the version, the CHANGELOG section and a publish dry run, reports whether crates.io has the version, and creates the GitHub release from the CHANGELOG notes.
+
 ## Help
 
 Open an issue at https://github.com/v0l/hwmedia/issues.
