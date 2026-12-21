@@ -97,6 +97,9 @@ impl LinuxBackend {
         config: &impl ConfigInfo,
     ) -> Result<&Arc<dyn Backend>> {
         if self.parts.is_empty() {
+            if media != Media::Video {
+                self.capabilities().check(media, direction, config)?;
+            }
             return Err(self.no_hardware());
         }
         let mut last = None;

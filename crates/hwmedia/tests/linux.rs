@@ -202,6 +202,25 @@ fn unsupported_opens() -> Vec<(&'static str, &'static str, OpenCall)> {
             })
             .map(|_| ())
         }),
+        ("open_presented_audio_decoder", "audio", |b| {
+            b.open_presented_audio_decoder(hwmedia::PresentedAudioDecoderConfig {
+                decoder: hwmedia::AudioDecoderConfig {
+                    codec: Codec::Aac,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    ..Default::default()
+                },
+                target: hwmedia::PresentTarget::Layer {
+                    window: Some("window-1".into()),
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                clock: hwmedia::ClockOwner::Platform,
+            })
+            .map(|_| ())
+        }),
         ("open_image_decoder", "image", |b| {
             b.open_image_decoder(hwmedia::ImageDecoderConfig {
                 codec: Codec::Jpeg,
@@ -222,6 +241,12 @@ fn unsupported_opens() -> Vec<(&'static str, &'static str, OpenCall)> {
     ]
 }
 
+const VIDEO_OPENS: [&str; 3] = [
+    "open_video_decoder",
+    "open_video_encoder",
+    "open_presented_video_decoder",
+];
+
 fn trait_open_methods_without_video() -> Vec<String> {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backend.rs"),
@@ -232,7 +257,7 @@ fn trait_open_methods_without_video() -> Vec<String> {
         .filter_map(|l| l.trim().strip_prefix("fn open_"))
         .filter_map(|l| l.split(['(', '<']).next())
         .map(|n| format!("open_{n}"))
-        .filter(|n| !n.contains("video") && !n.contains("presented"))
+        .filter(|n| !VIDEO_OPENS.contains(&n.as_str()))
         .collect()
 }
 
