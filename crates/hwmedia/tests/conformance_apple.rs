@@ -204,6 +204,7 @@ fn audio_subject(codec: Codec) -> AudioSubject {
             side_data: template.side_data.clone(),
             sample_format: None,
             allow_not_hardware: true,
+            object_audio: false,
         },
         encoder: audio_encoder_config(codec),
         unsupported_codec: Codec::Flac,
