@@ -110,6 +110,7 @@ async fn opus_round_trip() {
             side_data: Vec::new(),
             sample_format: None,
             allow_not_hardware: true,
+            object_audio: false,
         })
         .unwrap();
     let count = chunks.len();

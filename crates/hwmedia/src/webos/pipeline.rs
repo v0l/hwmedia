@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
 use libloading::Library;
@@ -91,6 +92,7 @@ impl Signals {
         self.changed.notify_all();
     }
 
+    #[cfg(test)]
     pub fn wait_loaded(&self, limit: Duration) -> Result<()> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = self

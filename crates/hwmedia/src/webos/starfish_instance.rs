@@ -73,6 +73,7 @@ impl StarfishPresented {
         }
     }
 
+    #[cfg(test)]
     pub fn backwards_timestamps(&self) -> u64 {
         self.backwards
     }
