@@ -26,10 +26,13 @@ Run it with `cargo run --example caps`. Each row names the codec, the implementa
 | iOS, macOS | VideoToolbox, AudioToolbox, ImageIO | `hwmedia::apple` |
 | Android | MediaCodec and the NDK image decoder | `hwmedia::android` |
 | Windows | Media Foundation and WIC | `hwmedia::windows` |
-| Linux | NVIDIA NVDEC and NVENC, then VA-API, then V4L2 stateful decoders, then webOS NDL | `hwmedia::nvidia`, `hwmedia::vaapi`, `hwmedia::v4l2`, `hwmedia::webos` |
+| Linux | NVIDIA NVDEC and NVENC, then VA-API, then V4L2 decoders (stateful, and stateless HEVC), then LG webOS (NDL and Starfish) | `hwmedia::nvidia`, `hwmedia::vaapi`, `hwmedia::v4l2`, `hwmedia::webos` |
+| Linux with wgpu | Vulkan video decode into wgpu | `hwmedia::vkvideo` |
 | Web | Browser WebCodecs | `hwmedia::web` |
 
 `hwmedia::backend()` picks the one for the target. On Linux it probes each implementation, merges what they report, and routes an open call to the implementation that has hardware support for that codec, profile and size. Libraries are loaded at run time, so a machine without them reports nothing and every open answers `NoHardware`. A path that has not been verified as hardware is listed as `Unverified` and is only used when the config sets `allow_not_hardware`.
+
+`cargo run --example sink` reads which audio outputs the machine has and which bitstream formats each one accepts.
 
 ## Features
 
@@ -38,15 +41,24 @@ Run it with `cargo run --example caps`. Each row names the codec, the implementa
 | `nvidia` | on | NVDEC and NVENC on 64 bit Linux |
 | `vaapi` | on | VA-API on Linux |
 | `v4l2` | on | V4L2 stateful decoders on Linux |
-| `webos` | on | LG webOS NDL on Linux |
-| `wgpu` | off | Import decoded frames into wgpu |
+| `webos` | on | LG webOS on Linux |
+| `pipewire` | on | PipeWire and bluez profiles in the audio output reader on Linux |
+| `wgpu` | off | Import decoded frames into wgpu, and Vulkan video decode on Linux |
 | `conformance` | off | The shared conformance suite used by the tests |
 
 A build with a feature off compiles and its capabilities are not listed. Platform dependencies only build on their platform.
 
 ## Tests
 
-Most tests and all fixtures live in the repository, not in the published crate. Hardware tests need the hardware and are described in `docs/design.md`.
+```sh
+cargo test --workspace --all-features
+```
+
+Most tests and all fixtures live in the repository, not in the published crate. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API.
+
+## Help
+
+Open an issue at https://github.com/v0l/hwmedia/issues.
 
 ## Licence
 
