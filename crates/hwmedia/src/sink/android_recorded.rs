@@ -139,3 +139,61 @@ impl AudioSystem for Recorded {
         Ok(self.probe.contains(&(encoding, sample_rate, channel_mask)))
     }
 }
+
+fn profile_line(prefix: &str, p: &Profile) -> String {
+    let list = |v: &[i32]| {
+        if v.is_empty() {
+            "-".to_string()
+        } else {
+            v.iter().map(i32::to_string).collect::<Vec<_>>().join(",")
+        }
+    };
+    let rates: Vec<i32> = p.sample_rates.iter().map(|r| *r as i32).collect();
+    format!(
+        "{prefix} {} {} {} {} {}",
+        p.encoding,
+        list(&rates),
+        list(&p.channel_masks),
+        list(&p.channel_index_masks),
+        p.encapsulation
+    )
+}
+
+pub fn record(system: &dyn AudioSystem) -> Result<String, String> {
+    let api = system.api_level()?;
+    let mut out = format!("api {api}\n");
+    for output in system.outputs()? {
+        out.push_str(&format!(
+            "output {} {} {}\n",
+            output.id, output.device_type, output.name
+        ));
+        for p in &output.profiles {
+            out.push_str(&profile_line("profile", p));
+            out.push('\n');
+        }
+    }
+    if api >= super::android::DIRECT_PROFILES_API {
+        let routed: Vec<String> = system
+            .routed_output_ids()?
+            .iter()
+            .map(i32::to_string)
+            .collect();
+        out.push_str(&format!("routed {}\n", routed.join(" ")));
+        for p in system.direct_profiles()? {
+            out.push_str(&profile_line("direct", &p));
+            out.push('\n');
+        }
+    }
+    if api >= super::android::DIRECT_PLAYBACK_API {
+        for encoding in super::android_table::ENCODINGS {
+            for &rate in super::eld::sad_rates_hz() {
+                for mask in super::android_table::PROBE_CHANNEL_MASKS {
+                    if system.direct_playback_supported(encoding.code, rate, mask)? {
+                        out.push_str(&format!("probe {} {rate} {mask}\n", encoding.code));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}

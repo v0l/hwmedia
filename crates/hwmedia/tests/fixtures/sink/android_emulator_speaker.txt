@@ -1,4 +1,4 @@
 api 34
-output 2 TYPE_BUILTIN_SPEAKER sdk_gphone64_x86_64
-profile ENCODING_PCM_16BIT 48000 CHANNEL_OUT_STEREO - AUDIO_ENCAPSULATION_TYPE_NONE
+output 2 2 sdk_gphone64_x86_64
+output 5 18 sdk_gphone64_x86_64
 routed 2

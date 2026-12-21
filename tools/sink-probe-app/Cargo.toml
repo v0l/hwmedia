@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "sink-probe-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hwmedia = { path = "../../crates/hwmedia", default-features = false }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+log = "0.4"
+
+[package.metadata.android]
+package = "org.hwmedia.sinkprobe"
+build_targets = ["x86_64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "sink probe"
+
+[package.metadata.android.application.activity]
+exported = true
