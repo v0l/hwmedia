@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use hwmedia::sink::{self, Eld, LinuxPaths, OutputKind, Sink, SinkReading};
 
-const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | --asound DIR [--drm DIR] | --coreaudio-file FILE | --record-coreaudio | --wasapi-file FILE | --record-wasapi]\n\
-  no source: read every output of this machine\n\
+const USAGE: &str = "usage: sink [--json] [--pw-budget-ms N] [--eld-proc FILE | --webos-dir DIR | --asound DIR [--drm DIR] [--pw-dump FILE] | --coreaudio-file FILE | --record-coreaudio | --wasapi-file FILE | --record-wasapi]\n\
+  no source: read every output of this machine (--pw-budget-ms N: how long pw-dump may run, without it pw-dump is not run)\n\
   --coreaudio-file FILE: read the default output of recorded CoreAudio property answers\n\
   --wasapi-file FILE: read every endpoint of recorded WASAPI answers (tests/fixtures/sink/windows_*.wasapi)\n\
   --record-wasapi: Windows only, print the live endpoint answers in the recorded format (queries only, no stream is opened)\n\
@@ -12,7 +13,7 @@ const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | -
   --eld-proc FILE: parse a recorded /proc/asound/cardN/eld#C.D text\n\
   --android-recording FILE: read every output of a recorded Android audio system (tests/fixtures/sink/android_*.txt)
   --webos-dir DIR: build the webOS reading from recorded getSoundOutput.json and getARCState.json\n\
-  --asound DIR: read a recorded copy of /proc/asound (and --drm DIR for a copy of /sys/class/drm)\n\
+  --asound DIR: read a recorded copy of /proc/asound (and --drm DIR for a copy of /sys/class/drm, --pw-dump FILE for a recorded pw-dump)\n\
 exit codes: 0 all read in full, 2 read with something unread, 3 nothing read, 1 bad usage\n";
 
 enum Source {
@@ -20,7 +21,7 @@ enum Source {
     EldProc(String),
     AndroidRecording(String),
     WebosDir(String),
-    Asound(String, Option<String>),
+    Asound(String, Option<String>, Option<String>),
     CoreAudioFile(String),
     WasapiFile(String),
     RecordWasapi,
@@ -96,13 +97,22 @@ fn from_android_recording(file: &str) -> Result<Vec<SinkReading>, String> {
     Ok(sink::android::read_all(&recording))
 }
 
-fn parse(args: &[String]) -> Result<(Source, bool), String> {
+fn parse(args: &[String]) -> Result<(Source, bool, Option<Duration>), String> {
     let mut source = Source::Machine;
     let mut json = false;
+    let mut budget = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--pw-budget-ms" => {
+                let ms: u64 = it
+                    .next()
+                    .ok_or("--pw-budget-ms needs a number")?
+                    .parse()
+                    .map_err(|e| format!("--pw-budget-ms: {e}"))?;
+                budget = Some(Duration::from_millis(ms));
+            }
             "--eld-proc" => {
                 source = Source::EldProc(it.next().ok_or("--eld-proc needs a file")?.clone())
             }
@@ -116,17 +126,24 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
             }
             "--asound" => {
                 let dir = it.next().ok_or("--asound needs a directory")?.clone();
-                let drm = match source {
-                    Source::Asound(_, drm) => drm,
-                    _ => None,
+                let (drm, pw) = match source {
+                    Source::Asound(_, drm, pw) => (drm, pw),
+                    _ => (None, None),
                 };
-                source = Source::Asound(dir, drm);
+                source = Source::Asound(dir, drm, pw);
             }
             "--drm" => {
                 let dir = it.next().ok_or("--drm needs a directory")?.clone();
                 source = match source {
-                    Source::Asound(asound, _) => Source::Asound(asound, Some(dir)),
+                    Source::Asound(asound, _, pw) => Source::Asound(asound, Some(dir), pw),
                     _ => return Err("--drm goes after --asound".into()),
+                };
+            }
+            "--pw-dump" => {
+                let file = it.next().ok_or("--pw-dump needs a file")?.clone();
+                source = match source {
+                    Source::Asound(asound, drm, _) => Source::Asound(asound, drm, Some(file)),
+                    _ => return Err("--pw-dump goes after --asound".into()),
                 };
             }
             "--record-coreaudio" => source = Source::RecordCoreAudio,
@@ -141,13 +158,13 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok((source, json))
+    Ok((source, json, budget))
 }
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (source, json) = match parse(&args) {
+    let (source, json, budget) = match parse(&args) {
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("{why}\n{USAGE}");
@@ -155,16 +172,26 @@ fn main() -> ExitCode {
         }
     };
     let readings = match source {
-        Source::Machine => Ok(sink::read_all()),
+        Source::Machine => {
+            match budget {
+                Some(b) => eprintln!("pipewire budget: {} ms", b.as_millis()),
+                None => eprintln!("pipewire budget: none given, pw-dump is not run"),
+            }
+            Ok(sink::read_all_within(budget))
+        }
         Source::EldProc(file) => from_eld_proc(&file).map(|r| vec![r]),
         Source::AndroidRecording(file) => from_android_recording(&file),
         Source::WebosDir(dir) => from_webos_dir(&dir).map(|r| vec![r]),
-        Source::Asound(asound, drm) => {
+        Source::Asound(asound, drm, pw) => {
             let drm = drm.unwrap_or_else(|| "/nonexistent-drm".into());
-            Ok(sink::read_asound(&LinuxPaths {
-                asound: Path::new(&asound),
-                drm: Path::new(&drm),
-            }))
+            let dump = pw.map(|file| read_text(Path::new(&file)));
+            Ok(sink::read_asound_with(
+                &LinuxPaths {
+                    asound: Path::new(&asound),
+                    drm: Path::new(&drm),
+                },
+                dump,
+            ))
         }
         Source::CoreAudioFile(file) => from_coreaudio_file(&file).map(|r| vec![r]),
         Source::WasapiFile(file) => from_wasapi_file(&file),

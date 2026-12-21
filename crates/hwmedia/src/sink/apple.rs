@@ -203,6 +203,7 @@ pub fn sink_of(api: &dyn CoreAudioApi, device: u32) -> SinkReading {
         name,
         kind,
         source: "CoreAudio kAudioStreamPropertyAvailablePhysicalFormats".into(),
+        profile: None,
         bitstream: bitstream_of(api, device),
     })
 }

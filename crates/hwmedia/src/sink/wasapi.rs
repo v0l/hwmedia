@@ -278,6 +278,7 @@ pub fn sink_of(api: &dyn WasapiApi, id: &str) -> SinkReading {
         name,
         kind,
         source: "WASAPI IAudioClient::IsFormatSupported, exclusive mode, IEC 61937 subtypes".into(),
+        profile: None,
         bitstream: bitstream_of(api, id),
     })
 }

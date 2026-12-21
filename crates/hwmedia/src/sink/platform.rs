@@ -95,8 +95,12 @@ fn windows_all() -> Vec<SinkReading> {
 }
 
 pub fn read_all() -> Vec<SinkReading> {
+    read_all_within(None)
+}
+
+pub fn read_all_within(pipewire_budget: Option<std::time::Duration>) -> Vec<SinkReading> {
     match Platform::current() {
-        Some(Platform::Linux) => linux_all(),
+        Some(Platform::Linux) => linux_all(pipewire_budget),
         Some(Platform::Android) => android_all(),
         Some(Platform::Windows) => windows_all(),
         _ => vec![read()],
@@ -115,19 +119,32 @@ fn android_all() -> Vec<SinkReading> {
     )]
 }
 
-fn linux_all() -> Vec<SinkReading> {
+fn linux_all(pipewire_budget: Option<std::time::Duration>) -> Vec<SinkReading> {
     #[cfg(all(target_os = "linux", feature = "webos"))]
     if crate::webos::webos_release().is_some() {
         return vec![crate::webos::device::sink()];
     }
-    super::linux::read_all(&super::linux::LinuxPaths {
-        asound: std::path::Path::new(super::linux::ASOUND_DIR),
-        drm: std::path::Path::new(super::linux::DRM_DIR),
-    })
+    super::linux::read_all_with(
+        &super::linux::LinuxPaths {
+            asound: std::path::Path::new(super::linux::ASOUND_DIR),
+            drm: std::path::Path::new(super::linux::DRM_DIR),
+        },
+        pipewire_dump(pipewire_budget),
+    )
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn pipewire_dump(budget: Option<std::time::Duration>) -> Option<Result<String, String>> {
+    Some(super::pipewire::dump_system(budget))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+fn pipewire_dump(_budget: Option<std::time::Duration>) -> Option<Result<String, String>> {
+    None
 }
 
 fn linux() -> SinkReading {
-    super::linux::best(linux_all())
+    super::linux::best(linux_all(None))
 }
 
 #[cfg(target_os = "macos")]
@@ -152,6 +169,7 @@ pub fn browser_reading() -> SinkReading {
         name: "browser audio output".into(),
         kind: OutputKind::Browser,
         source: "Web Audio and WebCodecs".into(),
+        profile: None,
         bitstream: Bitstream::Absent(
             "a browser plays decoded PCM through Web Audio and has no route for a compressed bitstream"
                 .into(),

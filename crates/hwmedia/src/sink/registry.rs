@@ -20,13 +20,7 @@ pub const OUTPUT_KINDS: [(&str, &str, Route); 42] = [
     ("linux", "Hdmi", Route::Produced),
     ("linux", "Spdif", Route::Produced),
     ("linux", "Usb", Route::Produced),
-    (
-        "linux",
-        "Bluetooth",
-        Route::Refused(
-            "ALSA cards do not carry Bluetooth, bluez sinks exist only in PipeWire and PulseAudio",
-        ),
-    ),
+    ("linux", "Bluetooth", Route::Produced),
     (
         "linux",
         "Browser",

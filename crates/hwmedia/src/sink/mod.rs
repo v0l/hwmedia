@@ -10,6 +10,8 @@ mod apple;
 mod coreaudio;
 mod eld;
 mod linux;
+#[cfg(feature = "pipewire")]
+mod pipewire;
 mod platform;
 mod registry;
 mod wasapi;
@@ -23,12 +25,15 @@ pub use apple::{
 #[cfg(target_os = "macos")]
 pub use coreaudio::HalApi;
 pub use eld::{DescriptorDetail, Eld, EldFormat, EldLayout, EldSad};
-pub use linux::{ASOUND_DIR, DRM_DIR, LinuxPaths, read_all as read_asound};
-pub use platform::{Platform, browser_reading, read, read_all, read_on};
+pub use linux::{
+    ASOUND_DIR, DRM_DIR, LinuxPaths, read_all as read_asound, read_all_with as read_asound_with,
+};
+#[cfg(feature = "pipewire")]
+pub use pipewire::dump_system as pipewire_dump;
+pub use platform::{Platform, browser_reading, read, read_all, read_all_within, read_on};
 pub use registry::{OUTPUT_KINDS, Route};
 pub use wasapi::{
-    Hresult, Probe, RecordedWasapi, WasapiApi, read_all as wasapi_read_all,
-    record as wasapi_record,
+    Hresult, Probe, RecordedWasapi, WasapiApi, read_all as wasapi_read_all, record as wasapi_record,
 };
 #[cfg(windows)]
 pub use wasapi_system::SystemWasapi;
@@ -101,10 +106,113 @@ pub struct Sink {
     pub name: String,
     pub kind: OutputKind,
     pub source: String,
+    pub profile: Option<SinkProfile>,
     pub bitstream: Bitstream,
 }
 
 pub type SinkReading = Reading<Sink>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Yes,
+    No,
+    Unknown,
+}
+
+impl Availability {
+    pub fn parse(text: &str) -> Availability {
+        match text {
+            "yes" => Availability::Yes,
+            "no" => Availability::No,
+            _ => Availability::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Availability::Yes => "yes",
+            Availability::No => "no",
+            Availability::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileRoute {
+    Off,
+    Hdmi,
+    Spdif,
+    Analog,
+    Headset,
+    Bluetooth,
+    ProAudio,
+    Other(String),
+}
+
+impl ProfileRoute {
+    pub fn label(&self) -> &str {
+        match self {
+            ProfileRoute::Off => "off",
+            ProfileRoute::Hdmi => "hdmi",
+            ProfileRoute::Spdif => "spdif",
+            ProfileRoute::Analog => "analog",
+            ProfileRoute::Headset => "headset",
+            ProfileRoute::Bluetooth => "a2dp",
+            ProfileRoute::ProAudio => "pro-audio",
+            ProfileRoute::Other(name) => name,
+        }
+    }
+
+    pub fn digital(&self) -> bool {
+        matches!(self, ProfileRoute::Hdmi | ProfileRoute::Spdif)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortReading {
+    pub name: String,
+    pub description: String,
+    pub availability: Availability,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SinkProfile {
+    pub card: String,
+    pub name: String,
+    pub description: String,
+    pub route: ProfileRoute,
+    pub ports: Vec<PortReading>,
+    pub codec: Option<String>,
+}
+
+impl SinkProfile {
+    pub fn blocks_passthrough(&self) -> Option<String> {
+        let named = format!("profile {} ({})", self.name, self.description);
+        match &self.route {
+            ProfileRoute::Off => Some(format!(
+                "{named} of {} disables every route, so no bitstream can reach the sink",
+                self.card
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn blocks_digital_sink(&self) -> Option<String> {
+        if let Some(why) = self.blocks_passthrough() {
+            return Some(why);
+        }
+        if self.route.digital() {
+            return None;
+        }
+        Some(format!(
+            "profile {} ({}) of {} carries the {} route, not a digital or HDMI one",
+            self.name,
+            self.description,
+            self.card,
+            self.route.label()
+        ))
+    }
+}
 
 impl Sink {
     pub fn entries(&self) -> &[SinkEntry] {
@@ -145,6 +253,7 @@ impl Sink {
             name: name.to_string(),
             kind,
             source: source.to_string(),
+            profile: None,
             bitstream,
         })
     }
@@ -242,6 +351,28 @@ pub fn text(reading: &SinkReading) -> String {
     };
     let _ = writeln!(out, "sink: {} ({})", sink.name, sink.kind.label());
     let _ = writeln!(out, "source: {}", sink.source);
+    if let Some(profile) = &sink.profile {
+        let _ = writeln!(
+            out,
+            "profile: {} ({}) carries {} on {}",
+            profile.name,
+            profile.description,
+            profile.route.label(),
+            profile.card
+        );
+        if let Some(codec) = &profile.codec {
+            let _ = writeln!(out, "codec: {codec}");
+        }
+        for port in &profile.ports {
+            let _ = writeln!(
+                out,
+                "  port {} ({}): available {}",
+                port.name,
+                port.description,
+                port.availability.label()
+            );
+        }
+    }
     match &sink.bitstream {
         Bitstream::Absent(why) => {
             let _ = writeln!(out, "bitstream: none ({why})");
@@ -327,11 +458,41 @@ pub fn json(reading: &SinkReading) -> String {
             format!("{{\"listed\":[{}]}}", items.join(","))
         }
     };
+    let profile = match &sink.profile {
+        None => "null".to_string(),
+        Some(p) => {
+            let ports: Vec<String> = p
+                .ports
+                .iter()
+                .map(|port| {
+                    format!(
+                        "{{\"name\":{},\"description\":{},\"available\":{}}}",
+                        json_string(&port.name),
+                        json_string(&port.description),
+                        json_string(port.availability.label())
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"card\":{},\"name\":{},\"description\":{},\"route\":{},\"codec\":{},\"blocks_passthrough\":{},\"ports\":[{}]}}",
+                json_string(&p.card),
+                json_string(&p.name),
+                json_string(&p.description),
+                json_string(p.route.label()),
+                p.codec.as_deref().map_or("null".into(), json_string),
+                p.blocks_passthrough()
+                    .as_deref()
+                    .map_or("null".into(), json_string),
+                ports.join(",")
+            )
+        }
+    };
     format!(
-        "{{\"name\":{},\"kind\":{},\"source\":{},\"bitstream\":{}}}",
+        "{{\"name\":{},\"kind\":{},\"source\":{},\"profile\":{},\"bitstream\":{}}}",
         json_string(&sink.name),
         json_string(sink.kind.label()),
         json_string(&sink.source),
+        profile,
         bitstream
     )
 }
@@ -353,6 +514,8 @@ pub fn fully_read(reading: &SinkReading) -> bool {
 mod android_tests;
 #[cfg(test)]
 mod coreaudio_tests;
+#[cfg(all(test, feature = "pipewire"))]
+mod pipewire_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

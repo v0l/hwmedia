@@ -558,6 +558,15 @@ fn kind_name(kind: &OutputKind) -> &'static str {
     }
 }
 
+fn linux_fixture_readings() -> Vec<SinkReading> {
+    let readings = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
+        .iter()
+        .flat_map(|d| asound(d));
+    #[cfg(feature = "pipewire")]
+    let readings = readings.chain(super::pipewire_tests::bluetooth_readings());
+    readings.collect()
+}
+
 #[test]
 fn every_output_kind_is_produced_or_refused_by_every_platform_reader_in_one_registry() {
     let source =
@@ -617,9 +626,9 @@ fn every_output_kind_is_produced_or_refused_by_every_platform_reader_in_one_regi
     }
     for (platform, kind, route) in OUTPUT_KINDS {
         if platform == "linux" && route == Route::Produced {
-            let seen = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
+            let readings = linux_fixture_readings();
+            let seen = readings
                 .iter()
-                .flat_map(|d| asound(d))
                 .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
                 .any(|k| k == kind);
             assert!(seen, "no fixture makes the Linux reader produce {kind}");

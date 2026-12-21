@@ -119,6 +119,7 @@ fn output_sink(output: &Output, source: &str, bitstream: Bitstream) -> SinkReadi
         name: sink_name(output),
         kind: table::output_kind(output.device_type),
         source: source.into(),
+        profile: None,
         bitstream,
     })
 }
@@ -153,6 +154,7 @@ fn read_probe(system: &dyn AudioSystem, api: i32) -> SinkReading {
             name: "default audio route".into(),
             kind: OutputKind::Other("unread".into()),
             source,
+            profile: None,
             bitstream: listed(
                 entries,
                 "isDirectPlaybackSupported accepted no compressed format on the default route",

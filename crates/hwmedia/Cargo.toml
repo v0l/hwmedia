@@ -17,11 +17,12 @@ features = ["wgpu"]
 rustc-args = ["--cfg", "web_sys_unstable_apis"]
 
 [features]
-default = ["nvidia", "vaapi", "v4l2", "webos"]
+default = ["nvidia", "vaapi", "v4l2", "webos", "pipewire"]
 nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
 vaapi = ["dep:libloading"]
 v4l2 = []
 webos = ["dep:libloading", "dep:serde_json"]
+pipewire = ["dep:serde_json"]
 conformance = []
 wgpu = ["dep:wgpu", "dep:ash", "dep:libc", "dep:objc2", "dep:objc2-metal"]
 

@@ -338,6 +338,7 @@ pub fn sink_from(reading: &SoundReading) -> SinkReading {
             name: name.to_string(),
             kind,
             source: SOUND_OUTPUT_URI.to_string(),
+            profile: None,
             bitstream,
         })
     };

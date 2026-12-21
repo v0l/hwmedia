@@ -20,3 +20,5 @@ sad3_rates		[0xc0] 44100 48000
 sad4_coding_type	[0xc] MLP (Dolby TrueHD)
 sad4_channels		8
 sad4_rates		[0x1080] 48000 192000
+codec_pin_nid		0x4
+codec_dev_id		0x3

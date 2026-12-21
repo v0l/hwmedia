@@ -36,6 +36,128 @@ struct CodecOut {
 }
 
 pub fn read_all(paths: &LinuxPaths) -> Vec<SinkReading> {
+    read_all_with(paths, None)
+}
+
+pub fn read_all_with(
+    paths: &LinuxPaths,
+    pipewire: Option<Result<String, String>>,
+) -> Vec<SinkReading> {
+    #[cfg(feature = "pipewire")]
+    {
+        let graph = match pipewire {
+            None => None,
+            Some(Ok(dump)) => Some(super::pipewire::parse_dump(&dump)),
+            Some(Err(why)) => Some(Err(why)),
+        };
+        let mut out = read_alsa(paths, graph.as_ref().and_then(|g| g.as_ref().ok()));
+        match graph {
+            None => {}
+            Some(Ok(graph)) => out.extend(super::pipewire::bluetooth_sinks(&graph)),
+            Some(Err(why)) => out.push(Reading::Unread(why)),
+        }
+        out
+    }
+    #[cfg(not(feature = "pipewire"))]
+    {
+        let mut out = read_alsa(paths, None);
+        if pipewire.is_some() {
+            out.push(Reading::Unread(
+                "this build has no pipewire feature, card profiles and Bluetooth sinks were not read"
+                    .into(),
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(feature = "pipewire")]
+type Graph = super::pipewire::PwGraph;
+#[cfg(not(feature = "pipewire"))]
+type Graph = std::convert::Infallible;
+
+#[cfg(feature = "pipewire")]
+fn pin_of(eld_file: &Path) -> Option<(u32, u32)> {
+    let text = std::fs::read_to_string(eld_file).ok()?;
+    let field = |key: &str| {
+        let value = text
+            .lines()
+            .find_map(|l| l.strip_prefix(key))?
+            .trim()
+            .trim_start_matches("0x");
+        u32::from_str_radix(value, 16).ok()
+    };
+    Some((field("codec_pin_nid")?, field("codec_dev_id").unwrap_or(0)))
+}
+
+#[cfg(feature = "pipewire")]
+fn hdmi_pcm_of(card: &Card, pcm: &[PcmLine], source: &str) -> Result<u32, String> {
+    let eld = Path::new(source.split(" and ").next().unwrap_or(source));
+    let (pin, dev) =
+        pin_of(eld).ok_or_else(|| format!("{} has no codec_pin_nid", eld.display()))?;
+    let all: Vec<(u32, u32)> = files_with_prefix(&card.dir, "eld#")
+        .iter()
+        .filter_map(|p| pin_of(p))
+        .collect();
+    if all.iter().any(|(p, d)| *p == pin && *d > dev) {
+        return Err(format!(
+            "{} is dev {dev} of pin {pin:#x}, a multi stream port with no PCM device of its own",
+            eld.display()
+        ));
+    }
+    let mut pins: Vec<u32> = all.iter().map(|(p, _)| *p).collect();
+    pins.sort_unstable();
+    pins.dedup();
+    let rank = pins.iter().position(|p| *p == pin).unwrap_or_default();
+    let wanted = format!("HDMI {rank}");
+    pcm.iter()
+        .find(|p| p.card == card.index && p.playback && p.name == wanted)
+        .map(|p| p.device)
+        .ok_or_else(|| {
+            format!(
+                "{} is pin {pin:#x}, number {rank} of the card, and /proc/asound/pcm has no playback PCM named {wanted}",
+                eld.display()
+            )
+        })
+}
+
+fn with_profile(
+    card: &Card,
+    pcm_lines: &[PcmLine],
+    graph: Option<&Graph>,
+    readings: Vec<SinkReading>,
+) -> Vec<SinkReading> {
+    #[cfg(feature = "pipewire")]
+    {
+        let Some(pw) = graph.and_then(|g| g.cards.iter().find(|c| c.alsa_card == Some(card.index)))
+        else {
+            return readings;
+        };
+        readings
+            .into_iter()
+            .map(|reading| match reading {
+                Reading::Read(mut sink)
+                    if matches!(sink.kind, OutputKind::Hdmi | OutputKind::Spdif) =>
+                {
+                    let pcm = hdmi_pcm_of(card, pcm_lines, &sink.source);
+                    if let Some(bitstream) = pw.output_verdict(pcm) {
+                        sink.bitstream = bitstream;
+                    }
+                    sink.profile = Some(pw.profile.clone());
+                    Reading::Read(sink)
+                }
+                other => other,
+            })
+            .collect()
+    }
+    #[cfg(not(feature = "pipewire"))]
+    {
+        let _ = (card, pcm_lines, graph);
+        readings
+    }
+}
+
+fn read_alsa(paths: &LinuxPaths, graph: Option<&Graph>) -> Vec<SinkReading> {
     let cards = match read_cards(paths.asound) {
         Ok(cards) => cards,
         Err(why) => return vec![Reading::Unread(why)],
@@ -45,7 +167,7 @@ pub fn read_all(paths: &LinuxPaths) -> Vec<SinkReading> {
     let edids = drm_edids(paths.drm);
     let mut out: Vec<SinkReading> = cards
         .iter()
-        .flat_map(|c| card_outputs(c, &pcm, &edids))
+        .flat_map(|c| with_profile(c, &pcm, graph, card_outputs(c, &pcm, &edids)))
         .collect();
     if out.is_empty() {
         out.push(Reading::Unread(format!(
@@ -303,6 +425,7 @@ fn codec_outputs(card: &Card, codec: &Path) -> Vec<SinkReading> {
                     OutputKind::Speakers
                 },
                 source,
+                profile: None,
                 bitstream,
             })
         })
@@ -329,6 +452,7 @@ fn pcm_outputs(card: &Card, pcm: &[PcmLine]) -> Vec<SinkReading> {
                     name: format!("{} {}", card.name, p.name),
                     kind: OutputKind::Spdif,
                     source: format!("/proc/asound/pcm hw:{},{}", p.card, p.device),
+                    profile: None,
                     bitstream: Bitstream::Unread(
                         "the PCM name marks S/PDIF and the driver does not list what the receiver accepts"
                             .into(),
@@ -378,6 +502,7 @@ fn usb_output(card: &Card) -> SinkReading {
         name,
         kind: OutputKind::Usb,
         source,
+        profile: None,
         bitstream,
     })
 }
