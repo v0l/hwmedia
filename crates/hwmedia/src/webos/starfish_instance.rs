@@ -73,10 +73,6 @@ impl StarfishPresented {
         }
     }
 
-    pub fn backwards_timestamps(&self) -> u64 {
-        self.backwards
-    }
-
     fn can_feed(&self) -> bool {
         let mut session = lock(&self.session);
         if self.stream == Stream::Audio || session.has_audio() {
@@ -309,6 +305,12 @@ impl Drop for StarfishPresented {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl StarfishPresented {
+        fn backwards_timestamps(&self) -> u64 {
+            self.backwards
+        }
+    }
     use crate::webos::starfish::{AudioFormat, StreamAudio};
     use crate::webos::starfish_session::testing::{session, Log};
     use std::sync::{Arc, Mutex};
