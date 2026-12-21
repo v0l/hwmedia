@@ -6,15 +6,21 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- `NvidiaBackend::wgpu_bridge`: hands Native CUDA frames to a wgpu Vulkan device through a pool of OPAQUE_FD imported plane pairs, with a pinned CPU fallback and per route counters.
+- Audio output readers that say which bitstream formats a sink really takes: Linux (ALSA ELD and the DRM EDID, plus PipeWire and bluez profiles behind the default `pipewire` feature with a time budget given by the caller), Android, Windows (WASAPI), Apple (CoreAudio) and webOS. `cargo run --example sink` prints them.
+- An encoder probe, `EncodeProbe::for_config`, that lists every encoder for a size and frame rate in preference order with its limits and a measured frames per second, or the reason it was rejected. `cargo run --example encoder_probe` prints it.
+- Stateless V4L2 HEVC decode through the request API, with the capture pool sized from the stream, a GPU de-tile of Raspberry Pi SAND frames and a DMABuf import probe.
 - Vulkan video decode of H.264, HEVC and AV1 (Main, 8 bit 4:2:0) into wgpu, with capability reporting for the Vulkan video decode queue.
+- `NvidiaBackend::wgpu_bridge`: hands Native CUDA frames to a wgpu Vulkan device through a pool of imported plane pairs, with a pinned CPU fallback and per route counters.
 - Device identity on frames and in capabilities, so a caller can tell which adapter produced a frame. Apple frames say their device is unknown.
-- Measurements of the NVIDIA decode routes into wgpu.
-- CI: a publish dry run job, a Windows examples check and a release workflow that is dry run first.
+- An LG webOS route through the Starfish pipeline, with AC3 and EAC3 audio, HDR metadata and capabilities read from the TV.
+- A publish dry run job, a Windows examples check and a release workflow in CI.
 
 ### Changed
 
-- NVIDIA instance limits are measured on the first open that needs one, not in the capability probe: `examples/caps` went from 6.5 s back to 0.8 s on GPU1 (issue 2728).
+- NVIDIA instance limits are measured on the first open that needs one, not in the capability probe, so `examples/caps` is quick again.
+- VA-API surface syncs are bounded by `VideoDecoderConfig::sync_timeout`, and the NVIDIA VA-API driver is refused when another GPU context of the process or a narrowed CUDA device list would make it hang.
+- The V4L2 decoder asks for the two plane NM12 format first, which fixes wrong chroma on LG TVs.
+- Linux audio and image opens answer `Unsupported` with a reason.
 - Hardware tests on Windows and the Apple ProRes tests print a skip reason and return when the capability probe lists no hardware path, so hosted runners without a GPU or encoder pass honestly.
 - The Apple probe lists ProRes decode only when a hardware decode session really opens.
 - The `windows` crate is built with `Win32_Security`.
