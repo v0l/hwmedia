@@ -1,7 +1,5 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(test)]
-use std::time::Duration;
 
 use libloading::Library;
 
@@ -90,31 +88,6 @@ impl Signals {
             _ => return,
         }
         self.changed.notify_all();
-    }
-
-    #[cfg(test)]
-    pub fn wait_loaded(&self, limit: Duration) -> Result<()> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (state, _) = self
-            .changed
-            .wait_timeout_while(state, limit, |s| !s.load_completed && s.error.is_none())
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(error) = &state.error {
-            return Err(Error::unsupported(
-                Layer::Backend,
-                format!("the Starfish media pipeline reported an error while loading: {error}"),
-            ));
-        }
-        if !state.load_completed {
-            return Err(Error::unsupported(
-                Layer::Backend,
-                format!(
-                    "the Starfish media pipeline did not finish loading in {} ms",
-                    limit.as_millis()
-                ),
-            ));
-        }
-        Ok(())
     }
 
     pub fn frame_ready(&self) -> Option<(i64, u64)> {
@@ -345,6 +318,33 @@ impl Drop for StarfishApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    impl Signals {
+        fn wait_loaded(&self, limit: Duration) -> Result<()> {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (state, _) = self
+                .changed
+                .wait_timeout_while(state, limit, |s| !s.load_completed && s.error.is_none())
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(error) = &state.error {
+                return Err(Error::unsupported(
+                    Layer::Backend,
+                    format!("the Starfish media pipeline reported an error while loading: {error}"),
+                ));
+            }
+            if !state.load_completed {
+                return Err(Error::unsupported(
+                    Layer::Backend,
+                    format!(
+                        "the Starfish media pipeline did not finish loading in {} ms",
+                        limit.as_millis()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    }
 
     #[test]
     fn a_load_that_completes_unblocks_the_wait() {
