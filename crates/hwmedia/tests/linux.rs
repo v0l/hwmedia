@@ -161,3 +161,121 @@ fn nothing_has_the_codec_is_unsupported_with_a_reason() {
     assert_eq!(err.kind, ErrorKind::Unsupported);
     assert!(!err.message.is_empty());
 }
+
+type OpenCall = fn(&LinuxBackend) -> hwmedia::Result<()>;
+
+fn video_only_backend() -> LinuxBackend {
+    LinuxBackend::from_parts(vec![
+        part(
+            "nvidia",
+            Codec::H264,
+            hwmedia::Implementation::Hardware,
+            4096,
+        ),
+        part(
+            "vaapi",
+            Codec::Hevc,
+            hwmedia::Implementation::Hardware,
+            4096,
+        ),
+    ])
+}
+
+fn unsupported_opens() -> Vec<(&'static str, &'static str, OpenCall)> {
+    vec![
+        ("open_audio_decoder", "audio", |b| {
+            b.open_audio_decoder(hwmedia::AudioDecoderConfig {
+                codec: Codec::Aac,
+                sample_rate: 48_000,
+                channels: 2,
+                ..Default::default()
+            })
+            .map(|_| ())
+        }),
+        ("open_audio_encoder", "audio", |b| {
+            b.open_audio_encoder(hwmedia::AudioEncoderConfig {
+                codec: Codec::Aac,
+                sample_rate: 48_000,
+                channels: 2,
+                bitrate_bps: 128_000,
+                ..Default::default()
+            })
+            .map(|_| ())
+        }),
+        ("open_image_decoder", "image", |b| {
+            b.open_image_decoder(hwmedia::ImageDecoderConfig {
+                codec: Codec::Jpeg,
+                ..Default::default()
+            })
+            .map(|_| ())
+        }),
+        ("open_image_encoder", "image", |b| {
+            b.open_image_encoder(hwmedia::ImageEncoderConfig {
+                codec: Codec::Jpeg,
+                width: 640,
+                height: 360,
+                quality: 80,
+                ..Default::default()
+            })
+            .map(|_| ())
+        }),
+    ]
+}
+
+fn trait_open_methods_without_video() -> Vec<String> {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backend.rs"),
+    )
+    .unwrap();
+    source
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("fn open_"))
+        .filter_map(|l| l.split(['(', '<']).next())
+        .map(|n| format!("open_{n}"))
+        .filter(|n| !n.contains("video") && !n.contains("presented"))
+        .collect()
+}
+
+#[test]
+fn every_non_video_open_method_is_covered_by_the_unsupported_table() {
+    let mut in_trait = trait_open_methods_without_video();
+    let mut in_table: Vec<String> = unsupported_opens()
+        .iter()
+        .map(|(n, _, _)| n.to_string())
+        .collect();
+    in_trait.sort();
+    in_table.sort();
+    assert_eq!(in_trait, in_table);
+}
+
+#[test]
+fn audio_and_image_opens_are_unsupported_with_a_reason_naming_the_media() {
+    let backend = video_only_backend();
+    for (name, media, call) in unsupported_opens() {
+        let err = call(&backend).expect_err(name);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{name}");
+        let reason = err.message.to_lowercase();
+        assert!(reason.contains(media), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn audio_and_image_opens_are_unsupported_with_no_parts() {
+    let backend = LinuxBackend::from_parts(Vec::new());
+    for (name, media, call) in unsupported_opens() {
+        let err = call(&backend).expect_err(name);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{name}");
+        assert!(err.message.to_lowercase().contains(media), "{name}");
+    }
+}
+
+#[test]
+fn video_only_parts_list_no_audio_or_image_rows() {
+    let caps = video_only_backend().capabilities();
+    assert!(!caps.entries.is_empty());
+    assert!(
+        caps.entries
+            .iter()
+            .all(|e| e.media == hwmedia::Media::Video)
+    );
+}
