@@ -1,0 +1,13 @@
+default 72
+devices 79 72
+name 79 MacBook Pro Microphone
+transport 79 1651274862
+streams 79 
+name 72 MacBook Pro Speakers
+transport 72 1651274862
+streams 72 73
+format 73 6c70636d 96000 96000 96000 2 32
+format 73 6c70636d 88200 88200 88200 2 32
+format 73 6c70636d 48000 48000 48000 2 32
+format 73 6c70636d 44100 44100 44100 2 32
+formats-end 73

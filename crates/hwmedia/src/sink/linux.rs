@@ -5,20 +5,6 @@ use super::{Bitstream, Eld, OutputKind, Reading, Sink, SinkReading};
 pub const ASOUND_DIR: &str = "/proc/asound";
 pub const DRM_DIR: &str = "/sys/class/drm";
 
-pub const PRODUCED_KINDS: [&str; 4] = ["Speakers", "Hdmi", "Spdif", "Usb"];
-
-pub const REFUSED_KINDS: [(&str, &str); 3] = [
-    (
-        "Bluetooth",
-        "ALSA cards do not carry Bluetooth, bluez sinks exist only in PipeWire and PulseAudio",
-    ),
-    ("Browser", "a browser has no /proc/asound"),
-    (
-        "Other",
-        "an ALSA card the reader cannot classify is an Unread with its name, never a named kind",
-    ),
-];
-
 const CODEC_PCM_ONLY: [&str; 2] = ["PCM", "FLOAT32"];
 const SPDIF_NAME_MARKS: [&str; 4] = ["digital", "s/pdif", "spdif", "iec958"];
 

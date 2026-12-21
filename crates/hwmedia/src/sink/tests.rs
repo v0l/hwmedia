@@ -293,14 +293,10 @@ const NAMED_FACTS: [(&str, &str); 14] = [
     ("EDID_DESCRIPTORS", "EDID descriptor offsets, EDID layout"),
 ];
 
-const MORE_NAMED_FACTS: [(&str, &str); 9] = [
+const MORE_NAMED_FACTS: [(&str, &str); 14] = [
     (
-        "PRODUCED_KINDS",
-        "the output kinds the Linux reader can name, checked by a test",
-    ),
-    (
-        "REFUSED_KINDS",
-        "the output kinds the Linux reader refuses, each with its reason",
+        "OUTPUT_KINDS",
+        "the one registry of output kinds each platform reader produces or refuses, with the reason",
     ),
     (
         "CODEC_PCM_ONLY",
@@ -309,6 +305,30 @@ const MORE_NAMED_FACTS: [(&str, &str); 9] = [
     (
         "SPDIF_NAME_MARKS",
         "ALSA PCM names that mark an S/PDIF device",
+    ),
+    (
+        "NOT_RECORDED",
+        "status a recorded reading returns for a property it never captured",
+    ),
+    (
+        "FOURCC_LINEAR_PCM",
+        "CoreAudio kAudioFormatLinearPCM four character code",
+    ),
+    (
+        "AC3_IDS",
+        "CoreAudio AC-3 physical format ids, 48 kHz IEC 60958",
+    ),
+    (
+        "EAC3_IDS",
+        "CoreAudio E-AC-3 physical format ids at 192 kHz, mpv issue 18783",
+    ),
+    (
+        "TRUEHD_IDS",
+        "CoreAudio MAT physical format ids at 768 kHz, mpv issue 18783",
+    ),
+    (
+        "OBJECT_AUDIO_IDS",
+        "CoreAudio ids that name Atmos, mpv issue 18783",
     ),
     ("ALL", "the platform list, shape only"),
     (
@@ -515,7 +535,7 @@ fn kind_name(kind: &OutputKind) -> &'static str {
 }
 
 #[test]
-fn every_output_kind_is_produced_or_refused_by_the_linux_reader() {
+fn every_output_kind_is_produced_or_refused_by_every_platform_reader_in_one_registry() {
     let source =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sink/mod.rs"))
             .unwrap();
@@ -533,25 +553,34 @@ fn every_output_kind_is_produced_or_refused_by_the_linux_reader() {
         .map(|l| l.split('(').next().unwrap())
         .collect();
     assert!(variants.len() >= 7, "{variants:?}");
-    for variant in variants {
-        let produced = super::linux::PRODUCED_KINDS.contains(&variant);
-        let refused = super::linux::REFUSED_KINDS
-            .iter()
-            .any(|(k, _)| *k == variant);
-        assert!(
-            produced ^ refused,
-            "{variant} must be produced or refused by the Linux reader, not both or neither"
-        );
+    let platforms = ["linux", "apple", "web", "webos"];
+    for platform in platforms {
+        for variant in &variants {
+            let rows = OUTPUT_KINDS
+                .iter()
+                .filter(|(p, k, _)| *p == platform && k == variant)
+                .count();
+            assert_eq!(
+                rows, 1,
+                "{variant} needs exactly one row for {platform} in OUTPUT_KINDS"
+            );
+        }
     }
-    for (name, why) in super::linux::REFUSED_KINDS {
-        assert!(!why.is_empty(), "{name}");
+    for (platform, kind, route) in OUTPUT_KINDS {
+        assert!(platforms.contains(&platform), "{platform}");
+        assert!(variants.contains(&kind), "{kind}");
+        if let Route::Refused(why) = route {
+            assert!(!why.is_empty(), "{platform} {kind}");
+        }
     }
-    for produced in super::linux::PRODUCED_KINDS {
-        let seen = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
-            .iter()
-            .flat_map(|d| asound(d))
-            .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
-            .any(|k| k == produced);
-        assert!(seen, "no fixture makes the Linux reader produce {produced}");
+    for (platform, kind, route) in OUTPUT_KINDS {
+        if platform == "linux" && route == Route::Produced {
+            let seen = ["monitor", "receiver", "spdif_only", "usb_dac", "ripper"]
+                .iter()
+                .flat_map(|d| asound(d))
+                .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
+                .any(|k| k == kind);
+            assert!(seen, "no fixture makes the Linux reader produce {kind}");
+        }
     }
 }
