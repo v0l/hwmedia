@@ -3,6 +3,7 @@ mod caps;
 mod codec;
 mod config;
 mod device;
+mod encoder_probe;
 mod error;
 mod frame;
 #[cfg(target_os = "linux")]
@@ -30,6 +31,7 @@ pub use caps::*;
 pub use codec::*;
 pub use config::*;
 pub use device::*;
+pub use encoder_probe::*;
 pub use error::*;
 pub use frame::*;
 pub use instance::*;

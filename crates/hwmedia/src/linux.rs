@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Backend, Capabilities, ConfigInfo, Direction, Error, Media, PresentedAudioDecoder,
+    Backend, Capabilities, ConfigInfo, EncodeProbe, EncoderCandidate, Direction, Error, Media, PresentedAudioDecoder,
     PresentedAudioDecoderConfig, PresentedVideoDecoder, PresentedVideoDecoderConfig, Result,
     VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
 };
@@ -136,6 +136,27 @@ impl Backend for LinuxBackend {
             }
         }
         caps
+    }
+
+    fn probe_video_encoder(
+        &self,
+        config: &VideoEncoderConfig,
+        probe: Option<EncodeProbe>,
+    ) -> Vec<EncoderCandidate> {
+        let mut candidates: Vec<EncoderCandidate> = self
+            .parts
+            .iter()
+            .flat_map(|part| part.probe_video_encoder(config, probe))
+            .collect();
+        candidates.extend(
+            self.absent
+                .iter()
+                .map(|e| EncoderCandidate::from_error("linux", e)),
+        );
+        if candidates.is_empty() {
+            candidates.push(EncoderCandidate::from_error("linux", &self.no_hardware()));
+        }
+        candidates
     }
 
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {

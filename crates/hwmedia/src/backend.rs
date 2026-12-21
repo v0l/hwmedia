@@ -1,5 +1,6 @@
 use crate::caps::Capabilities;
 use crate::codec::{Direction, Media};
+use crate::encoder_probe::{probe_entries, EncodeProbe, EncoderCandidate};
 use crate::config::{
     AudioDecoderConfig, AudioEncoderConfig, ImageDecoderConfig, ImageEncoderConfig,
     VideoDecoderConfig, VideoEncoderConfig,
@@ -24,6 +25,14 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
 
     fn capabilities(&self) -> Capabilities;
+
+    fn probe_video_encoder(
+        &self,
+        config: &VideoEncoderConfig,
+        probe: Option<EncodeProbe>,
+    ) -> Vec<EncoderCandidate> {
+        probe_entries(self, &self.capabilities(), config, probe)
+    }
 
     fn open_video_decoder(&self, config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
         self.capabilities()

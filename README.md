@@ -17,6 +17,8 @@ fn main() {
 
 Run it with `cargo run --example caps`. Each row names the codec, the implementation (`Hardware`, `NotHardware` or `Unverified`) and the provider that serves it.
 
+`backend.probe_video_encoder(&config, Some(EncodeProbe::for_config(&config)))` lists every encoder for a size and frame rate in preference order, with its limits, a measured frames per second from a short synthetic encode, or the reason it was rejected (`NotPresent`, `Unsupported`, `DriverRefuses`, `TooSlow`). Try it with `cargo run --example encoder_probe -- h264 1920 1080 60`.
+
 ## Backends
 
 | Platform | Backend | Module |
