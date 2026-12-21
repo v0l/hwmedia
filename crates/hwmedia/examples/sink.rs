@@ -84,6 +84,7 @@ fn from_webos_dir(dir: &str) -> Result<SinkReading, String> {
     Ok(sink_from(&SoundReading {
         output: parse_sound_output(&output).map_err(|e| e.to_string()),
         arc: parse_arc_state(&arc).map_err(|e| e.to_string()),
+        route: None,
     }))
 }
 

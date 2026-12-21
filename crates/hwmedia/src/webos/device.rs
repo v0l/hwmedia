@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::sink::{Bitstream, Eld, OutputKind, Reading, Sink, SinkReading};
+use crate::webos::luna_bus;
 use crate::{Codec, Error, Layer, Result};
 
 pub const CODEC_FILE: &str = "/etc/umediaserver/device_codec_capability_config.json";
@@ -255,6 +256,7 @@ pub struct DeviceReading {
 pub struct SoundReading {
     pub output: std::result::Result<SoundOutput, String>,
     pub arc: std::result::Result<ArcState, String>,
+    pub route: Option<&'static str>,
 }
 
 pub fn codec_file_path() -> String {
@@ -267,7 +269,26 @@ fn read_codec_file() -> std::result::Result<CodecFile, String> {
     parse_codec_file(&text).map_err(|e| e.to_string())
 }
 
+pub const ROUTE_BUS: &str = "luna bus (libluna-service2)";
+pub const ROUTE_SEND: &str = "luna-send";
+
 pub fn luna_call(uri: &str, body: &str) -> std::result::Result<String, String> {
+    luna_call_routed(uri, body).map(|(text, _)| text)
+}
+
+pub fn luna_call_routed(
+    uri: &str,
+    body: &str,
+) -> std::result::Result<(String, &'static str), String> {
+    match luna_bus::call(uri, body, LUNA_REPLY_DEADLINE, LUNA_POLL) {
+        Ok(text) => Ok((text, ROUTE_BUS)),
+        Err(bus) => luna_send_call(uri, body)
+            .map(|text| (text, ROUTE_SEND))
+            .map_err(|send| format!("{bus}; {send}")),
+    }
+}
+
+fn luna_send_call(uri: &str, body: &str) -> std::result::Result<String, String> {
     let program = std::env::var(LUNA_SEND_ENV).unwrap_or_else(|_| LUNA_SEND.to_string());
     luna_call_with(&program, uri, body)
 }
@@ -320,11 +341,23 @@ pub fn read_device() -> DeviceReading {
 }
 
 pub fn read_sound() -> SoundReading {
-    SoundReading {
-        output: luna_call(SOUND_OUTPUT_URI, "{}")
-            .and_then(|t| parse_sound_output(&t).map_err(|e| e.to_string())),
-        arc: luna_call(ARC_STATE_URI, "{}")
-            .and_then(|t| parse_arc_state(&t).map_err(|e| e.to_string())),
+    let mut route = None;
+    let mut read = |uri: &str| {
+        luna_call_routed(uri, "{}").map(|(text, via)| {
+            route = Some(via);
+            text
+        })
+    };
+    let output =
+        read(SOUND_OUTPUT_URI).and_then(|t| parse_sound_output(&t).map_err(|e| e.to_string()));
+    let arc = read(ARC_STATE_URI).and_then(|t| parse_arc_state(&t).map_err(|e| e.to_string()));
+    SoundReading { output, arc, route }
+}
+
+fn source_of(uri: &str, route: Option<&str>) -> String {
+    match route {
+        Some(route) => format!("{uri} via {route}"),
+        None => uri.to_string(),
     }
 }
 
@@ -337,7 +370,7 @@ pub fn sink_from(reading: &SoundReading) -> SinkReading {
         Reading::Read(Sink {
             name: name.to_string(),
             kind,
-            source: SOUND_OUTPUT_URI.to_string(),
+            source: source_of(SOUND_OUTPUT_URI, reading.route),
             profile: None,
             bitstream,
         })
@@ -363,19 +396,24 @@ pub fn sink_from(reading: &SoundReading) -> SinkReading {
         }
         SoundOutput::Arc => match &reading.arc {
             Err(why) => Reading::Unread(format!("the ARC state was not read: {why}")),
-            Ok(arc) => arc_sink(arc),
+            Ok(arc) => arc_sink(arc, reading.route),
         },
     }
 }
 
-fn arc_sink(arc: &ArcState) -> SinkReading {
+fn arc_sink(arc: &ArcState, route: Option<&str>) -> SinkReading {
     let name = if arc.activation.is_empty() {
         "ARC"
     } else {
         &arc.activation
     };
     let eld = Eld::from_sad_bytes(name, arc.sads.concat());
-    let mut reading = Sink::from_eld(OutputKind::Hdmi, name, ARC_STATE_URI, &eld);
+    let mut reading = Sink::from_eld(
+        OutputKind::Hdmi,
+        name,
+        &source_of(ARC_STATE_URI, route),
+        &eld,
+    );
     if let (Reading::Read(sink), Some(false)) = (&mut reading, arc.object_audio) {
         if let Bitstream::Listed(entries) = &mut sink.bitstream {
             for entry in entries {
@@ -478,6 +516,7 @@ mod tests {
         SoundReading {
             output: parse_sound_output(&c4("getSoundOutput.json")).map_err(|e| e.to_string()),
             arc: parse_arc_state(&c4("getARCState.json")).map_err(|e| e.to_string()),
+            route: Some(ROUTE_BUS),
         }
     }
 
@@ -532,6 +571,7 @@ mod tests {
             let reading = sink_from(&SoundReading {
                 output: Ok(output.clone()),
                 arc: arc.clone(),
+                route: None,
             });
             match kind {
                 Some(kind) => assert_eq!(reading.read().unwrap().kind, kind, "{output:?}"),
@@ -546,6 +586,7 @@ mod tests {
             sink_from(&SoundReading {
                 output: Ok(output),
                 arc: Err("not asked".into()),
+                route: None,
             })
         };
         for output in [SoundOutput::TvSpeaker, SoundOutput::Bluetooth] {
@@ -567,11 +608,13 @@ mod tests {
         let reading = sink_from(&SoundReading {
             output: Err("no luna-send".into()),
             arc: Err("no luna-send".into()),
+            route: None,
         });
         assert!(reading.unread_reason().unwrap().contains("no luna-send"));
         let reading = sink_from(&SoundReading {
             output: Ok(SoundOutput::Arc),
             arc: Err("timeout".into()),
+            route: None,
         });
         assert!(reading.unread_reason().unwrap().contains("timeout"));
     }
@@ -595,5 +638,22 @@ mod tests {
         assert!(why.contains(CONFIGS_URI), "{why}");
         let why = luna_call_with("true", CONFIGS_URI, "{}").unwrap_err();
         assert!(why.contains("empty reply"), "{why}");
+    }
+
+    #[test]
+    fn a_refused_bus_and_a_missing_luna_send_both_show_in_the_reason() {
+        std::env::set_var(LUNA_SEND_ENV, "/nonexistent/luna-send");
+        let why = luna_call_routed(SOUND_OUTPUT_URI, "{}").unwrap_err();
+        std::env::remove_var(LUNA_SEND_ENV);
+        assert!(why.contains("libluna-service2"), "{why}");
+        assert!(why.contains("/nonexistent/luna-send"), "{why}");
+    }
+
+    #[test]
+    fn the_route_that_answered_is_in_the_sink_source() {
+        let Reading::Read(sink) = sink_from(&c4_sound()) else {
+            panic!("c4 sink unread");
+        };
+        assert!(sink.source.contains(ROUTE_BUS), "{}", sink.source);
     }
 }

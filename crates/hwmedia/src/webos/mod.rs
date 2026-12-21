@@ -3,6 +3,7 @@
 pub mod adts;
 mod backend;
 pub mod device;
+pub mod luna_bus;
 mod exported;
 mod ffi;
 mod instance;
