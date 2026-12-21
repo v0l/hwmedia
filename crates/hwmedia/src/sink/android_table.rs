@@ -160,6 +160,18 @@ pub(super) const ENCODINGS: [Encoding; 8] = [
     },
 ];
 
+pub(super) fn encoding_name(code: i32) -> String {
+    SDK_CONSTANTS
+        .iter()
+        .find(|(class, name, value)| {
+            *class == "AudioFormat" && name.starts_with("ENCODING_") && *value == code
+        })
+        .map_or_else(
+            || format!("encoding {code}"),
+            |(_, name, _)| name.to_string(),
+        )
+}
+
 pub(super) fn encoding(code: i32) -> Option<Encoding> {
     ENCODINGS.iter().find(|e| e.code == code).copied()
 }
@@ -183,7 +195,7 @@ pub(super) fn output_kind(device_type: i32) -> OutputKind {
         TYPE_LINE_DIGITAL => OutputKind::Spdif,
         TYPE_BLUETOOTH_A2DP | TYPE_BLE_HEADSET | TYPE_BLE_SPEAKER => OutputKind::Bluetooth,
         TYPE_BUILTIN_SPEAKER | TYPE_BUILTIN_SPEAKER_SAFE => OutputKind::Speakers,
-        TYPE_USB_DEVICE | TYPE_USB_HEADSET | TYPE_USB_ACCESSORY => OutputKind::Other("usb".into()),
+        TYPE_USB_DEVICE | TYPE_USB_HEADSET | TYPE_USB_ACCESSORY => OutputKind::Usb,
         other => OutputKind::Other(format!("android device type {other}")),
     }
 }

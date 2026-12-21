@@ -1,0 +1,11 @@
+00-00: USB Audio : USB Audio : playback 1 : capture 1
+01-03: HDMI 0 : HDMI 0 : playback 1
+01-07: HDMI 1 : HDMI 1 : playback 1
+01-08: HDMI 2 : HDMI 2 : playback 1
+01-09: HDMI 3 : HDMI 3 : playback 1
+02-00: ALC1220 Analog : ALC1220 Analog : playback 1 : capture 1
+02-01: ALC1220 Digital : ALC1220 Digital : playback 1
+03-03: HDMI 0 : HDMI 0 : playback 1
+03-07: HDMI 1 : HDMI 1 : playback 1
+03-08: HDMI 2 : HDMI 2 : playback 1
+03-09: HDMI 3 : HDMI 3 : playback 1

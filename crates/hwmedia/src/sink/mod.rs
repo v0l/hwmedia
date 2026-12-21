@@ -5,11 +5,24 @@ pub mod android;
 mod android_jni;
 pub mod android_recorded;
 mod android_table;
+mod apple;
+#[cfg(target_os = "macos")]
+mod coreaudio;
 mod eld;
+mod linux;
 mod platform;
+mod registry;
 
+pub use apple::{
+    CoreAudioApi, PhysicalFormat, RecordedApi, read_all as coreaudio_read_all,
+    read_default as coreaudio_read_default, record as coreaudio_record,
+};
+#[cfg(target_os = "macos")]
+pub use coreaudio::HalApi;
 pub use eld::{DescriptorDetail, Eld, EldFormat, EldLayout, EldSad};
-pub use platform::{Platform, browser_reading, read, read_on};
+pub use linux::{ASOUND_DIR, DRM_DIR, LinuxPaths, read_all as read_asound};
+pub use platform::{Platform, browser_reading, read, read_all, read_on};
+pub use registry::{OUTPUT_KINDS, Route};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading<T> {
@@ -38,6 +51,7 @@ pub enum OutputKind {
     Speakers,
     Hdmi,
     Spdif,
+    Usb,
     Bluetooth,
     Browser,
     Other(String),
@@ -49,6 +63,7 @@ impl OutputKind {
             OutputKind::Speakers => "speakers",
             OutputKind::Hdmi => "hdmi",
             OutputKind::Spdif => "spdif",
+            OutputKind::Usb => "usb",
             OutputKind::Bluetooth => "bluetooth",
             OutputKind::Browser => "browser",
             OutputKind::Other(name) => name,
@@ -62,6 +77,7 @@ pub struct SinkEntry {
     pub max_channels: u16,
     pub sample_rates: Vec<u32>,
     pub object_audio: Reading<bool>,
+    pub native: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +123,7 @@ impl Sink {
                     max_channels: u16::from(sad.max_channels),
                     sample_rates: sad.rates_hz.clone(),
                     object_audio,
+                    native: Vec::new(),
                 }),
             }
         }
@@ -191,6 +208,9 @@ pub fn text(reading: &SinkReading) -> String {
                     rates.join(" "),
                     yes_no(&e.object_audio)
                 );
+                for native in &e.native {
+                    let _ = writeln!(out, "    as the platform lists it: {native}");
+                }
             }
         }
     }
@@ -236,12 +256,17 @@ pub fn json(reading: &SinkReading) -> String {
                 .map(|e| {
                     let rates: Vec<String> = e.sample_rates.iter().map(u32::to_string).collect();
                     format!(
-                        "{{\"format\":{},\"code\":{},\"max_channels\":{},\"sample_rates\":[{}],\"object_audio\":{}}}",
+                        "{{\"format\":{},\"code\":{},\"max_channels\":{},\"sample_rates\":[{}],\"object_audio\":{},\"native\":[{}]}}",
                         json_string(&e.format.label()),
                         e.format.code(),
                         e.max_channels,
                         rates.join(","),
-                        json_reading(&e.object_audio)
+                        json_reading(&e.object_audio),
+                        e.native
+                            .iter()
+                            .map(|n| json_string(n))
+                            .collect::<Vec<_>>()
+                            .join(",")
                     )
                 })
                 .collect();
@@ -272,5 +297,7 @@ pub fn fully_read(reading: &SinkReading) -> bool {
 
 #[cfg(test)]
 mod android_tests;
+#[cfg(test)]
+mod coreaudio_tests;
 #[cfg(test)]
 mod tests;

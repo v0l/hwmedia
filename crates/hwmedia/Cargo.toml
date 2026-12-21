@@ -99,6 +99,14 @@ objc2-video-toolbox = { version = "0.3.2", default-features = false, features = 
     "objc2-core-video",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "AudioHardware",
+    "objc2-core-audio-types",
+] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
 libloading = "0.9"

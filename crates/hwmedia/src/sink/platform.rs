@@ -66,7 +66,8 @@ pub fn read_on(platform: Platform) -> SinkReading {
     match platform {
         Platform::Web => browser_reading(),
         Platform::Linux => linux(),
-        Platform::Android => android(),
+        Platform::Android => super::android::best(android_all()),
+        Platform::Apple => apple(),
         other => Reading::Unread(format!(
             "the {} sink reader is not written yet",
             other.name()
@@ -74,27 +75,56 @@ pub fn read_on(platform: Platform) -> SinkReading {
     }
 }
 
-#[cfg(target_os = "android")]
-fn android() -> SinkReading {
-    super::android::read_with(&*super::android::system())
-}
-
-#[cfg(not(target_os = "android"))]
-fn android() -> SinkReading {
-    Reading::Unread("the Android sink reader runs only on an Android build".into())
-}
-
-#[cfg(all(target_os = "linux", feature = "webos"))]
-fn linux() -> SinkReading {
-    match crate::webos::webos_release() {
-        Some(_) => crate::webos::device::sink(),
-        None => Reading::Unread("the Linux sink reader is not written yet".into()),
+pub fn read_all() -> Vec<SinkReading> {
+    match Platform::current() {
+        Some(Platform::Linux) => linux_all(),
+        Some(Platform::Android) => android_all(),
+        _ => vec![read()],
     }
 }
 
-#[cfg(not(all(target_os = "linux", feature = "webos")))]
+#[cfg(target_os = "android")]
+fn android_all() -> Vec<SinkReading> {
+    super::android::read_all(&*super::android::system())
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_all() -> Vec<SinkReading> {
+    vec![Reading::Unread(
+        "the Android sink reader runs only on an Android build".into(),
+    )]
+}
+
+fn linux_all() -> Vec<SinkReading> {
+    #[cfg(all(target_os = "linux", feature = "webos"))]
+    if crate::webos::webos_release().is_some() {
+        return vec![crate::webos::device::sink()];
+    }
+    super::linux::read_all(&super::linux::LinuxPaths {
+        asound: std::path::Path::new(super::linux::ASOUND_DIR),
+        drm: std::path::Path::new(super::linux::DRM_DIR),
+    })
+}
+
 fn linux() -> SinkReading {
-    Reading::Unread("the Linux sink reader is not written yet".into())
+    super::linux::best(linux_all())
+}
+
+#[cfg(target_os = "macos")]
+fn apple() -> SinkReading {
+    super::apple::read_default(&super::coreaudio::HalApi)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apple() -> SinkReading {
+    if cfg!(target_os = "ios") {
+        Reading::Unread(
+            "iOS and tvOS have no CoreAudio device list; AVAudioSession gives routes and channel counts and no list of encoded formats, so a bitstream route is not read"
+                .into(),
+        )
+    } else {
+        Reading::Unread("the Apple sink reader needs CoreAudio on macOS, iOS or tvOS".into())
+    }
 }
 
 pub fn browser_reading() -> SinkReading {

@@ -87,8 +87,12 @@ fn add_entry(
     channels: u16,
 ) {
     let object = object_audio(encoding);
+    let native = table::encoding_name(encoding.code);
     match entries.iter_mut().find(|e| e.format == encoding.format) {
         Some(entry) => {
+            if !entry.native.contains(&native) {
+                entry.native.push(native);
+            }
             entry.max_channels = entry.max_channels.max(channels);
             for rate in rates {
                 if !entry.sample_rates.contains(rate) {
@@ -107,6 +111,7 @@ fn add_entry(
                 max_channels: channels,
                 sample_rates,
                 object_audio: object,
+                native: vec![native],
             });
         }
     }
@@ -256,7 +261,11 @@ pub fn read_all(system: &dyn AudioSystem) -> Vec<SinkReading> {
 }
 
 pub fn read_with(system: &dyn AudioSystem) -> SinkReading {
-    read_all(system)
+    best(read_all(system))
+}
+
+pub fn best(readings: Vec<SinkReading>) -> SinkReading {
+    readings
         .into_iter()
         .next()
         .unwrap_or_else(|| Reading::Unread("no output reading".into()))

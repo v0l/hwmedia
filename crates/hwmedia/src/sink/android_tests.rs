@@ -16,6 +16,17 @@ fn recorded(name: &str) -> Recorded {
     Recorded::parse(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
+pub(super) fn all_fixture_readings() -> Vec<SinkReading> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sink");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with("android_") && n != "android_36_constants.txt")
+        .collect();
+    names.sort();
+    names.iter().flat_map(|n| read_all(&recorded(n))).collect()
+}
+
 fn first(name: &str) -> SinkReading {
     read_with(&recorded(name))
 }
@@ -85,7 +96,7 @@ fn earc_lists_truehd_and_dts_hd_with_object_audio_unread() {
 #[test]
 fn a_usb_dac_with_only_pcm_profiles_has_no_bitstream() {
     let sink = sink("android_usb_dac.txt");
-    assert_eq!(sink.kind, OutputKind::Other("usb".into()));
+    assert_eq!(sink.kind, OutputKind::Usb);
     assert!(matches!(sink.bitstream, Bitstream::Absent(_)));
 }
 
