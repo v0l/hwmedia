@@ -3,9 +3,11 @@ use std::process::ExitCode;
 
 use hwmedia::sink::{self, Eld, LinuxPaths, OutputKind, Sink, SinkReading};
 
-const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | --asound DIR [--drm DIR] | --coreaudio-file FILE | --record-coreaudio]\n\
+const USAGE: &str = "usage: sink [--json] [--eld-proc FILE | --webos-dir DIR | --asound DIR [--drm DIR] | --coreaudio-file FILE | --record-coreaudio | --wasapi-file FILE | --record-wasapi]\n\
   no source: read every output of this machine\n\
   --coreaudio-file FILE: read the default output of recorded CoreAudio property answers\n\
+  --wasapi-file FILE: read every endpoint of recorded WASAPI answers (tests/fixtures/sink/windows_*.wasapi)\n\
+  --record-wasapi: Windows only, print the live endpoint answers in the recorded format (queries only, no stream is opened)\n\
   --record-coreaudio: macOS only, print the live CoreAudio answers in the recorded format\n\
   --eld-proc FILE: parse a recorded /proc/asound/cardN/eld#C.D text\n\
   --android-recording FILE: read every output of a recorded Android audio system (tests/fixtures/sink/android_*.txt)
@@ -20,12 +22,30 @@ enum Source {
     WebosDir(String),
     Asound(String, Option<String>),
     CoreAudioFile(String),
+    WasapiFile(String),
+    RecordWasapi,
     RecordCoreAudio,
 }
 
 fn from_coreaudio_file(file: &str) -> Result<SinkReading, String> {
     let api = sink::RecordedApi::parse(&read_text(Path::new(file))?)?;
     Ok(sink::coreaudio_read_default(&api))
+}
+
+#[cfg(windows)]
+fn record_wasapi() -> Result<(), String> {
+    print!("{}", sink::wasapi_record(&sink::SystemWasapi));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn record_wasapi() -> Result<(), String> {
+    Err("recording WASAPI needs Windows".into())
+}
+
+fn from_wasapi_file(file: &str) -> Result<Vec<SinkReading>, String> {
+    let api = sink::RecordedWasapi::parse(&read_text(Path::new(file))?)?;
+    Ok(sink::wasapi_read_all(&api))
 }
 
 #[cfg(target_os = "macos")]
@@ -110,6 +130,10 @@ fn parse(args: &[String]) -> Result<(Source, bool), String> {
                 };
             }
             "--record-coreaudio" => source = Source::RecordCoreAudio,
+            "--record-wasapi" => source = Source::RecordWasapi,
+            "--wasapi-file" => {
+                source = Source::WasapiFile(it.next().ok_or("--wasapi-file needs a file")?.clone())
+            }
             "--coreaudio-file" => {
                 source =
                     Source::CoreAudioFile(it.next().ok_or("--coreaudio-file needs a file")?.clone())
@@ -143,6 +167,16 @@ fn main() -> ExitCode {
             }))
         }
         Source::CoreAudioFile(file) => from_coreaudio_file(&file).map(|r| vec![r]),
+        Source::WasapiFile(file) => from_wasapi_file(&file),
+        Source::RecordWasapi => {
+            return match record_wasapi() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         Source::RecordCoreAudio => {
             return match record_coreaudio() {
                 Ok(()) => ExitCode::SUCCESS,

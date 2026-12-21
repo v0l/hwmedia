@@ -1,0 +1,14 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {AVR}
+endpoints {AVR}
+name {AVR} Denon AVR-X3700H (NVIDIA High Definition Audio)
+form-factor {AVR} 9
+enumerator {AVR} HDAUDIO
+device-format {AVR} 2 48000 24
+supported {AVR} ac3 2 48000 yes
+supported {AVR} eac3 8 192000 yes
+supported {AVR} eac3_atmos 8 192000 yes
+supported {AVR} dts 2 48000 yes
+supported {AVR} dts_hd 8 192000 yes
+supported {AVR} mlp 8 192000 yes
+rest {AVR} no

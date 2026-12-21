@@ -1,0 +1,8 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {SPK}
+endpoints {SPK}
+name {SPK} Speakers (Realtek High Definition Audio)
+form-factor {SPK} 1
+enumerator {SPK} HDAUDIO
+device-format {SPK} 2 48000 16
+rest {SPK} no

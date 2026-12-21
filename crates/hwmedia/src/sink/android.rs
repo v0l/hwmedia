@@ -1,4 +1,4 @@
-use super::android_table::{self as table, ObjectAudio};
+use super::android_table as table;
 use super::eld::sad_rates_hz;
 use super::{Bitstream, OutputKind, Reading, Sink, SinkEntry, SinkReading};
 
@@ -65,19 +65,7 @@ fn channel_count(mask: i32) -> u16 {
 }
 
 fn object_audio(encoding: table::Encoding) -> Reading<bool> {
-    match encoding.object_audio {
-        ObjectAudio::Yes => Reading::Read(true),
-        ObjectAudio::No => Reading::Read(false),
-        ObjectAudio::NotListed(why) => Reading::Unread(why.into()),
-    }
-}
-
-fn merge_object_audio(a: Reading<bool>, b: Reading<bool>) -> Reading<bool> {
-    match (a, b) {
-        (Reading::Read(true), _) | (_, Reading::Read(true)) => Reading::Read(true),
-        (Reading::Unread(why), _) | (_, Reading::Unread(why)) => Reading::Unread(why),
-        _ => Reading::Read(false),
-    }
+    encoding.object_audio.reading()
 }
 
 fn add_entry(
@@ -86,35 +74,14 @@ fn add_entry(
     rates: &[u32],
     channels: u16,
 ) {
-    let object = object_audio(encoding);
-    let native = table::encoding_name(encoding.code);
-    match entries.iter_mut().find(|e| e.format == encoding.format) {
-        Some(entry) => {
-            if !entry.native.contains(&native) {
-                entry.native.push(native);
-            }
-            entry.max_channels = entry.max_channels.max(channels);
-            for rate in rates {
-                if !entry.sample_rates.contains(rate) {
-                    entry.sample_rates.push(*rate);
-                }
-            }
-            entry.sample_rates.sort_unstable();
-            let previous = std::mem::replace(&mut entry.object_audio, Reading::Read(false));
-            entry.object_audio = merge_object_audio(previous, object);
-        }
-        None => {
-            let mut sample_rates = rates.to_vec();
-            sample_rates.sort_unstable();
-            entries.push(SinkEntry {
-                format: encoding.format,
-                max_channels: channels,
-                sample_rates,
-                object_audio: object,
-                native: vec![native],
-            });
-        }
-    }
+    super::add_entry(
+        entries,
+        encoding.format,
+        rates,
+        channels,
+        object_audio(encoding),
+        table::encoding_name(encoding.code),
+    );
 }
 
 fn entries_from_profiles(profiles: &[Profile]) -> Vec<SinkEntry> {

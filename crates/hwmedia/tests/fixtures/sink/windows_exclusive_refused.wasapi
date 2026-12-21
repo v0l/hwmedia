@@ -1,0 +1,16 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+# the user turned off "allow applications to take exclusive control", AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED
+default {AVR}
+endpoints {AVR} {SPK}
+name {AVR} Yamaha RX-V6A (Intel Display Audio)
+form-factor {AVR} 9
+enumerator {AVR} HDAUDIO
+device-format {AVR} 2 48000 24
+supported {AVR} ac3 2 48000 err:8889000e
+supported {AVR} eac3 8 192000 err:8889000e
+rest {AVR} no
+name {SPK} Speakers (Realtek High Definition Audio)
+form-factor {SPK} err:88890004
+enumerator {SPK} HDAUDIO
+device-format {SPK} 2 48000 16
+rest {SPK} no

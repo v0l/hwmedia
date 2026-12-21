@@ -1,0 +1,8 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {USB}
+endpoints {USB}
+name {USB} Speakers (USB Audio DAC)
+form-factor {USB} 1
+enumerator {USB} USB
+device-format {USB} 2 96000 24
+rest {USB} no

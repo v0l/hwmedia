@@ -1,0 +1,10 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {SPDIF}
+endpoints {SPDIF}
+name {SPDIF} Digital Output (Realtek Digital Output)
+form-factor {SPDIF} 8
+enumerator {SPDIF} HDAUDIO
+device-format {SPDIF} 2 48000 16
+supported {SPDIF} ac3 2 48000 yes
+supported {SPDIF} dts 2 48000 yes
+rest {SPDIF} no

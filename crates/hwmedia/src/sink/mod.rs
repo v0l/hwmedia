@@ -12,6 +12,9 @@ mod eld;
 mod linux;
 mod platform;
 mod registry;
+mod wasapi;
+#[cfg(windows)]
+mod wasapi_system;
 
 pub use apple::{
     CoreAudioApi, PhysicalFormat, RecordedApi, read_all as coreaudio_read_all,
@@ -23,6 +26,12 @@ pub use eld::{DescriptorDetail, Eld, EldFormat, EldLayout, EldSad};
 pub use linux::{ASOUND_DIR, DRM_DIR, LinuxPaths, read_all as read_asound};
 pub use platform::{Platform, browser_reading, read, read_all, read_on};
 pub use registry::{OUTPUT_KINDS, Route};
+pub use wasapi::{
+    Hresult, Probe, RecordedWasapi, WasapiApi, read_all as wasapi_read_all,
+    record as wasapi_record,
+};
+#[cfg(windows)]
+pub use wasapi_system::SystemWasapi;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading<T> {
@@ -172,6 +181,51 @@ impl SinkEntry {
     }
 }
 
+pub(super) fn add_entry(
+    entries: &mut Vec<SinkEntry>,
+    format: EldFormat,
+    rates: &[u32],
+    channels: u16,
+    object_audio: Reading<bool>,
+    native: String,
+) {
+    match entries.iter_mut().find(|e| e.format == format) {
+        Some(entry) => {
+            if !entry.native.contains(&native) {
+                entry.native.push(native);
+            }
+            entry.max_channels = entry.max_channels.max(channels);
+            for rate in rates {
+                if !entry.sample_rates.contains(rate) {
+                    entry.sample_rates.push(*rate);
+                }
+            }
+            entry.sample_rates.sort_unstable();
+            let previous = std::mem::replace(&mut entry.object_audio, Reading::Read(false));
+            entry.object_audio = merge_object_audio(previous, object_audio);
+        }
+        None => {
+            let mut sample_rates = rates.to_vec();
+            sample_rates.sort_unstable();
+            entries.push(SinkEntry {
+                format,
+                max_channels: channels,
+                sample_rates,
+                object_audio,
+                native: vec![native],
+            });
+        }
+    }
+}
+
+fn merge_object_audio(a: Reading<bool>, b: Reading<bool>) -> Reading<bool> {
+    match (a, b) {
+        (Reading::Read(true), _) | (_, Reading::Read(true)) => Reading::Read(true),
+        (Reading::Unread(why), _) | (_, Reading::Unread(why)) => Reading::Unread(why),
+        _ => Reading::Read(false),
+    }
+}
+
 fn yes_no(value: &Reading<bool>) -> String {
     match value {
         Reading::Read(true) => "yes".into(),
@@ -301,3 +355,5 @@ mod android_tests;
 mod coreaudio_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wasapi_tests;

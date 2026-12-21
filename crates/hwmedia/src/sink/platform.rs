@@ -68,17 +68,37 @@ pub fn read_on(platform: Platform) -> SinkReading {
         Platform::Linux => linux(),
         Platform::Android => super::android::best(android_all()),
         Platform::Apple => apple(),
-        other => Reading::Unread(format!(
-            "the {} sink reader is not written yet",
-            other.name()
-        )),
+        Platform::Windows => windows_default(),
     }
+}
+
+#[cfg(windows)]
+fn windows_default() -> SinkReading {
+    super::wasapi::read_default(&super::SystemWasapi)
+}
+
+#[cfg(not(windows))]
+fn windows_default() -> SinkReading {
+    windows_all().remove(0)
+}
+
+#[cfg(windows)]
+fn windows_all() -> Vec<SinkReading> {
+    super::wasapi::read_all(&super::SystemWasapi)
+}
+
+#[cfg(not(windows))]
+fn windows_all() -> Vec<SinkReading> {
+    vec![Reading::Unread(
+        "the Windows sink reader runs only on a Windows build".into(),
+    )]
 }
 
 pub fn read_all() -> Vec<SinkReading> {
     match Platform::current() {
         Some(Platform::Linux) => linux_all(),
         Some(Platform::Android) => android_all(),
+        Some(Platform::Windows) => windows_all(),
         _ => vec![read()],
     }
 }

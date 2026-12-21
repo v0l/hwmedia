@@ -1,0 +1,11 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {TV}
+endpoints {TV}
+name {TV} LG TV (AMD High Definition Audio Device)
+form-factor {TV} 9
+enumerator {TV} HDAUDIO
+device-format {TV} 2 48000 16
+supported {TV} ac3 2 48000 yes
+supported {TV} eac3 8 192000 yes
+supported {TV} dts 2 48000 yes
+rest {TV} no

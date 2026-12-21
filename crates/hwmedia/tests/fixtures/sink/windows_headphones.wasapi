@@ -1,0 +1,13 @@
+# hand written from the documented IsFormatSupported behaviour, not recorded on a device
+default {BT}
+endpoints {BT} {HP}
+name {BT} Headphones (WH-1000XM5 Hands-Free)
+form-factor {BT} 3
+enumerator {BT} BTHENUM
+device-format {BT} 2 44100 16
+rest {BT} no
+name {HP} Headphones (Realtek High Definition Audio)
+form-factor {HP} 3
+enumerator {HP} HDAUDIO
+device-format {HP} 2 48000 16
+rest {HP} no

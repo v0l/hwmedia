@@ -293,7 +293,19 @@ const NAMED_FACTS: [(&str, &str); 14] = [
     ("EDID_DESCRIPTORS", "EDID descriptor offsets, EDID layout"),
 ];
 
-const MORE_NAMED_FACTS: [(&str, &str); 17] = [
+const MORE_NAMED_FACTS: [(&str, &str); 20] = [
+    (
+        "CONTAINER_BITS",
+        "IEC 61937 carries its frames in 16 bit stereo words on the link, IEC 60958",
+    ),
+    (
+        "CHANNEL_MASKS",
+        "WAVEFORMATEXTENSIBLE speaker masks for 2, 4, 6 and 8 channel carriers, ksmedia.h",
+    ),
+    (
+        "FORM_FACTORS",
+        "EndpointFormFactor values, mmdeviceapi.h, checked against the windows crate",
+    ),
     (
         "OUTPUT_KINDS",
         "the one registry of output kinds each platform reader produces or refuses, with the reason",
@@ -565,7 +577,7 @@ fn every_output_kind_is_produced_or_refused_by_every_platform_reader_in_one_regi
         .map(|l| l.split('(').next().unwrap())
         .collect();
     assert!(variants.len() >= 7, "{variants:?}");
-    let platforms = ["linux", "apple", "web", "webos", "android"];
+    let platforms = ["linux", "apple", "web", "webos", "android", "windows"];
     for platform in platforms {
         for variant in &variants {
             let rows = OUTPUT_KINDS
@@ -592,6 +604,15 @@ fn every_output_kind_is_produced_or_refused_by_every_platform_reader_in_one_regi
                 .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
                 .any(|k| k == kind);
             assert!(seen, "no fixture makes the Android reader produce {kind}");
+        }
+    }
+    for (platform, kind, route) in OUTPUT_KINDS {
+        if platform == "windows" && route == Route::Produced {
+            let seen = super::wasapi_tests::all_fixture_readings()
+                .iter()
+                .filter_map(|r| r.read().map(|s| kind_name(&s.kind)))
+                .any(|k| k == kind);
+            assert!(seen, "no fixture makes the Windows reader produce {kind}");
         }
     }
     for (platform, kind, route) in OUTPUT_KINDS {

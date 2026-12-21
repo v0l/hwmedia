@@ -1,4 +1,4 @@
-use super::{EldFormat, OutputKind};
+use super::{EldFormat, OutputKind, Reading};
 
 pub(super) const USAGE_MEDIA: i32 = 1;
 pub(super) const CONTENT_TYPE_MOVIE: i32 = 3;
@@ -106,6 +106,16 @@ pub(super) enum ObjectAudio {
     Yes,
     No,
     NotListed(&'static str),
+}
+
+impl ObjectAudio {
+    pub(super) fn reading(self) -> Reading<bool> {
+        match self {
+            ObjectAudio::Yes => Reading::Read(true),
+            ObjectAudio::No => Reading::Read(false),
+            ObjectAudio::NotListed(why) => Reading::Unread(why.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

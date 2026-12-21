@@ -107,6 +107,7 @@ fn aac_round_trip_keeps_the_tone() {
             side_data: vec![SideData::AudioSpecificConfig(asc)],
             sample_format: None,
             allow_not_hardware: true,
+            object_audio: false,
         })
         .unwrap();
     let pcm: Vec<AudioData> = drive_all(dec.as_mut(), chunks);

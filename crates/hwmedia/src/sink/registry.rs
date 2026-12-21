@@ -4,7 +4,18 @@ pub enum Route {
     Refused(&'static str),
 }
 
-pub const OUTPUT_KINDS: [(&str, &str, Route); 35] = [
+pub const OUTPUT_KINDS: [(&str, &str, Route); 42] = [
+    ("windows", "Speakers", Route::Produced),
+    ("windows", "Hdmi", Route::Produced),
+    ("windows", "Spdif", Route::Produced),
+    ("windows", "Usb", Route::Produced),
+    ("windows", "Bluetooth", Route::Produced),
+    ("windows", "Other", Route::Produced),
+    (
+        "windows",
+        "Browser",
+        Route::Refused("a browser is not a WASAPI render endpoint"),
+    ),
     ("linux", "Speakers", Route::Produced),
     ("linux", "Hdmi", Route::Produced),
     ("linux", "Spdif", Route::Produced),

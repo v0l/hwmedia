@@ -419,7 +419,7 @@ impl RecordedApi {
     }
 }
 
-const NOT_RECORDED: Status = -1;
+pub const NOT_RECORDED: Status = -1;
 
 impl CoreAudioApi for RecordedApi {
     fn default_output(&self) -> Result<u32, Status> {
