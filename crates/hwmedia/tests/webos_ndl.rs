@@ -166,6 +166,59 @@ fn the_starfish_audio_formats_are_listed_only_where_its_library_loads() {
 }
 
 #[test]
+fn every_starfish_audio_format_opens_beside_a_waiting_video_without_hanging() {
+    let _g = serial();
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/webos/c4");
+    std::env::set_var("HWMEDIA_WEBOS_STARFISH", common::build_starfish());
+    std::env::set_var(
+        hwmedia::webos::device::CODEC_FILE_ENV,
+        format!("{fixtures}/device_codec_capability_config.json"),
+    );
+    std::env::set_var(
+        hwmedia::webos::device::LUNA_SEND_ENV,
+        "/nonexistent/luna-send",
+    );
+    let ndl = build(Flavor::V2);
+    let formats: Vec<Codec> = WebosBackend::with_library(&ndl)
+        .unwrap()
+        .capabilities()
+        .entries
+        .iter()
+        .filter(|e| e.media == Media::Audio && e.codec != Codec::Opus)
+        .map(|e| e.codec.clone())
+        .collect();
+    assert!(formats.len() >= 3, "{formats:?}");
+    for codec in formats {
+        let ndl = ndl.clone();
+        let name = codec.to_string();
+        let (done, opened) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let backend = WebosBackend::with_library(&ndl).unwrap();
+            let video = backend
+                .open_presented_video_decoder(video_config(Codec::Hevc, Some("w")))
+                .map_err(|e| e.to_string());
+            let audio = backend
+                .open_presented_audio_decoder(audio_config(codec, vec![]))
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = done.send((video.map(|_| ()), audio));
+        });
+        let (video, audio) = opened
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("opening {name} audio beside the video never returned"));
+        video.unwrap();
+        audio.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    for var in [
+        "HWMEDIA_WEBOS_STARFISH",
+        hwmedia::webos::device::CODEC_FILE_ENV,
+        hwmedia::webos::device::LUNA_SEND_ENV,
+    ] {
+        std::env::remove_var(var);
+    }
+}
+
+#[test]
 fn capability_tables_differ_per_abi_and_never_offer_frames() {
     let _g = serial();
     let v1 = WebosBackend::with_library(&build(Flavor::V1)).unwrap();

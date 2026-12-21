@@ -319,13 +319,14 @@ impl Backend for WebosBackend {
                     "audio joins the Starfish video pipeline: open the video decoder first and the audio decoder before the first video chunk",
                 )
             })?;
+            let max_channels = self
+                .capabilities()
+                .find(Media::Audio, Direction::Decode, &config.decoder.codec)
+                .iter()
+                .map(|e| e.max_channels)
+                .find(|c| *c != 0);
             lock(&session).add_audio(StreamAudio {
-                max_channels: self
-                    .capabilities()
-                    .find(Media::Audio, Direction::Decode, &config.decoder.codec)
-                    .iter()
-                    .map(|e| e.max_channels)
-                    .find(|c| *c != 0),
+                max_channels,
                 object_audio: config.decoder.object_audio,
                 ..StreamAudio::new(format, config.decoder.sample_rate, config.decoder.channels)
             })?;
