@@ -1,0 +1,99 @@
+use super::{Bitstream, OutputKind, Reading, Sink, SinkReading};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Android,
+    Apple,
+    Linux,
+    Web,
+    Windows,
+}
+
+impl Platform {
+    pub const ALL: [Platform; 5] = [
+        Platform::Android,
+        Platform::Apple,
+        Platform::Linux,
+        Platform::Web,
+        Platform::Windows,
+    ];
+
+    pub fn current() -> Option<Platform> {
+        if cfg!(target_arch = "wasm32") {
+            Some(Platform::Web)
+        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+            Some(Platform::Apple)
+        } else if cfg!(target_os = "android") {
+            Some(Platform::Android)
+        } else if cfg!(target_os = "windows") {
+            Some(Platform::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Platform::Linux)
+        } else {
+            None
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Platform::Android => "android",
+            Platform::Apple => "apple",
+            Platform::Linux => "linux",
+            Platform::Web => "web",
+            Platform::Windows => "windows",
+        }
+    }
+}
+
+pub fn read() -> SinkReading {
+    let reading = match Platform::current() {
+        Some(platform) => read_on(platform),
+        None => Reading::Unread(format!("no sink reader for {}", std::env::consts::OS)),
+    };
+    match &reading {
+        Reading::Read(sink) => log::info!(
+            "sink read: {} ({}) from {}",
+            sink.name,
+            sink.kind.label(),
+            sink.source
+        ),
+        Reading::Unread(why) => log::warn!("sink not read: {why}"),
+    }
+    reading
+}
+
+pub fn read_on(platform: Platform) -> SinkReading {
+    match platform {
+        Platform::Web => browser_reading(),
+        Platform::Linux => linux(),
+        other => Reading::Unread(format!(
+            "the {} sink reader is not written yet",
+            other.name()
+        )),
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "webos"))]
+fn linux() -> SinkReading {
+    match crate::webos::webos_release() {
+        Some(_) => crate::webos::device::sink(),
+        None => Reading::Unread("the Linux sink reader is not written yet".into()),
+    }
+}
+
+#[cfg(not(all(target_os = "linux", feature = "webos")))]
+fn linux() -> SinkReading {
+    Reading::Unread("the Linux sink reader is not written yet".into())
+}
+
+pub fn browser_reading() -> SinkReading {
+    Reading::Read(Sink {
+        name: "browser audio output".into(),
+        kind: OutputKind::Browser,
+        source: "Web Audio and WebCodecs".into(),
+        bitstream: Bitstream::Absent(
+            "a browser plays decoded PCM through Web Audio and has no route for a compressed bitstream"
+                .into(),
+        ),
+    })
+}

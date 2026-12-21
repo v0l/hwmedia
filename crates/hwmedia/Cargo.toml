@@ -21,14 +21,14 @@ default = ["nvidia", "vaapi", "v4l2", "webos"]
 nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
 vaapi = ["dep:libloading"]
 v4l2 = []
-webos = ["dep:libloading", "dep:serde_json", "dep:log"]
+webos = ["dep:libloading", "dep:serde_json"]
 conformance = []
 wgpu = ["dep:wgpu", "dep:ash", "dep:libc", "dep:objc2", "dep:objc2-metal"]
 
 [dependencies]
 wgpu = { version = "30", optional = true }
 serde_json = { version = "1", optional = true }
-log = { version = "0.4", optional = true }
+log = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = { version = "0.6", optional = true }
@@ -154,6 +154,9 @@ features = [
   "ImageDecodeOptions", "VideoFrameMetadata",
 ]
 
+[dev-dependencies]
+env_logger = { version = "0.11", default-features = false }
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
 
@@ -167,6 +170,9 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "fa
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 pollster = "1"
+
+[[example]]
+name = "sink"
 
 [[example]]
 name = "webos_tv_check"

@@ -52,6 +52,7 @@ pub mod conformance;
 
 pub mod android;
 pub mod apple;
+pub mod sink;
 pub mod web;
 pub mod windows;
 

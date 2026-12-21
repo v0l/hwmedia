@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::sink::{Bitstream, Eld, OutputKind, Reading, Sink, SinkReading};
 use crate::{Codec, Error, Layer, Result};
 
 pub const CODEC_FILE: &str = "/etc/umediaserver/device_codec_capability_config.json";
@@ -327,6 +328,69 @@ pub fn read_sound() -> SoundReading {
     }
 }
 
+pub fn sink_from(reading: &SoundReading) -> SinkReading {
+    let output = match &reading.output {
+        Ok(o) => o,
+        Err(why) => return Reading::Unread(format!("the sound output was not read: {why}")),
+    };
+    let sink = |kind: OutputKind, name: &str, bitstream: Bitstream| {
+        Reading::Read(Sink {
+            name: name.to_string(),
+            kind,
+            source: SOUND_OUTPUT_URI.to_string(),
+            bitstream,
+        })
+    };
+    match output {
+        SoundOutput::TvSpeaker => sink(
+            OutputKind::Speakers,
+            "TV speakers",
+            Bitstream::Absent("webOS reports the TV speakers as the sound output".into()),
+        ),
+        SoundOutput::Bluetooth => sink(
+            OutputKind::Bluetooth,
+            "Bluetooth",
+            Bitstream::Absent("webOS reports a Bluetooth sound output".into()),
+        ),
+        SoundOutput::Optical => sink(
+            OutputKind::Spdif,
+            "optical",
+            Bitstream::Unread("webOS does not say what the optical receiver accepts".into()),
+        ),
+        SoundOutput::Other(name) => {
+            Reading::Unread(format!("webOS sound output {name} is not known"))
+        }
+        SoundOutput::Arc => match &reading.arc {
+            Err(why) => Reading::Unread(format!("the ARC state was not read: {why}")),
+            Ok(arc) => arc_sink(arc),
+        },
+    }
+}
+
+fn arc_sink(arc: &ArcState) -> SinkReading {
+    let name = if arc.activation.is_empty() {
+        "ARC"
+    } else {
+        &arc.activation
+    };
+    let eld = Eld::from_sad_bytes(name, arc.sads.concat());
+    let mut reading = Sink::from_eld(OutputKind::Hdmi, name, ARC_STATE_URI, &eld);
+    if let (Reading::Read(sink), Some(false)) = (&mut reading, arc.object_audio) {
+        if let Bitstream::Listed(entries) = &mut sink.bitstream {
+            for entry in entries {
+                if entry.object_audio == Reading::Read(true) {
+                    entry.object_audio = Reading::Read(false);
+                }
+            }
+        }
+    }
+    reading
+}
+
+pub fn sink() -> SinkReading {
+    sink_from(&read_sound())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +471,99 @@ mod tests {
         assert!(arc.sads.contains(&[0x57, 0x06, 0x03]));
         assert!(arc.sads.contains(&[0x67, 0x7e, 0x03]));
         assert_eq!(arc.sads.len(), 11);
+    }
+
+    fn c4_sound() -> SoundReading {
+        SoundReading {
+            output: parse_sound_output(&c4("getSoundOutput.json")).map_err(|e| e.to_string()),
+            arc: parse_arc_state(&c4("getARCState.json")).map_err(|e| e.to_string()),
+        }
+    }
+
+    #[test]
+    fn the_c4_neutral_reading_lists_the_receiver_formats_through_the_one_sad_parser() {
+        use crate::sink::EldFormat;
+        let reading = sink_from(&c4_sound());
+        let sink = reading.read().unwrap();
+        assert_eq!(sink.kind, OutputKind::Hdmi);
+        assert_eq!(sink.name, "eARC");
+        let ac3 = sink.entry(EldFormat::Ac3).unwrap();
+        assert_eq!(ac3.max_channels, 6);
+        assert_eq!(ac3.sample_rates, vec![32_000, 44_100, 48_000]);
+        assert_eq!(ac3.object_audio, Reading::Read(false));
+        let eac3 = sink.entry(EldFormat::Eac3).unwrap();
+        assert_eq!(eac3.max_channels, 8);
+        assert_eq!(eac3.object_audio, Reading::Read(true));
+        let truehd = sink.entry(EldFormat::TrueHd).unwrap();
+        assert_eq!(truehd.max_channels, 8);
+        assert_eq!(truehd.sample_rates, vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000]);
+        assert_eq!(truehd.object_audio, Reading::Read(true));
+        assert!(sink.entry(EldFormat::DtsHd).unwrap().object_audio == Reading::Read(true));
+    }
+
+    #[test]
+    fn an_arc_link_that_says_no_object_audio_overrides_the_descriptor_flags() {
+        use crate::sink::EldFormat;
+        let mut sound = c4_sound();
+        sound.arc.as_mut().unwrap().object_audio = Some(false);
+        let reading = sink_from(&sound);
+        let sink = reading.read().unwrap();
+        assert_eq!(
+            sink.entry(EldFormat::Eac3).unwrap().object_audio,
+            Reading::Read(false)
+        );
+    }
+
+    #[test]
+    fn every_webos_sound_output_maps_to_a_kind_or_a_reason() {
+        let arc = Ok(ArcState::default());
+        let cases = [
+            (SoundOutput::TvSpeaker, Some(OutputKind::Speakers)),
+            (SoundOutput::Bluetooth, Some(OutputKind::Bluetooth)),
+            (SoundOutput::Optical, Some(OutputKind::Spdif)),
+            (SoundOutput::Arc, Some(OutputKind::Hdmi)),
+            (SoundOutput::Other("lineout".into()), None),
+        ];
+        for (output, kind) in cases {
+            let reading = sink_from(&SoundReading {
+                output: Ok(output.clone()),
+                arc: arc.clone(),
+            });
+            match kind {
+                Some(kind) => assert_eq!(reading.read().unwrap().kind, kind, "{output:?}"),
+                None => assert!(reading.unread_reason().unwrap().contains("lineout")),
+            }
+        }
+    }
+
+    #[test]
+    fn speakers_and_bluetooth_say_there_is_no_bitstream_and_optical_says_it_was_not_read() {
+        let of = |output| {
+            sink_from(&SoundReading {
+                output: Ok(output),
+                arc: Err("not asked".into()),
+            })
+        };
+        for output in [SoundOutput::TvSpeaker, SoundOutput::Bluetooth] {
+            let reading = of(output);
+            assert!(matches!(reading.read().unwrap().bitstream, Bitstream::Absent(_)));
+        }
+        let reading = of(SoundOutput::Optical);
+        assert!(matches!(reading.read().unwrap().bitstream, Bitstream::Unread(_)));
+    }
+
+    #[test]
+    fn an_unread_tv_gives_the_reason_not_a_default() {
+        let reading = sink_from(&SoundReading {
+            output: Err("no luna-send".into()),
+            arc: Err("no luna-send".into()),
+        });
+        assert!(reading.unread_reason().unwrap().contains("no luna-send"));
+        let reading = sink_from(&SoundReading {
+            output: Ok(SoundOutput::Arc),
+            arc: Err("timeout".into()),
+        });
+        assert!(reading.unread_reason().unwrap().contains("timeout"));
     }
 
     #[test]
