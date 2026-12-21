@@ -1,7 +1,7 @@
 use jni::objects::{JIntArray, JObject, JValue};
 use jni::{JNIEnv, JavaVM};
 
-use super::android::{AudioSystem, Output, Profile, no_java_vm_reason};
+use super::android::{no_java_vm_reason, AudioSystem, Output, Profile};
 use super::android_table as table;
 
 pub struct JniAudioSystem {

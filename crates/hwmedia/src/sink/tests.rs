@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::platform::{Platform, read_on};
+use super::platform::{read_on, Platform};
 
 use super::*;
 
@@ -189,12 +189,10 @@ fn a_dropped_descriptor_byte_makes_object_audio_unread_with_the_reason() {
 fn an_unplugged_port_is_an_unread_sink_with_the_reason() {
     let eld = Eld::parse_proc_text(&fixture("linux_unplugged.eld"));
     let reading = Sink::from_eld(OutputKind::Hdmi, "hdmi 1", "ELD", &eld);
-    assert!(
-        reading
-            .unread_reason()
-            .unwrap()
-            .contains("no connected sink")
-    );
+    assert!(reading
+        .unread_reason()
+        .unwrap()
+        .contains("no connected sink"));
 }
 
 #[test]
@@ -471,12 +469,10 @@ fn ports_without_a_monitor_are_one_unread_with_the_count() {
 fn a_missing_asound_dir_is_unread_with_the_reason() {
     let readings = asound("does_not_exist");
     assert_eq!(readings.len(), 1);
-    assert!(
-        readings[0]
-            .unread_reason()
-            .unwrap()
-            .contains("no ALSA here")
-    );
+    assert!(readings[0]
+        .unread_reason()
+        .unwrap()
+        .contains("no ALSA here"));
 }
 
 #[test]
@@ -507,11 +503,9 @@ fn the_recorded_workstation_reads_usb_analogue_spdif_and_idle_hdmi() {
     assert!(kinds.contains(&&OutputKind::Speakers));
     assert!(kinds.contains(&&OutputKind::Spdif));
     assert!(!kinds.contains(&&OutputKind::Hdmi));
-    assert!(
-        unread(&readings)
-            .iter()
-            .any(|w| w.contains("no monitor with audio"))
-    );
+    assert!(unread(&readings)
+        .iter()
+        .any(|w| w.contains("no monitor with audio")));
 }
 
 #[test]
@@ -559,9 +553,15 @@ fn kind_name(kind: &OutputKind) -> &'static str {
 }
 
 fn linux_fixture_readings() -> Vec<SinkReading> {
-    let readings = ["monitor", "receiver", "spdif_only", "usb_dac", "usb_audio_interface"]
-        .iter()
-        .flat_map(|d| asound(d));
+    let readings = [
+        "monitor",
+        "receiver",
+        "spdif_only",
+        "usb_dac",
+        "usb_audio_interface",
+    ]
+    .iter()
+    .flat_map(|d| asound(d));
     #[cfg(feature = "pipewire")]
     let readings = readings.chain(super::pipewire_tests::bluetooth_readings());
     readings.collect()

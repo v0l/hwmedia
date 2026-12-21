@@ -77,7 +77,7 @@ fn from_eld_proc(file: &str) -> Result<SinkReading, String> {
 
 #[cfg(all(target_os = "linux", feature = "webos"))]
 fn from_webos_dir(dir: &str) -> Result<SinkReading, String> {
-    use hwmedia::webos::device::{SoundReading, parse_arc_state, parse_sound_output, sink_from};
+    use hwmedia::webos::device::{parse_arc_state, parse_sound_output, sink_from, SoundReading};
     let dir = Path::new(dir);
     let output = read_text(&dir.join("getSoundOutput.json"))?;
     let arc = read_text(&dir.join("getARCState.json"))?;

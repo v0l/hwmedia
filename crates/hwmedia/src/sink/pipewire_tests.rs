@@ -98,11 +98,9 @@ fn a_bluez_a2dp_card_is_a_bluetooth_sink_with_its_codec() {
 #[test]
 fn a_missing_daemon_is_one_unread_and_the_alsa_reading_survives() {
     let readings = with_dump("receiver", Err("pw-dump failed: no daemon".into()));
-    assert!(
-        readings
-            .iter()
-            .any(|r| r.unread_reason() == Some("pw-dump failed: no daemon"))
-    );
+    assert!(readings
+        .iter()
+        .any(|r| r.unread_reason() == Some("pw-dump failed: no daemon")));
     let sink = hdmi_sink(&readings);
     assert!(sink.entry(super::EldFormat::Ac3).is_some());
     assert!(sink.profile.is_none());
@@ -111,11 +109,9 @@ fn a_missing_daemon_is_one_unread_and_the_alsa_reading_survives() {
 #[test]
 fn a_dump_that_is_not_json_is_unread_with_the_reason() {
     let readings = with_dump("receiver", Ok("not json".into()));
-    assert!(
-        readings
-            .iter()
-            .any(|r| r.unread_reason().is_some_and(|w| w.contains("not JSON")))
-    );
+    assert!(readings
+        .iter()
+        .any(|r| r.unread_reason().is_some_and(|w| w.contains("not JSON"))));
     assert!(readings.iter().any(|r| matches!(r, Reading::Read(_))));
 }
 
@@ -130,12 +126,10 @@ fn the_recorded_dump_of_this_machine_lists_profiles_and_port_counts() {
     assert_eq!(nvidia.len(), 2);
     assert!(nvidia.iter().all(|c| c.profile.route == ProfileRoute::Off));
     assert!(nvidia.iter().all(|c| !c.profile.ports.is_empty()));
-    assert!(
-        graph
-            .cards
-            .iter()
-            .any(|c| c.profile.route == ProfileRoute::ProAudio)
-    );
+    assert!(graph
+        .cards
+        .iter()
+        .any(|c| c.profile.route == ProfileRoute::ProAudio));
     assert!(graph.cards.iter().all(|c| !c.bluez));
 }
 

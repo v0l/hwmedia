@@ -3,12 +3,12 @@ use std::mem::size_of;
 use std::ptr::NonNull;
 
 use objc2_core_audio::{
-    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectPropertyAddress,
-    AudioStreamRangedDescription, kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
+    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
-    kAudioStreamPropertyAvailablePhysicalFormats,
+    kAudioStreamPropertyAvailablePhysicalFormats, AudioObjectGetPropertyData,
+    AudioObjectGetPropertyDataSize, AudioObjectPropertyAddress, AudioStreamRangedDescription,
 };
 use objc2_core_foundation::CFString;
 
@@ -35,7 +35,11 @@ fn size_of_property(object: u32, mut addr: AudioObjectPropertyAddress) -> Result
             NonNull::from(&mut size),
         )
     };
-    if status == 0 { Ok(size) } else { Err(status) }
+    if status == 0 {
+        Ok(size)
+    } else {
+        Err(status)
+    }
 }
 
 fn read_into<T>(
@@ -57,7 +61,11 @@ fn read_into<T>(
             NonNull::new_unchecked(out.as_mut_ptr().cast::<c_void>()),
         )
     };
-    if status == 0 { Ok(()) } else { Err(status) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(status)
+    }
 }
 
 fn read_array<T: Default + Clone>(

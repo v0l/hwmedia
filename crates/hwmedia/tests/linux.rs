@@ -298,9 +298,8 @@ fn audio_and_image_opens_are_unsupported_with_no_parts() {
 fn video_only_parts_list_no_audio_or_image_rows() {
     let caps = video_only_backend().capabilities();
     assert!(!caps.entries.is_empty());
-    assert!(
-        caps.entries
-            .iter()
-            .all(|e| e.media == hwmedia::Media::Video)
-    );
+    assert!(caps
+        .entries
+        .iter()
+        .all(|e| e.media == hwmedia::Media::Video));
 }

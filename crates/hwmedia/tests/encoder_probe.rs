@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hwmedia::fake::{FakeBackend, Script};
+#[cfg(target_os = "linux")]
+use hwmedia::LinuxBackend;
 use hwmedia::{
     first_accepted, Backend, Capabilities, Codec, CodecCaps, Direction, EmptyBackend, EncodeProbe,
     Implementation, Media, RejectionKind, VideoEncoderConfig,
 };
-#[cfg(target_os = "linux")]
-use hwmedia::LinuxBackend;
 
 const BUDGET: Duration = Duration::from_secs(5);
 

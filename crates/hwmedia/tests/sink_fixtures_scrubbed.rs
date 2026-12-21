@@ -45,5 +45,8 @@ fn sink_fixtures_hold_only_placeholder_identity_values() {
             }
         }
     }
-    assert!(leaks.is_empty(), "identity keys with real values: {leaks:?}");
+    assert!(
+        leaks.is_empty(),
+        "identity keys with real values: {leaks:?}"
+    );
 }

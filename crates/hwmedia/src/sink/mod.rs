@@ -19,21 +19,21 @@ mod wasapi;
 mod wasapi_system;
 
 pub use apple::{
-    CoreAudioApi, PhysicalFormat, RecordedApi, read_all as coreaudio_read_all,
-    read_default as coreaudio_read_default, record as coreaudio_record,
+    read_all as coreaudio_read_all, read_default as coreaudio_read_default,
+    record as coreaudio_record, CoreAudioApi, PhysicalFormat, RecordedApi,
 };
 #[cfg(target_os = "macos")]
 pub use coreaudio::HalApi;
 pub use eld::{DescriptorDetail, Eld, EldFormat, EldLayout, EldSad};
 pub use linux::{
-    ASOUND_DIR, DRM_DIR, LinuxPaths, read_all as read_asound, read_all_with as read_asound_with,
+    read_all as read_asound, read_all_with as read_asound_with, LinuxPaths, ASOUND_DIR, DRM_DIR,
 };
 #[cfg(feature = "pipewire")]
 pub use pipewire::dump_system as pipewire_dump;
-pub use platform::{Platform, browser_reading, read, read_all, read_all_within, read_on};
-pub use registry::{OUTPUT_KINDS, Route};
+pub use platform::{browser_reading, read, read_all, read_all_within, read_on, Platform};
+pub use registry::{Route, OUTPUT_KINDS};
 pub use wasapi::{
-    Hresult, Probe, RecordedWasapi, WasapiApi, read_all as wasapi_read_all, record as wasapi_record,
+    read_all as wasapi_read_all, record as wasapi_record, Hresult, Probe, RecordedWasapi, WasapiApi,
 };
 #[cfg(windows)]
 pub use wasapi_system::SystemWasapi;

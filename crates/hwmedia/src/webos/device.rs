@@ -497,7 +497,10 @@ mod tests {
         assert_eq!(eac3.object_audio, Reading::Read(true));
         let truehd = sink.entry(EldFormat::TrueHd).unwrap();
         assert_eq!(truehd.max_channels, 8);
-        assert_eq!(truehd.sample_rates, vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000]);
+        assert_eq!(
+            truehd.sample_rates,
+            vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        );
         assert_eq!(truehd.object_audio, Reading::Read(true));
         assert!(sink.entry(EldFormat::DtsHd).unwrap().object_audio == Reading::Read(true));
     }
@@ -547,10 +550,16 @@ mod tests {
         };
         for output in [SoundOutput::TvSpeaker, SoundOutput::Bluetooth] {
             let reading = of(output);
-            assert!(matches!(reading.read().unwrap().bitstream, Bitstream::Absent(_)));
+            assert!(matches!(
+                reading.read().unwrap().bitstream,
+                Bitstream::Absent(_)
+            ));
         }
         let reading = of(SoundOutput::Optical);
-        assert!(matches!(reading.read().unwrap().bitstream, Bitstream::Unread(_)));
+        assert!(matches!(
+            reading.read().unwrap().bitstream,
+            Bitstream::Unread(_)
+        ));
     }
 
     #[test]

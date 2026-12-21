@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::android::{self, read_all, read_with};
 use super::android_recorded::Recorded;
-use super::android_table::{ENCODINGS, SDK_CONSTANTS, encoding, output_kind};
+use super::android_table::{encoding, output_kind, ENCODINGS, SDK_CONSTANTS};
 use super::{Bitstream, EldFormat, OutputKind, Reading, SinkReading};
 
 fn fixture(name: &str) -> String {
@@ -145,12 +145,10 @@ fn no_java_vm_is_unread_with_the_reason() {
         .to_string();
     assert!(why.contains("JavaVM"), "{why}");
     let why = android::NoJavaVm(android::no_java_vm_reason());
-    assert!(
-        read_with(&why)
-            .unread_reason()
-            .unwrap()
-            .contains("ndk_context")
-    );
+    assert!(read_with(&why)
+        .unread_reason()
+        .unwrap()
+        .contains("ndk_context"));
 }
 
 #[test]

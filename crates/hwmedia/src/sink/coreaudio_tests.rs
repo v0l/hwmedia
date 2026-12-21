@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::platform::{Platform, read_on};
+use super::platform::{read_on, Platform};
 use super::*;
 
 fn coreaudio_fixture(name: &str) -> RecordedApi {
@@ -33,12 +33,10 @@ fn an_hdmi_earc_reading_carries_truehd_as_two_channels_at_768000_hz() {
     assert_eq!(truehd.max_channels, 2);
     assert_eq!(truehd.sample_rates, vec![768000]);
     assert_eq!(truehd.object_audio, Reading::Read(true));
-    assert!(
-        truehd
-            .native
-            .iter()
-            .any(|n| n.starts_with("mtct 2 channels 768000 Hz"))
-    );
+    assert!(truehd
+        .native
+        .iter()
+        .any(|n| n.starts_with("mtct 2 channels 768000 Hz")));
     let eac3 = sink.entry(EldFormat::Eac3).unwrap();
     assert_eq!(eac3.sample_rates, vec![192000]);
     assert_eq!(eac3.object_audio, Reading::Read(true));
@@ -109,11 +107,9 @@ fn every_core_audio_transport_maps_to_a_kind() {
         );
     }
     assert_eq!(super::apple::output_kind(0).label(), "unknown transport");
-    assert!(
-        super::apple::output_kind(u32::from_be_bytes(*b"zzzz"))
-            .label()
-            .contains("zzzz")
-    );
+    assert!(super::apple::output_kind(u32::from_be_bytes(*b"zzzz"))
+        .label()
+        .contains("zzzz"));
 }
 
 #[test]

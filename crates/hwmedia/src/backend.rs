@@ -1,10 +1,10 @@
 use crate::caps::Capabilities;
 use crate::codec::{Direction, Media};
-use crate::encoder_probe::{probe_entries, EncodeProbe, EncoderCandidate};
 use crate::config::{
     AudioDecoderConfig, AudioEncoderConfig, ImageDecoderConfig, ImageEncoderConfig,
     VideoDecoderConfig, VideoEncoderConfig,
 };
+use crate::encoder_probe::{probe_entries, EncodeProbe, EncoderCandidate};
 use crate::error::{Error, Layer, Result};
 use crate::instance::{
     AudioDecoder, AudioEncoder, ImageDecoder, ImageEncoder, VideoDecoder, VideoEncoder,

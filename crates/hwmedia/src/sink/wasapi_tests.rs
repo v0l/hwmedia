@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use super::wasapi::{
-    DeviceFormat, Iec61937, Probe, RecordedWasapi, SUBTYPES, WasapiApi, channel_mask,
-    form_factor_name, output_kind, read_all, read_default, record,
+    channel_mask, form_factor_name, output_kind, read_all, read_default, record, DeviceFormat,
+    Iec61937, Probe, RecordedWasapi, WasapiApi, SUBTYPES,
 };
-use super::{Bitstream, EldFormat, OutputKind, Reading, SinkReading, json, text};
+use super::{json, text, Bitstream, EldFormat, OutputKind, Reading, SinkReading};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,11 +44,10 @@ fn an_hdmi_receiver_with_atmos_lists_every_bitstream_and_object_audio() {
     assert_eq!(eac3.max_channels, 8);
     assert!(eac3.sample_rates.contains(&192000));
     assert_eq!(eac3.object_audio, Reading::Read(true));
-    assert!(
-        eac3.native
-            .iter()
-            .any(|n| n.contains("DOLBY_DIGITAL_PLUS_ATMOS"))
-    );
+    assert!(eac3
+        .native
+        .iter()
+        .any(|n| n.contains("DOLBY_DIGITAL_PLUS_ATMOS")));
     let ac3 = sink.entry(EldFormat::Ac3).unwrap();
     assert_eq!(ac3.max_channels, 2);
     assert_eq!(ac3.object_audio, Reading::Read(false));
@@ -158,12 +157,10 @@ fn a_failed_endpoint_list_is_one_unread_with_the_hresult() {
 #[test]
 fn no_active_endpoint_is_unread_with_the_reason() {
     let api = RecordedWasapi::parse("endpoints\n").unwrap();
-    assert!(
-        read_all(&api)[0]
-            .unread_reason()
-            .unwrap()
-            .contains("no active render endpoint")
-    );
+    assert!(read_all(&api)[0]
+        .unread_reason()
+        .unwrap()
+        .contains("no active render endpoint"));
 }
 
 #[test]
@@ -317,8 +314,8 @@ fn form_factors_map_to_kinds() {
 mod generated {
     use windows::Win32::Media::Audio::{
         DigitalAudioDisplayDevice, EndpointFormFactor, Handset, Headphones, Headset, LineLevel,
-        Microphone, RemoteNetworkDevice, SPDIF, Speakers, UnknownDigitalPassthrough,
-        UnknownFormFactor,
+        Microphone, RemoteNetworkDevice, Speakers, UnknownDigitalPassthrough, UnknownFormFactor,
+        SPDIF,
     };
 
     use super::super::wasapi::form_factor_name;
