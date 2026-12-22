@@ -25,6 +25,50 @@ fn key_value(line: &str) -> Option<(String, String)> {
 }
 
 #[test]
+fn wasapi_fixtures_hold_only_placeholder_endpoint_ids() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sink");
+    let mut all = Vec::new();
+    files(&root, &mut all);
+    let mut leaks = Vec::new();
+    let mut scanned = 0;
+    for path in all {
+        if path.extension().and_then(|e| e.to_str()) != Some("wasapi") {
+            continue;
+        }
+        scanned += 1;
+        let text = fs::read_to_string(&path).unwrap();
+        for (number, line) in text.lines().enumerate() {
+            if line.starts_with('#') {
+                continue;
+            }
+            if has_guid_endpoint(line) {
+                leaks.push(format!("{}:{}", path.display(), number + 1));
+            }
+        }
+    }
+    assert!(scanned > 0);
+    assert!(leaks.is_empty(), "real endpoint ids: {leaks:?}");
+}
+
+fn has_guid_endpoint(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(at) = rest.find("{0.0.") {
+        rest = &rest[at + 5..];
+        let guid = rest.split_once(".{").map(|(_, g)| g).unwrap_or("");
+        let bytes = guid.as_bytes();
+        let hex = |range: std::ops::Range<usize>| {
+            bytes
+                .get(range)
+                .is_some_and(|b| b.iter().all(u8::is_ascii_hexdigit))
+        };
+        if hex(0..8) && bytes.get(8) == Some(&b'-') && hex(9..13) && bytes.get(13) == Some(&b'-') {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
 fn sink_fixtures_hold_only_placeholder_identity_values() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sink");
     let mut all = Vec::new();

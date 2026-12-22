@@ -1,9 +1,9 @@
-default {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded}
-endpoints {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded}
-name {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} Realtek Digital Output (Realtek(R) Audio)
-form-factor {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} 8
-enumerator {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} HDAUDIO
-device-format {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} 2 48000 16
-supported {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} ac3 2 48000 yes
-supported {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} dts 2 48000 yes
-rest {0.0.0.00000000}.{8a33f4a9-2a14-4e1f-9888-790c74a3cded} no
+default {ENDPOINT-1}
+endpoints {ENDPOINT-1}
+name {ENDPOINT-1} Realtek Digital Output (Realtek(R) Audio)
+form-factor {ENDPOINT-1} 8
+enumerator {ENDPOINT-1} HDAUDIO
+device-format {ENDPOINT-1} 2 48000 16
+supported {ENDPOINT-1} ac3 2 48000 yes
+supported {ENDPOINT-1} dts 2 48000 yes
+rest {ENDPOINT-1} no

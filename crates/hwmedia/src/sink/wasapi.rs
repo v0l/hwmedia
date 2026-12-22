@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use super::android_table::ObjectAudio;
 use super::apple::NOT_RECORDED;
 use super::eld::sad_rates_hz;
-use super::{add_entry, Bitstream, EldFormat, OutputKind, Reading, Sink, SinkReading};
+use super::{Bitstream, EldFormat, OutputKind, Reading, Sink, SinkReading, add_entry};
 
 pub type Hresult = i32;
 
@@ -318,21 +318,33 @@ fn result_word<T>(value: &Result<T, Hresult>, ok: impl Fn(&T) -> String) -> Stri
 pub fn record(api: &dyn WasapiApi) -> String {
     let mut out = String::new();
     let default = api.default_endpoint();
-    let _ = writeln!(
-        out,
-        "default {}",
-        result_word(&default, |d| d.clone().unwrap_or_else(|| "none".into()))
-    );
     let ids = match api.endpoints() {
         Ok(ids) => ids,
         Err(code) => {
+            let _ = writeln!(
+                out,
+                "default {}",
+                result_word(&default, |d| d.clone().unwrap_or_else(|| "none".into()))
+            );
             let _ = writeln!(out, "endpoints err:{:08x}", code as u32);
             return out;
         }
     };
-    let _ = writeln!(out, "endpoints {}", ids.join(" "));
-    for id in &ids {
-        match api.name(id) {
+    let placeholder = |real: &str| match ids.iter().position(|id| id == real) {
+        Some(index) => format!("{{ENDPOINT-{}}}", index + 1),
+        None => "{ENDPOINT-0}".to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "default {}",
+        result_word(&default, |d| d
+            .as_deref()
+            .map_or_else(|| "none".into(), &placeholder))
+    );
+    let shown: Vec<String> = ids.iter().map(|id| placeholder(id)).collect();
+    let _ = writeln!(out, "endpoints {}", shown.join(" "));
+    for (real, id) in ids.iter().zip(&shown) {
+        match api.name(real) {
             Ok(name) => {
                 let _ = writeln!(out, "name {id} {name}");
             }
@@ -343,9 +355,9 @@ pub fn record(api: &dyn WasapiApi) -> String {
         let _ = writeln!(
             out,
             "form-factor {id} {}",
-            result_word(&api.form_factor(id), u32::to_string)
+            result_word(&api.form_factor(real), u32::to_string)
         );
-        match api.enumerator(id) {
+        match api.enumerator(real) {
             Ok(name) => {
                 let _ = writeln!(out, "enumerator {id} {name}");
             }
@@ -356,20 +368,20 @@ pub fn record(api: &dyn WasapiApi) -> String {
         let _ = writeln!(
             out,
             "device-format {id} {}",
-            result_word(&api.device_format(id), |f| format!(
+            result_word(&api.device_format(real), |f| format!(
                 "{} {} {}",
                 f.channels, f.rate, f.bits
             ))
         );
         for subtype in &SUBTYPES {
             for (channels, _) in CHANNEL_MASKS {
-                for rate in probe_rates(api, id) {
+                for rate in probe_rates(api, real) {
                     let probe = Probe {
                         subtype: subtype.id,
                         channels,
                         rate,
                     };
-                    match api.exclusive_supports(id, probe) {
+                    match api.exclusive_supports(real, probe) {
                         Ok(false) => {}
                         Ok(true) => {
                             let _ = writeln!(

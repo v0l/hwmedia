@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use super::wasapi::{
-    channel_mask, form_factor_name, output_kind, read_all, read_default, record, DeviceFormat,
-    Iec61937, Probe, RecordedWasapi, WasapiApi, SUBTYPES,
+    DeviceFormat, Iec61937, Probe, RecordedWasapi, SUBTYPES, WasapiApi, channel_mask,
+    form_factor_name, output_kind, read_all, read_default, record,
 };
-use super::{json, text, Bitstream, EldFormat, OutputKind, Reading, SinkReading};
+use super::{Bitstream, EldFormat, OutputKind, Reading, SinkReading, json, text};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,10 +44,11 @@ fn an_hdmi_receiver_with_atmos_lists_every_bitstream_and_object_audio() {
     assert_eq!(eac3.max_channels, 8);
     assert!(eac3.sample_rates.contains(&192000));
     assert_eq!(eac3.object_audio, Reading::Read(true));
-    assert!(eac3
-        .native
-        .iter()
-        .any(|n| n.contains("DOLBY_DIGITAL_PLUS_ATMOS")));
+    assert!(
+        eac3.native
+            .iter()
+            .any(|n| n.contains("DOLBY_DIGITAL_PLUS_ATMOS"))
+    );
     let ac3 = sink.entry(EldFormat::Ac3).unwrap();
     assert_eq!(ac3.max_channels, 2);
     assert_eq!(ac3.object_audio, Reading::Read(false));
@@ -165,10 +166,12 @@ fn a_failed_endpoint_list_is_one_unread_with_the_hresult() {
 #[test]
 fn no_active_endpoint_is_unread_with_the_reason() {
     let api = RecordedWasapi::parse("endpoints\n").unwrap();
-    assert!(read_all(&api)[0]
-        .unread_reason()
-        .unwrap()
-        .contains("no active render endpoint"));
+    assert!(
+        read_all(&api)[0]
+            .unread_reason()
+            .unwrap()
+            .contains("no active render endpoint")
+    );
 }
 
 #[test]
@@ -250,6 +253,55 @@ fn every_channel_count_probed_has_a_speaker_mask() {
 }
 
 #[test]
+fn a_recording_never_carries_the_real_endpoint_ids() {
+    struct Two;
+    impl WasapiApi for Two {
+        fn default_endpoint(&self) -> Result<Option<String>, i32> {
+            Ok(Some(
+                "{0.0.0.00000000}.{b2222222-2222-4222-8222-222222222222}".into(),
+            ))
+        }
+        fn endpoints(&self) -> Result<Vec<String>, i32> {
+            Ok(vec![
+                "{0.0.0.00000000}.{a1111111-1111-4111-8111-111111111111}".into(),
+                "{0.0.0.00000000}.{b2222222-2222-4222-8222-222222222222}".into(),
+            ])
+        }
+        fn name(&self, _: &str) -> Result<String, i32> {
+            Ok("dev".into())
+        }
+        fn form_factor(&self, _: &str) -> Result<u32, i32> {
+            Ok(8)
+        }
+        fn enumerator(&self, _: &str) -> Result<String, i32> {
+            Ok("HDAUDIO".into())
+        }
+        fn device_format(&self, _: &str) -> Result<DeviceFormat, i32> {
+            Ok(DeviceFormat {
+                channels: 2,
+                rate: 48000,
+                bits: 16,
+            })
+        }
+        fn exclusive_supports(&self, id: &str, p: Probe) -> Result<bool, i32> {
+            Ok(id.contains("a1111111") && p.channels == 2 && p.rate == 48000)
+        }
+    }
+    let text = record(&Two);
+    assert!(
+        !text.contains("1111111") && !text.contains("2222222"),
+        "{text}"
+    );
+    assert!(text.contains("default {ENDPOINT-2}"), "{text}");
+    assert!(
+        text.contains("endpoints {ENDPOINT-1} {ENDPOINT-2}"),
+        "{text}"
+    );
+    let again = RecordedWasapi::parse(&text).unwrap();
+    assert_eq!(read_all(&again).len(), 2);
+}
+
+#[test]
 fn the_probe_asks_the_device_own_rate_as_well_as_the_format_rates() {
     struct Spy(std::cell::RefCell<Vec<u32>>);
     impl WasapiApi for Spy {
@@ -323,8 +375,8 @@ fn form_factors_map_to_kinds() {
 mod generated {
     use windows::Win32::Media::Audio::{
         DigitalAudioDisplayDevice, EndpointFormFactor, Handset, Headphones, Headset, LineLevel,
-        Microphone, RemoteNetworkDevice, Speakers, UnknownDigitalPassthrough, UnknownFormFactor,
-        SPDIF,
+        Microphone, RemoteNetworkDevice, SPDIF, Speakers, UnknownDigitalPassthrough,
+        UnknownFormFactor,
     };
 
     use super::super::wasapi::form_factor_name;
