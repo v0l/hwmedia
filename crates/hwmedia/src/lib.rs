@@ -10,12 +10,9 @@ mod frame;
 #[cfg_attr(not(any(feature = "nvidia", feature = "vaapi")), allow(dead_code))]
 mod gpu_guard;
 mod instance;
-#[cfg(all(
-    target_os = "linux",
-    any(feature = "vaapi", feature = "v4l2", feature = "wgpu")
-))]
-#[cfg_attr(not(feature = "vaapi"), allow(dead_code))]
+#[cfg_attr(not(all(target_os = "linux", feature = "vaapi")), allow(dead_code))]
 mod parse;
+pub mod picture_size;
 mod present;
 #[cfg(any(
     all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"),
