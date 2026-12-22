@@ -2,9 +2,13 @@
 
 use std::path::Path;
 
-const NAMED_FACTS: [(&str, &str); 30] = [
+const NAMED_FACTS: [(&str, &str); 31] = [
     (
         "SDL_LIBRARY_NAMES",
+        "library file names searched, not a capability",
+    ),
+    (
+        "LS2_LIBRARY_NAMES",
         "library file names searched, not a capability",
     ),
     (
