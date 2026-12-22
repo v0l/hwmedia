@@ -207,11 +207,15 @@ pub fn measure_encode(
     probe: EncodeProbe,
 ) -> Result<EncodeThroughput> {
     let started = Instant::now();
-    let expired = || started.elapsed() > probe.budget;
     let mut outputs = 0u32;
+    let mut synthesis = Duration::ZERO;
+    let expired = |synthesis: Duration| started.elapsed().saturating_sub(synthesis) > probe.budget;
     for index in 0..probe.frames {
+        let made = Instant::now();
+        let frame = synthetic_frame(config, index);
+        synthesis += made.elapsed();
         let mut input = VideoEncoderInput {
-            frame: synthetic_frame(config, index),
+            frame,
             key_frame: index == 0,
         };
         loop {
@@ -221,8 +225,11 @@ pub fn measure_encode(
                 Err(full) => {
                     input = full.into_input();
                     drain(encoder, &mut outputs)?;
-                    if expired() {
-                        return Err(over_budget(probe, started.elapsed()));
+                    if expired(synthesis) {
+                        return Err(over_budget(
+                            probe,
+                            started.elapsed().saturating_sub(synthesis),
+                        ));
                     }
                 }
             }
@@ -231,11 +238,17 @@ pub fn measure_encode(
     }
     encoder.flush()?;
     while !drain(encoder, &mut outputs)? {
-        if expired() {
-            return Err(over_budget(probe, started.elapsed()));
+        if expired(synthesis) {
+            return Err(over_budget(
+                probe,
+                started.elapsed().saturating_sub(synthesis),
+            ));
         }
     }
-    let elapsed = started.elapsed().max(Duration::from_nanos(1));
+    let elapsed = started
+        .elapsed()
+        .saturating_sub(synthesis)
+        .max(Duration::from_nanos(1));
     Ok(EncodeThroughput {
         frames: outputs,
         elapsed,

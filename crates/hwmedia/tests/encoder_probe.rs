@@ -106,6 +106,27 @@ fn exceeding_the_callers_budget_is_too_slow_and_names_both_times() {
 }
 
 #[test]
+fn throughput_excludes_frame_synthesis_time() {
+    let backend = fake(vec![encode_entry(Codec::H264, 4096, 4096, 60)]);
+    let cfg = config(Codec::H264, 4096, 4096, 60);
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
+    assert!(found[0].accepted(), "{:?}", found[0].rejection);
+}
+
+#[test]
+fn budget_excludes_frame_synthesis_time() {
+    let mut caps = Capabilities::empty("fake");
+    caps.entries = vec![encode_entry(Codec::H264, 4096, 4096, 60)];
+    let mut script = Script::new(caps);
+    script.latency_polls = 3;
+    let backend = FakeBackend::shared(script);
+    let cfg = config(Codec::H264, 4096, 4096, 30);
+    let budget = Duration::from_secs(2);
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, budget)));
+    assert!(found[0].accepted(), "{:?}", found[0].rejection);
+}
+
+#[test]
 fn missing_codec_is_not_present() {
     let backend = fake(vec![encode_entry(Codec::H264, 1920, 1080, 60)]);
     let cfg = config(Codec::Av1, 640, 360, 30);
@@ -152,7 +173,7 @@ fn linux_backend_lists_each_part_in_order_with_its_verdict() {
     let backend = LinuxBackend::from_parts(vec![narrow, wide]);
     let cfg = config(Codec::H264, 1920, 1080, 30);
     let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
-    assert_eq!(found.len(), 2);
-    assert!(!found[0].accepted());
-    assert!(found[1].accepted());
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(!found[0].accepted(), "{found:?}");
+    assert!(found[1].accepted(), "{found:?}");
 }
