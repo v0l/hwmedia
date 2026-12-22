@@ -190,15 +190,32 @@ fn the_pw_dump_budget_comes_from_the_caller_and_none_means_no_run() {
 #[cfg(target_os = "linux")]
 fn fake_pw_dump(body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "hwmedia-fake-pwdump-{}-{}",
         std::process::id(),
-        body.len()
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("pw-dump");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n{body}\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match std::process::Command::new(&path).arg("--ready").status() {
+            Err(e) if e.raw_os_error() == Some(26) && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => {
+                other.unwrap();
+                break;
+            }
+        }
+    }
     path
 }
 
