@@ -80,6 +80,14 @@ fn an_spdif_endpoint_is_spdif_with_two_channel_compressed_formats() {
 }
 
 #[test]
+fn the_recorded_realtek_digital_output_reads_like_the_spdif_case() {
+    let sink = sink("windows_realtek_digital_output_recorded.wasapi");
+    assert_eq!(sink.kind, OutputKind::Spdif);
+    assert_eq!(sink.entries().len(), 2);
+    assert!(sink.entries().iter().all(|e| e.max_channels == 2));
+}
+
+#[test]
 fn a_usb_dac_is_usb_by_its_enumerator_and_refuses_every_subtype() {
     let sink = sink("windows_usb_dac.wasapi");
     assert_eq!(sink.kind, OutputKind::Usb);
@@ -185,6 +193,7 @@ fn a_recording_round_trips_through_record_and_parse() {
         "windows_hdmi_avr_atmos.wasapi",
         "windows_tv_hdmi.wasapi",
         "windows_spdif.wasapi",
+        "windows_realtek_digital_output_recorded.wasapi",
         "windows_exclusive_refused.wasapi",
     ] {
         let first = recorded(name);
