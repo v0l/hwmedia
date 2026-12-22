@@ -160,7 +160,7 @@ fn linux_backend_lists_each_part_in_order_with_its_verdict() {
     let backend = LinuxBackend::from_parts(vec![narrow, wide]);
     let cfg = config(Codec::H264, 1920, 1080, 30);
     let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
-    assert_eq!(found.len(), 2);
-    assert!(!found[0].accepted());
-    assert!(found[1].accepted());
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(!found[0].accepted(), "{found:?}");
+    assert!(found[1].accepted(), "{found:?}");
 }
