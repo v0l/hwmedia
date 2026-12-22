@@ -106,6 +106,14 @@ fn exceeding_the_callers_budget_is_too_slow_and_names_both_times() {
 }
 
 #[test]
+fn throughput_excludes_frame_synthesis_time() {
+    let backend = fake(vec![encode_entry(Codec::H264, 4096, 4096, 60)]);
+    let cfg = config(Codec::H264, 4096, 4096, 60);
+    let found = backend.probe_video_encoder(&cfg, Some(EncodeProbe::for_config(&cfg, BUDGET)));
+    assert!(found[0].accepted(), "{:?}", found[0].rejection);
+}
+
+#[test]
 fn missing_codec_is_not_present() {
     let backend = fake(vec![encode_entry(Codec::H264, 1920, 1080, 60)]);
     let cfg = config(Codec::Av1, 640, 360, 30);
