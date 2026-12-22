@@ -221,6 +221,31 @@ fn fake_pw_dump(body: &str) -> std::path::PathBuf {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_fake_pw_dump_is_runnable_while_other_threads_fork() {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let forkers: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        })
+        .collect();
+    for _ in 0..300 {
+        let program = fake_pw_dump("echo '[]'");
+        let run = std::process::Command::new(&program).output();
+        assert!(run.is_ok(), "{:?}", run.err());
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for forker in forkers {
+        forker.join().unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_wedged_pw_dump_is_killed_at_the_budget_and_named_in_the_reason() {
     let program = fake_pw_dump("exec sleep 30");
     let budget = std::time::Duration::from_millis(200);
