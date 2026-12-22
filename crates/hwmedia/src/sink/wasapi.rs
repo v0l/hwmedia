@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use super::android_table::ObjectAudio;
 use super::apple::NOT_RECORDED;
 use super::eld::sad_rates_hz;
-use super::{Bitstream, EldFormat, OutputKind, Reading, Sink, SinkReading, add_entry};
+use super::{add_entry, Bitstream, EldFormat, OutputKind, Reading, Sink, SinkReading};
 
 pub type Hresult = i32;
 
