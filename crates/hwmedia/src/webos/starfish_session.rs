@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::webos::pipeline::Pipeline;
 use crate::webos::starfish::{self, FeedReply, LoadSetup, Stream, StreamAudio};
@@ -13,6 +14,7 @@ pub struct Session {
     video_open: bool,
     audio_open: bool,
     paused: bool,
+    early_audio: (u32, i64),
 }
 
 pub type SharedSession = Arc<Mutex<Session>>;
@@ -36,6 +38,7 @@ impl Session {
             video_open: true,
             audio_open: false,
             paused: false,
+            early_audio: (0, 0),
         }))
     }
 
@@ -84,8 +87,26 @@ impl Session {
     pub fn feed(&mut self, stream: Stream, data: &[u8], pts_us: i64) -> Result<FeedReply> {
         self.ensure_loaded()?;
         let base = *self.base_pts_us.get_or_insert(pts_us);
+        if stream == Stream::Audio && pts_us < base {
+            if self.early_audio.0 == 0 {
+                log::info!(
+                    "starfish: audio stamped {} ms before the first fed timestamp is left out, the pipeline has no time before its base",
+                    (base - pts_us) / 1000
+                );
+            }
+            self.early_audio.0 += 1;
+            self.early_audio.1 = self.early_audio.1.max(base - pts_us);
+            return Ok(FeedReply::Accepted);
+        }
         self.pipeline
             .feed(data, starfish::pts_ns(pts_us, base), stream)
+    }
+
+    pub fn audio_before_base(&self) -> (u32, Duration) {
+        (
+            self.early_audio.0,
+            Duration::from_micros(self.early_audio.1.max(0) as u64),
+        )
     }
 
     pub fn base_pts_us(&self) -> Option<i64> {
@@ -118,6 +139,7 @@ impl Session {
 
     pub fn restart(&mut self) -> Result<()> {
         self.base_pts_us = None;
+        self.early_audio = (0, 0);
         self.paused = false;
         if !self.loaded {
             return Ok(());
@@ -274,6 +296,31 @@ mod tests {
                 (Stream::Video, 8, 40_000_000),
                 (Stream::Audio, 8, 21_333_000),
             ]
+        );
+    }
+
+    #[test]
+    fn audio_stamped_before_the_base_is_not_fed_as_if_it_were_at_the_base() {
+        let (session, log) = session();
+        lock(&session).add_audio(STEREO).unwrap();
+        lock(&session)
+            .feed(Stream::Video, &[0; 8], 5_000_000)
+            .unwrap();
+        for early in [3_800_000, 4_400_000, 4_990_000] {
+            let reply = lock(&session).feed(Stream::Audio, &[0; 8], early).unwrap();
+            assert!(matches!(reply, FeedReply::Accepted));
+        }
+        lock(&session)
+            .feed(Stream::Audio, &[0; 8], 5_010_000)
+            .unwrap();
+        assert_eq!(
+            log.lock().unwrap().fed,
+            vec![(Stream::Video, 8, 0), (Stream::Audio, 8, 10_000_000)],
+            "audio from before the first picture would play late by its own length"
+        );
+        assert_eq!(
+            lock(&session).audio_before_base(),
+            (3, Duration::from_micros(1_200_000))
         );
     }
 
