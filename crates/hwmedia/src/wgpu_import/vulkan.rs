@@ -7,7 +7,63 @@ use wgpu::hal::vulkan::{Device as HalDevice, TextureMemory};
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
 
-const DRM_FORMAT_NV12: u32 = 0x3231_564e;
+const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+const DRM_FORMAT_P010: u32 = u32::from_le_bytes(*b"P010");
+
+#[derive(Debug)]
+struct PlaneFormat {
+    vk: vk::Format,
+    wgpu: wgpu::TextureFormat,
+    shrink: u32,
+}
+
+#[derive(Debug)]
+struct Route {
+    pixel: PixelFormat,
+    luma: PlaneFormat,
+    chroma: PlaneFormat,
+    feature: wgpu::Features,
+}
+
+const NV12: Route = Route {
+    pixel: PixelFormat::Nv12,
+    luma: PlaneFormat {
+        vk: vk::Format::R8_UNORM,
+        wgpu: wgpu::TextureFormat::R8Unorm,
+        shrink: 1,
+    },
+    chroma: PlaneFormat {
+        vk: vk::Format::R8G8_UNORM,
+        wgpu: wgpu::TextureFormat::Rg8Unorm,
+        shrink: 2,
+    },
+    feature: wgpu::Features::empty(),
+};
+
+const P010: Route = Route {
+    pixel: PixelFormat::P010,
+    luma: PlaneFormat {
+        vk: vk::Format::R16_UNORM,
+        wgpu: wgpu::TextureFormat::R16Unorm,
+        shrink: 1,
+    },
+    chroma: PlaneFormat {
+        vk: vk::Format::R16G16_UNORM,
+        wgpu: wgpu::TextureFormat::Rg16Unorm,
+        shrink: 2,
+    },
+    feature: wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+};
+
+fn route(fourcc: u32) -> Result<&'static Route> {
+    match fourcc {
+        DRM_FORMAT_NV12 => Ok(&NV12),
+        DRM_FORMAT_P010 => Ok(&P010),
+        other => Err(unsupported(format!(
+            "DMABuf format {other:#x} has no Vulkan import route, only NV12 and P010 do"
+        ))),
+    }
+}
 
 pub(crate) fn identity(device: &wgpu::Device) -> Option<crate::DeviceIdentity> {
     let hal = unsafe { device.as_hal::<Vulkan>() }?;
@@ -161,30 +217,32 @@ pub(crate) fn import(
     frame: &VideoFrame,
     native: &NativeFrame,
 ) -> Result<(PixelFormat, Vec<ImportedPlane>)> {
-    if native.drm_fourcc != DRM_FORMAT_NV12 {
+    let route = route(native.drm_fourcc)?;
+    let needed = wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
+        | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD
+        | route.feature;
+    if !device.features().contains(needed) {
         return Err(unsupported(format!(
-            "DMABuf format {:#x} has no Vulkan import route, only NV12 does",
-            native.drm_fourcc
+            "the wgpu device was created without {needed:?}"
         )));
     }
-    let needed =
-        wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD;
-    if !device.features().contains(needed) {
-        return Err(unsupported(
-            "the wgpu device was created without the Vulkan DMABuf import features",
-        ));
-    }
     if native.dma_planes.len() != 2 {
-        return Err(unsupported("NV12 DMABuf needs exactly two planes"));
+        return Err(unsupported(format!(
+            "a {:?} DMABuf needs exactly two planes, this one has {}",
+            route.pixel,
+            native.dma_planes.len()
+        )));
     }
     let hal = unsafe { device.as_hal::<Vulkan>() }
         .ok_or_else(|| unsupported("the wgpu device is not a Vulkan device"))?;
-    let specs = [
-        (vk::Format::R8_UNORM, wgpu::TextureFormat::R8Unorm, 1),
-        (vk::Format::R8G8_UNORM, wgpu::TextureFormat::Rg8Unorm, 2),
-    ];
+    let specs = [&route.luma, &route.chroma];
     let mut planes = Vec::new();
-    for (index, (vk_format, format, shrink)) in specs.into_iter().enumerate() {
+    for (index, plane_format) in specs.into_iter().enumerate() {
+        let PlaneFormat {
+            vk: vk_format,
+            wgpu: format,
+            shrink,
+        } = *plane_format;
         if !modifier_supported(&hal, vk_format, native.drm_modifier) {
             return Err(unsupported(format!(
                 "Vulkan on this device cannot sample DRM modifier {:#x} for {vk_format:?}, so this DMABuf is not imported",
@@ -212,7 +270,7 @@ pub(crate) fn import(
             height: spec.height,
         });
     }
-    Ok((PixelFormat::Nv12, planes))
+    Ok((route.pixel, planes))
 }
 
 pub(crate) fn allocate_at_first_accepted_size<T>(
@@ -700,5 +758,40 @@ mod tests {
         });
         assert_eq!(got, Ok(16640));
         assert_eq!(asked, vec![16640]);
+    }
+
+    #[test]
+    fn each_fourcc_routes_to_its_plane_formats_and_feature() {
+        let nv12 = route(u32::from_le_bytes(*b"NV12")).unwrap();
+        assert_eq!(nv12.pixel, PixelFormat::Nv12);
+        assert_eq!(nv12.luma.vk, vk::Format::R8_UNORM);
+        assert_eq!(nv12.luma.wgpu, wgpu::TextureFormat::R8Unorm);
+        assert_eq!(nv12.chroma.vk, vk::Format::R8G8_UNORM);
+        assert_eq!(nv12.chroma.wgpu, wgpu::TextureFormat::Rg8Unorm);
+        assert!(nv12.feature.is_empty());
+        let p010 = route(u32::from_le_bytes(*b"P010")).unwrap();
+        assert_eq!(p010.pixel, PixelFormat::P010);
+        assert_eq!(p010.luma.vk, vk::Format::R16_UNORM);
+        assert_eq!(p010.luma.wgpu, wgpu::TextureFormat::R16Unorm);
+        assert_eq!(p010.chroma.vk, vk::Format::R16G16_UNORM);
+        assert_eq!(p010.chroma.wgpu, wgpu::TextureFormat::Rg16Unorm);
+        assert_eq!(p010.feature, wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
+        for plane in [&p010.luma, &p010.chroma] {
+            assert_eq!(plane.wgpu.block_copy_size(None), Some(2 * plane.shrink));
+            assert!(plane
+                .wgpu
+                .sample_type(None, Some(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM))
+                .is_some());
+        }
+    }
+
+    #[test]
+    fn other_fourccs_have_no_route_and_name_the_two_that_do() {
+        let e = match route(u32::from_le_bytes(*b"AR24")) {
+            Ok(_) => panic!("AR24 must not have a route"),
+            Err(e) => e,
+        };
+        assert_eq!(e.kind, ErrorKind::Unsupported);
+        assert!(e.message.contains("NV12 and P010"), "{}", e.message);
     }
 }

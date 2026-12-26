@@ -4,7 +4,16 @@ use std::sync::Arc;
 use ash::vk;
 use hwmedia::{DmaBufPlane, NativeFrame, NativeKind};
 
-const DRM_FORMAT_NV12: u32 = 0x3231_564e;
+const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+const DRM_FORMAT_P010: u32 = u32::from_le_bytes(*b"P010");
+
+pub struct Planes<'a> {
+    fourcc: u32,
+    luma_format: vk::Format,
+    chroma_format: vk::Format,
+    luma: &'a [u8],
+    chroma: &'a [u8],
+}
 
 pub struct Exporter {
     _entry: ash::Entry,
@@ -98,63 +107,63 @@ impl Exporter {
         })
     }
 
-    pub fn common_modifiers(&self) -> Vec<u64> {
-        let supported = |format: vk::Format| -> Vec<u64> {
-            let mut count = vk::DrmFormatModifierPropertiesListEXT::default();
-            let mut props = vk::FormatProperties2::default().push_next(&mut count);
-            unsafe {
-                self.instance.get_physical_device_format_properties2(
-                    self.physical,
-                    format,
-                    &mut props,
-                )
-            };
-            let mut listed = vec![
-                vk::DrmFormatModifierPropertiesEXT::default();
-                count.drm_format_modifier_count as usize
-            ];
-            let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
-                .drm_format_modifier_properties(&mut listed);
-            let mut props = vk::FormatProperties2::default().push_next(&mut list);
-            unsafe {
-                self.instance.get_physical_device_format_properties2(
-                    self.physical,
-                    format,
-                    &mut props,
-                )
-            };
-            listed
-                .iter()
-                .filter(|m| {
-                    m.drm_format_modifier_plane_count == 1
-                        && m.drm_format_modifier_tiling_features.contains(
-                            vk::FormatFeatureFlags::SAMPLED_IMAGE
-                                | vk::FormatFeatureFlags::TRANSFER_DST,
-                        )
-                })
-                .map(|m| m.drm_format_modifier)
-                .collect()
-        };
-        let chroma = supported(vk::Format::R8G8_UNORM);
-        supported(vk::Format::R8_UNORM)
+    pub fn common_p010_modifiers(&self) -> Vec<u64> {
+        let chroma = self.sample_modifiers(vk::Format::R16G16_UNORM);
+        self.sample_modifiers(vk::Format::R16_UNORM)
             .into_iter()
             .filter(|m| chroma.contains(m))
             .collect()
     }
 
-    pub fn export_nv12(
+    fn sample_modifiers(&self, format: vk::Format) -> Vec<u64> {
+        let mut count = vk::DrmFormatModifierPropertiesListEXT::default();
+        let mut props = vk::FormatProperties2::default().push_next(&mut count);
+        unsafe {
+            self.instance
+                .get_physical_device_format_properties2(self.physical, format, &mut props)
+        };
+        let mut listed = vec![
+            vk::DrmFormatModifierPropertiesEXT::default();
+            count.drm_format_modifier_count as usize
+        ];
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
+            .drm_format_modifier_properties(&mut listed);
+        let mut props = vk::FormatProperties2::default().push_next(&mut list);
+        unsafe {
+            self.instance
+                .get_physical_device_format_properties2(self.physical, format, &mut props)
+        };
+        listed
+            .iter()
+            .filter(|m| {
+                m.drm_format_modifier_plane_count == 1
+                    && m.drm_format_modifier_tiling_features.contains(
+                        vk::FormatFeatureFlags::SAMPLED_IMAGE
+                            | vk::FormatFeatureFlags::TRANSFER_DST,
+                    )
+            })
+            .map(|m| m.drm_format_modifier)
+            .collect()
+    }
+
+    pub fn common_modifiers(&self) -> Vec<u64> {
+        let chroma = self.sample_modifiers(vk::Format::R8G8_UNORM);
+        self.sample_modifiers(vk::Format::R8_UNORM)
+            .into_iter()
+            .filter(|m| chroma.contains(m))
+            .collect()
+    }
+
+    pub fn export(
         self: &Arc<Self>,
+        layout: Planes<'_>,
         width: u32,
         height: u32,
-        nv12: &[u8],
         modifier: u64,
     ) -> NativeFrame {
-        let luma = (width * height) as usize;
-        let chroma = luma / 2;
-        assert_eq!(nv12.len(), luma + chroma);
         let planes = [
-            (vk::Format::R8_UNORM, width, height, &nv12[..luma]),
-            (vk::Format::R8G8_UNORM, width / 2, height / 2, &nv12[luma..]),
+            (layout.luma_format, width, height, layout.luma),
+            (layout.chroma_format, width / 2, height / 2, layout.chroma),
         ];
         let mut images = Vec::new();
         let mut fds = Vec::new();
@@ -177,7 +186,7 @@ impl Exporter {
         NativeFrame {
             kind: NativeKind::DmaBuf,
             handle: 0,
-            drm_fourcc: DRM_FORMAT_NV12,
+            drm_fourcc: layout.fourcc,
             drm_modifier: modifier,
             device: None,
             dma_planes,
@@ -187,6 +196,54 @@ impl Exporter {
                 _fds: fds,
             })),
         }
+    }
+
+    pub fn export_nv12(
+        self: &Arc<Self>,
+        width: u32,
+        height: u32,
+        nv12: &[u8],
+        modifier: u64,
+    ) -> NativeFrame {
+        let luma = (width * height) as usize;
+        let chroma = luma / 2;
+        assert_eq!(nv12.len(), luma + chroma);
+        self.export(
+            Planes {
+                fourcc: DRM_FORMAT_NV12,
+                luma_format: vk::Format::R8_UNORM,
+                chroma_format: vk::Format::R8G8_UNORM,
+                luma: &nv12[..luma],
+                chroma: &nv12[luma..],
+            },
+            width,
+            height,
+            modifier,
+        )
+    }
+
+    pub fn export_p010(
+        self: &Arc<Self>,
+        width: u32,
+        height: u32,
+        p010: &[u8],
+        modifier: u64,
+    ) -> NativeFrame {
+        let luma = (width * height * 2) as usize;
+        let chroma = (width / 2 * height / 2 * 4) as usize;
+        assert_eq!(p010.len(), luma + chroma);
+        self.export(
+            Planes {
+                fourcc: DRM_FORMAT_P010,
+                luma_format: vk::Format::R16_UNORM,
+                chroma_format: vk::Format::R16G16_UNORM,
+                luma: &p010[..luma],
+                chroma: &p010[luma..],
+            },
+            width,
+            height,
+            modifier,
+        )
     }
 
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> u32 {

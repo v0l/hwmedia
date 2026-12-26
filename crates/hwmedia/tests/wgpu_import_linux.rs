@@ -34,6 +34,44 @@ fn pattern(shift: usize) -> VideoFrame {
     }
 }
 
+fn pattern_p010(shift: usize) -> VideoFrame {
+    let luma_samples = W * H;
+    let chroma_samples = 2 * W.div_ceil(2) * H.div_ceil(2);
+    let mut data = Vec::with_capacity(2 * (luma_samples + chroma_samples));
+    let mut samples = Vec::with_capacity(luma_samples + chroma_samples);
+    for y in 0..H {
+        for x in 0..W {
+            samples.push((((x + shift * 4) * 3 + y * 2) % 900 + 100) as u16);
+        }
+    }
+    let chroma_row = W.div_ceil(2);
+    for y in 0..H.div_ceil(2) {
+        for x in 0..chroma_row {
+            samples.push(((x * 5 + y * 7 + shift) % 900 + 100) as u16);
+            samples.push(((x * 11 + y * 3 + shift) % 900 + 100) as u16);
+        }
+    }
+    for sample in samples {
+        let value = sample << 6;
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    VideoFrame {
+        width: W as u32,
+        height: H as u32,
+        pts_us: shift as i64 * 1000,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Cpu {
+            format: PixelFormat::P010,
+            planes: vec![Plane {
+                data,
+                stride: W * 2,
+            }],
+        },
+    }
+}
+
 fn encode(count: usize) -> Vec<Chunk> {
     let backend = NvidiaBackend::probe().expect("NVENC on GPU1");
     let mut encoder = backend
@@ -118,7 +156,8 @@ fn device(bus: &str) -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     let info = adapter.get_info();
     let features = wgpu::Features::TEXTURE_FORMAT_NV12
         | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
-        | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD;
+        | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD
+        | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     if !adapter.features().contains(features) {
         panic!("{} lacks the DMABuf import features", info.name);
     }
@@ -358,6 +397,101 @@ fn imported_dmabuf_texture_outlives_its_frame_and_exporter_handle() {
     let planes = read_frame(&device, &queue, &imported).unwrap();
     assert_eq!(planes[0].data, nv12[..W * H]);
     assert_eq!(planes[1].data, nv12[W * H..]);
+}
+
+#[test]
+fn p010_dmabuf_imports_into_vulkan_and_reads_back_the_generated_pattern() {
+    let _serial = serial();
+    let Some(bus) = bus() else { return };
+    let (device, queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
+    let exporter = dmabuf_export::Exporter::new(&bus);
+    let modifiers = exporter.common_p010_modifiers();
+    if modifiers.is_empty() {
+        println!("skipped: no shared P010 plane modifier on this device");
+        return;
+    }
+    let source = pattern_p010(1);
+    let p010 = cpu_bytes(&source);
+    let luma = W * H * 2;
+    for modifier in modifiers {
+        let native = exporter.export_p010(W as u32, H as u32, &p010, modifier);
+        let frame = VideoFrame {
+            data: FrameData::Native(native),
+            ..source.clone()
+        };
+        let imported = import_to_wgpu(&device, &frame).expect("import");
+        assert_eq!(imported.format, PixelFormat::P010);
+        assert_eq!(imported.planes.len(), 2);
+        assert_eq!(imported.planes[0].format, wgpu::TextureFormat::R16Unorm);
+        assert_eq!(imported.planes[1].format, wgpu::TextureFormat::Rg16Unorm);
+        let planes = read_frame(&device, &queue, &imported).unwrap();
+        assert_eq!(planes[0].data, p010[..luma], "luma, modifier {modifier:#x}");
+        assert_eq!(
+            planes[1].data,
+            p010[luma..],
+            "chroma, modifier {modifier:#x}"
+        );
+        println!("modifier {modifier:#x}: P010 luma and chroma match the generated pattern");
+    }
+}
+
+#[test]
+fn a_device_without_16_bit_norm_refuses_a_p010_dmabuf() {
+    let _serial = serial();
+    let Some(bus) = bus() else { return };
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+        .into_iter()
+        .find(|a| a.get_info().device_pci_bus_id == bus)
+        .expect("GPU1 Vulkan adapter");
+    let features =
+        wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD;
+    let (plain, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    }))
+    .unwrap();
+    let frame = VideoFrame {
+        data: FrameData::Native(NativeFrame {
+            kind: NativeKind::DmaBuf,
+            handle: 0,
+            drm_fourcc: u32::from_le_bytes(*b"P010"),
+            drm_modifier: 0,
+            device: None,
+            dma_planes: Vec::new(),
+            owner: None,
+        }),
+        ..pattern_p010(0)
+    };
+    let e = import_to_wgpu(&plain, &frame).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported);
+    assert!(
+        e.message.contains("TEXTURE_FORMAT_16BIT_NORM"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_p010_dmabuf_without_two_planes_is_refused() {
+    let _serial = serial();
+    let Some(bus) = bus() else { return };
+    let (device, _queue, _) = device(&bus).expect("GPU1 Vulkan adapter");
+    let frame = VideoFrame {
+        data: FrameData::Native(NativeFrame {
+            kind: NativeKind::DmaBuf,
+            handle: 0,
+            drm_fourcc: u32::from_le_bytes(*b"P010"),
+            drm_modifier: 0,
+            device: None,
+            dma_planes: Vec::new(),
+            owner: None,
+        }),
+        ..pattern_p010(0)
+    };
+    let e = import_to_wgpu(&device, &frame).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported);
+    assert!(e.message.contains("two planes"), "{}", e.message);
 }
 
 #[test]
