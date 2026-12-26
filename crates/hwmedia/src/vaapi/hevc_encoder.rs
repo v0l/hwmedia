@@ -13,7 +13,7 @@ use super::ffi::*;
 use super::hevc::{SLICE_B, SLICE_I};
 use super::probe::Device;
 use super::structs::*;
-use super::va::{align16, Config, Context, Surface, SurfacePool, NV12};
+use super::va::{Config, Context, Surface, SurfacePool, NV12};
 
 const OUTPUT_CAP: usize = 8;
 const CODED_BUFFER_MARGIN: usize = 1 << 16;
@@ -121,8 +121,13 @@ pub fn build_vps(level_idc: u8) -> Vec<u8> {
     nal(32, w)
 }
 
+fn align_ctb(value: u32) -> u32 {
+    let ctb = 1 << LOG2_CTB;
+    value.div_ceil(ctb) * ctb
+}
+
 pub fn build_sps(level_idc: u8, width: u32, height: u32) -> Vec<u8> {
-    let (cw, ch) = (align16(width), align16(height));
+    let (cw, ch) = (align_ctb(width), align_ctb(height));
     let mut w = BitWriter::new();
     w.bits(0, 4);
     w.bits(0, 3);
@@ -276,7 +281,7 @@ impl HevcEncoder {
             },
         ];
         let config = Config::new(dev, PROFILE_HEVC_MAIN, entrypoint, &mut attribs)?;
-        let coded = (align16(cfg.width), align16(cfg.height));
+        let coded = (align_ctb(cfg.width), align_ctb(cfg.height));
         let pool = SurfacePool::new(dev, NV12, coded.0, coded.1, 4)?;
         let mut ids = pool.ids();
         let ctx = Context::new(dev, &config, coded.0, coded.1, &mut ids)?;
@@ -324,6 +329,7 @@ impl HevcEncoder {
             self.input.id,
             self.cfg.width,
             self.cfg.height,
+            self.coded,
             &input.frame,
         )?;
         let periodic = self.intra_period != 0 && self.frames_since_idr >= self.intra_period;
@@ -551,6 +557,38 @@ impl Drop for HevcEncoder {
 mod tests {
     use super::*;
     use crate::vaapi::hevc::{nal_type, parse_pps, parse_slice_header, parse_sps};
+
+    #[test]
+    fn sps_display_size_matches_the_requested_picture() {
+        for (width, height) in [
+            (16u32, 16u32),
+            (192, 160),
+            (330, 250),
+            (336, 256),
+            (384, 384),
+            (1920, 1080),
+            (1280, 720),
+        ] {
+            let sps_nal = build_sps(93, width, height);
+            let sps = parse_sps(&sps_nal[4..]).unwrap();
+            assert_eq!(
+                sps.display_size(),
+                (width, height),
+                "sps {width}x{height} codes {}x{}",
+                sps.width,
+                sps.height
+            );
+            assert_eq!(sps.width, align_ctb(width));
+            assert_eq!(sps.height, align_ctb(height));
+            let ctb = 1 << LOG2_CTB;
+            assert_eq!(sps.width % ctb, 0);
+            assert_eq!(sps.height % ctb, 0);
+            let crop_right = sps.conf_win[1];
+            let crop_bottom = sps.conf_win[3];
+            assert_eq!(sps.width - 2 * crop_right, width);
+            assert_eq!(sps.height - 2 * crop_bottom, height);
+        }
+    }
 
     #[test]
     fn written_headers_parse_back() {
