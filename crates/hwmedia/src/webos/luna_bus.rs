@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use libloading::Library;
 
-pub const LS2_LIBRARY: &str = "libluna-service2.so";
+pub const LS2_LIBRARY_NAMES: [&str; 2] = ["libluna-service2.so.3", "libluna-service2.so"];
 pub const GLIB_LIBRARY: &str = "libglib-2.0.so.0";
 pub const LS2_LIBRARY_ENV: &str = "HWMEDIA_WEBOS_LS2_LIBRARY";
 
@@ -111,18 +111,31 @@ extern "C" fn on_reply(_handle: Handle, message: *mut c_void, ctx: *mut c_void) 
 }
 
 pub fn call(uri: &str, body: &str, deadline: Duration, poll: Duration) -> Result<String, String> {
-    let library = std::env::var(LS2_LIBRARY_ENV).unwrap_or_else(|_| LS2_LIBRARY.to_string());
-    call_with(&library, uri, body, deadline, poll)
+    let libraries = match std::env::var(LS2_LIBRARY_ENV) {
+        Ok(path) => vec![path],
+        Err(_) => LS2_LIBRARY_NAMES.iter().map(|s| s.to_string()).collect(),
+    };
+    call_with(&libraries, uri, body, deadline, poll)
 }
 
 fn call_with(
-    library: &str,
+    libraries: &[String],
     uri: &str,
     body: &str,
     deadline: Duration,
     poll: Duration,
 ) -> Result<String, String> {
-    let api = load_api(library).map_err(|e| format!("{uri}: {library} is not usable: {e}"))?;
+    let mut refused = Vec::new();
+    let api = libraries
+        .iter()
+        .find_map(|library| match load_api(library) {
+            Ok(api) => Some(api),
+            Err(e) => {
+                refused.push(format!("{library} is not usable: {e}"));
+                None
+            }
+        })
+        .ok_or_else(|| format!("{uri}: {}", refused.join("; ")))?;
     run(&api, uri, body, deadline, poll)
 }
 
@@ -404,9 +417,29 @@ mod tests {
     }
 
     #[test]
+    fn the_library_names_tried_start_with_the_versioned_one_a_tv_really_has() {
+        assert_eq!(LS2_LIBRARY_NAMES[0], "libluna-service2.so.3");
+        assert!(LS2_LIBRARY_NAMES.contains(&"libluna-service2.so"));
+        let why = call_with(
+            &LS2_LIBRARY_NAMES
+                .iter()
+                .map(|n| format!("/nonexistent/{n}"))
+                .collect::<Vec<_>>(),
+            "luna://x/y",
+            "{}",
+            Duration::from_millis(10),
+            Duration::from_millis(1),
+        )
+        .unwrap_err();
+        for name in LS2_LIBRARY_NAMES {
+            assert!(why.contains(name), "{name} is not named in: {why}");
+        }
+    }
+
+    #[test]
     fn a_missing_luna_service_library_is_a_reason_naming_the_library() {
         let why = call_with(
-            "/nonexistent/libluna-service2.so",
+            &["/nonexistent/libluna-service2.so".to_string()],
             "luna://x/y",
             "{}",
             Duration::from_millis(10),
