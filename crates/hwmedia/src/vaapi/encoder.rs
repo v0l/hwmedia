@@ -272,6 +272,7 @@ impl H264Encoder {
             self.input.id,
             self.cfg.width,
             self.cfg.height,
+            (align16(self.cfg.width), align16(self.cfg.height)),
             frame,
         )
     }
@@ -282,6 +283,7 @@ pub fn upload_nv12(
     target: VaSurfaceId,
     width: u32,
     height: u32,
+    coded: (u32, u32),
     frame: &VideoFrame,
 ) -> Result<()> {
     {
@@ -321,10 +323,7 @@ pub fn upload_nv12(
         if luma.len() < luma_stride * h || chroma.len() < chroma_stride * chroma_h {
             return Err(Error::invalid_config("NV12 plane is too small"));
         }
-        let (coded_w, coded_h) = (
-            align16(frame.width) as usize,
-            align16(frame.height) as usize,
-        );
+        let (coded_w, coded_h) = (coded.0 as usize, coded.1 as usize);
         let mut image = MappedImage::create(dev, NV12, coded_w as u32, coded_h as u32)?;
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
