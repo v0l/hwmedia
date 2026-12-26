@@ -1,3 +1,4 @@
+mod av1_decoder;
 mod caps;
 mod decoder;
 mod encoder;
@@ -6,6 +7,7 @@ mod hevc_decoder;
 mod hevc_encoder;
 mod nvd;
 mod probe;
+mod queue;
 mod structs;
 mod va;
 mod vp9;
@@ -96,6 +98,7 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         | PROFILE_H264_CONSTRAINED_BASELINE
         | PROFILE_HEVC_MAIN => RT_YUV420,
         PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
         PROFILE_VP9_2 if decode => RT_YUV420_10,
         PROFILE_VP9_0 if decode => RT_YUV420,
         _ => 0,
@@ -213,20 +216,24 @@ impl Backend for VaapiBackend {
         let slot = Slot::take(&self.live)?;
         match config.codec {
             Codec::H264 => Ok(Box::new(Slotted {
-                inner: decoder::H264Decoder::open(self.device()?, config)?,
+                inner: queue::VaDecoder(decoder::H264Decoder::open(self.device()?, config)?),
                 _slot: slot,
             })),
             Codec::Hevc => Ok(Box::new(Slotted {
-                inner: hevc_decoder::HevcDecoder::open(self.device()?, config)?,
+                inner: queue::VaDecoder(hevc_decoder::HevcDecoder::open(self.device()?, config)?),
                 _slot: slot,
             })),
             Codec::Vp9 => Ok(Box::new(Slotted {
-                inner: vp9_decoder::Vp9Decoder::open(self.device()?, config)?,
+                inner: queue::VaDecoder(vp9_decoder::Vp9Decoder::open(self.device()?, config)?),
+                _slot: slot,
+            })),
+            Codec::Av1 => Ok(Box::new(Slotted {
+                inner: queue::VaDecoder(av1_decoder::Av1Decoder::open(self.device()?, config)?),
                 _slot: slot,
             })),
             _ => Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API decoder is built for H.264, HEVC and VP9 only so far",
+                "the VA-API decoder is built for H.264, HEVC, VP9 and AV1 only",
             )),
         }
     }

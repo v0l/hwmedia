@@ -269,7 +269,7 @@ name = "vaapi_round_trip"
 required-features = ["vaapi"]
 
 [[test]]
-name = "vaapi_vp9"
+name = "vaapi_ivf"
 required-features = ["vaapi"]
 
 [[test]]

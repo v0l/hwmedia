@@ -428,8 +428,8 @@ mod tests {
 
     #[test]
     fn quant_tables_match_libvpx() {
-        assert_eq!(ac_q(0), 4);
-        assert_eq!(ac_q(1), 8);
+        assert_eq!(ac_q(0, 8), 4);
+        assert_eq!(ac_q(1, 8), 8);
         assert_eq!(ac_q(95, 8), 102);
         assert_eq!(ac_q(96, 8), 104);
         assert_eq!(ac_q(255, 8), 1828);

@@ -1,22 +1,19 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::{
-    Chunk, ColorSpace, DmaBufPlane, Error, Event, FlushId, FrameData, Instance, Layer, Matrix,
-    NativeFrame, NativeKind, OutputFormat, OutputPreference, Packaging, PixelFormat, Plane, Range,
-    Result, SideData, SubmitError, VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, DmaBufPlane, Error, FrameData, Layer, Matrix, NativeFrame, NativeKind,
+    OutputPreference, Packaging, PixelFormat, Plane, Range, Result, SideData, VideoDecoderConfig,
 };
 
 use super::bits::{split_annex_b, split_length_prefixed};
 use super::ffi::*;
 use super::h264::*;
 use super::probe::Device;
+use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
 use super::va::{align16, check, Config, Context, MappedImage, Surface, SurfacePool, NV12};
-
-const OUTPUT_CAP: usize = 8;
-const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Marking {
@@ -62,13 +59,7 @@ pub struct H264Decoder {
     sps: HashMap<u32, Sps>,
     pps: HashMap<u32, Pps>,
     dpb: Vec<DpbFrame>,
-    events: VecDeque<Event<VideoFrame>>,
-    queued_outputs: usize,
-    next_flush: u64,
-    need_key: bool,
-    need_more: bool,
-    failed: Option<Error>,
-    closed: bool,
+    queue: Queue,
     prev_poc_msb: i32,
     prev_poc_lsb: i32,
     prev_frame_num: u32,
@@ -97,6 +88,7 @@ impl H264Decoder {
         let profile = decode_profile(cfg.profile);
         let config = Config::new(dev, profile, 1, &mut attribs)?;
         let mut decoder = H264Decoder {
+            queue: Queue::new(dev, cfg.output),
             dev: dev.clone(),
             config,
             cfg,
@@ -106,13 +98,6 @@ impl H264Decoder {
             sps: HashMap::new(),
             pps: HashMap::new(),
             dpb: Vec::new(),
-            events: VecDeque::new(),
-            queued_outputs: 0,
-            next_flush: 1,
-            need_key: true,
-            need_more: false,
-            failed: None,
-            closed: false,
             prev_poc_msb: 0,
             prev_poc_lsb: 0,
             prev_frame_num: 0,
@@ -245,12 +230,7 @@ impl H264Decoder {
         let color = self.color_of(sps);
         self.display = display;
         self.color = color;
-        self.events
-            .push_back(Event::FormatChanged(OutputFormat::Video {
-                width: display.0,
-                height: display.1,
-                color,
-            }));
+        self.queue.format_changed(display, color);
         Ok(())
     }
 
@@ -642,7 +622,7 @@ impl H264Decoder {
     }
 
     fn has_decoded(&self) -> bool {
-        self.queued_outputs > 0 || !self.dpb.is_empty()
+        self.queue.queued() > 0 || !self.dpb.is_empty()
     }
 
     fn render(
@@ -779,7 +759,7 @@ impl H264Decoder {
             self.output_next();
         }
         if self.waiting() == 0 {
-            self.need_more = true;
+            self.queue.need_more = true;
         }
     }
 
@@ -807,46 +787,13 @@ impl H264Decoder {
         if frame.marking == Marking::Unused {
             self.dpb.remove(index);
         }
-        match self.make_frame(&surface, pts, duration, size, color) {
-            Ok(frame) => {
-                self.events.push_back(Event::Output(frame));
-                self.queued_outputs += 1;
-            }
-            Err(e) => {
-                self.failed = Some(e.clone());
-                self.events.push_back(Event::Error(e));
-            }
-        }
-    }
-
-    fn make_frame(
-        &self,
-        surface: &Arc<Surface>,
-        pts: i64,
-        duration: Option<i64>,
-        size: (u32, u32),
-        color: ColorSpace,
-    ) -> Result<VideoFrame> {
-        let ctx = self.ctx.as_ref().expect("context exists");
-        ctx.sync(surface.id)?;
-        let data = match self.cfg.output {
-            OutputPreference::Cpu(_) => read_back(&self.dev, surface, size)?,
-            _ => FrameData::Native(export_dma(&self.dev, surface)?),
-        };
-        Ok(VideoFrame {
-            width: size.0,
-            height: size.1,
-            pts_us: pts,
-            duration_us: duration,
+        let meta = Meta {
+            pts,
+            duration,
+            size,
             color,
-            hdr: None,
-            data,
-        })
-    }
-
-    fn fail(&mut self, error: Error) {
-        self.failed = Some(error.clone());
-        self.events.push_back(Event::Error(error));
+        };
+        self.queue.emit(self.ctx.as_ref(), &surface, meta);
     }
 }
 
@@ -961,108 +908,36 @@ fn raw_fd(fd: &OwnedFd) -> i32 {
     std::os::fd::AsRawFd::as_raw_fd(fd)
 }
 
-impl Instance for H264Decoder {
-    type Input = Chunk;
-    type Output = VideoFrame;
-
-    fn submit(&mut self, input: Chunk) -> std::result::Result<(), SubmitError<Chunk>> {
-        if self.closed {
-            return Err(SubmitError::Failed(
-                Error::invalid_state("the decoder is closed"),
-                input,
-            ));
-        }
-        if let Some(e) = &self.failed {
-            return Err(SubmitError::Failed(e.clone(), input));
-        }
-        if self.queued_outputs >= OUTPUT_CAP {
-            return Err(SubmitError::Full(input));
-        }
-        if let Some(pool) = &self.pool {
-            if pool.available() == 0 {
-                return Err(SubmitError::Full(input));
-            }
-        }
-        if self.need_key {
-            if !input.key {
-                return Err(SubmitError::Failed(
-                    Error::invalid_state("the first chunk after open or reset must be a key chunk"),
-                    input,
-                ));
-            }
-            self.need_key = false;
-        }
-        self.need_more = false;
-        if let Err(e) = self.decode_access_unit(&input) {
-            self.fail(e);
-        }
-        Ok(())
+impl VaCodec for H264Decoder {
+    fn queue(&mut self) -> &mut Queue {
+        &mut self.queue
     }
 
-    fn poll(&mut self) -> Option<Event<VideoFrame>> {
-        if self.closed {
-            return None;
-        }
-        if let Some(event) = self.events.pop_front() {
-            if matches!(event, Event::Output(_)) {
-                self.queued_outputs = self.queued_outputs.saturating_sub(1);
-            }
-            return Some(event);
-        }
-        if self.need_more && self.failed.is_none() {
-            self.need_more = false;
-            return Some(Event::NeedMoreInput);
-        }
-        None
+    fn pool(&self) -> Option<&Arc<SurfacePool>> {
+        self.pool.as_ref()
     }
 
-    fn flush(&mut self) -> Result<FlushId> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
+    fn decode(&mut self, chunk: &Chunk) -> Result<()> {
+        self.decode_access_unit(chunk)
+    }
+
+    fn drain(&mut self) {
         self.bump_all();
-        let id = FlushId(self.next_flush);
-        self.next_flush += 1;
-        self.events.push_back(Event::Flushed(id));
-        Ok(id)
     }
 
-    fn reset(&mut self) -> Result<()> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
+    fn reset(&mut self) {
         self.dpb.clear();
-        self.events.clear();
-        self.queued_outputs = 0;
-        self.failed = None;
-        self.need_key = true;
-        self.need_more = false;
         self.prev_poc_msb = 0;
         self.prev_poc_lsb = 0;
         self.prev_frame_num = 0;
         self.prev_frame_num_offset = 0;
         self.max_long_idx = None;
-        Ok(())
     }
 
-    fn close(&mut self) {
-        if self.closed {
-            return;
-        }
-        self.closed = true;
-        self.events.clear();
+    fn release(&mut self) {
         self.dpb.clear();
         self.ctx = None;
         self.pool = None;
-    }
-}
-
-impl Drop for H264Decoder {
-    fn drop(&mut self) {
-        self.close();
     }
 }
 

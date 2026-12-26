@@ -1,4 +1,5 @@
 use super::bits::BitReader;
+use crate::{ColorSpace, Matrix, Primaries, Range, Transfer};
 
 pub const OBU_SEQUENCE_HEADER: u8 = 1;
 pub const OBU_FRAME_HEADER: u8 = 3;
@@ -134,6 +135,36 @@ pub struct SequenceHeader {
 }
 
 impl SequenceHeader {
+    pub fn color_over(&self, base: ColorSpace) -> ColorSpace {
+        let mut color = base;
+        color.range = if self.color_range {
+            Range::Full
+        } else {
+            Range::Limited
+        };
+        if self.color_description_present {
+            color.matrix = match self.matrix_coefficients {
+                1 => Matrix::Bt709,
+                5 | 6 => Matrix::Bt601,
+                9 => Matrix::Bt2020,
+                _ => color.matrix,
+            };
+            color.primaries = match self.color_primaries {
+                1 => Primaries::Bt709,
+                9 => Primaries::Bt2020,
+                _ => color.primaries,
+            };
+            color.transfer = match self.transfer_characteristics {
+                1 => Transfer::Bt709,
+                13 => Transfer::Srgb,
+                16 => Transfer::Pq,
+                18 => Transfer::Hlg,
+                _ => color.transfer,
+            };
+        }
+        color
+    }
+
     pub fn num_planes(&self) -> usize {
         if self.mono_chrome {
             1
@@ -333,6 +364,7 @@ pub fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
 pub struct RefState {
     pub valid: bool,
     pub upscaled_width: u32,

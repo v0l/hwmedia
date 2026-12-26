@@ -1,22 +1,18 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::parse::hevc_dpb::{RefSets, Tracker};
 use crate::parse::hevc_stream::{HevcStream, Unit};
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, OutputFormat,
-    OutputPreference, PixelFormat, Result, SubmitError, VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, Error, Layer, OutputPreference, PixelFormat, Result, VideoDecoderConfig,
 };
 
-use super::decoder::{export_dma, read_back};
 use super::ffi::*;
 use super::hevc::*;
 use super::probe::Device;
+use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
-
-const OUTPUT_CAP: usize = 8;
-const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
 
 #[derive(Clone)]
 struct Pic {
@@ -36,13 +32,7 @@ pub struct HevcDecoder {
     active: Option<(u32, u32, u32, u8)>,
     stream: HevcStream,
     tracker: Tracker<Pic>,
-    events: VecDeque<Event<VideoFrame>>,
-    queued_outputs: usize,
-    next_flush: u64,
-    need_key: bool,
-    need_more: bool,
-    failed: Option<Error>,
-    closed: bool,
+    queue: Queue,
     display: (u32, u32),
     color: ColorSpace,
 }
@@ -64,6 +54,7 @@ impl HevcDecoder {
             ));
         }
         let mut decoder = HevcDecoder {
+            queue: Queue::new(dev, cfg.output),
             dev: dev.clone(),
             config: None,
             cfg,
@@ -72,13 +63,6 @@ impl HevcDecoder {
             active: None,
             stream: HevcStream::default(),
             tracker: Tracker::new(),
-            events: VecDeque::new(),
-            queued_outputs: 0,
-            next_flush: 1,
-            need_key: true,
-            need_more: false,
-            failed: None,
-            closed: false,
             display: (0, 0),
             color: ColorSpace::default(),
         };
@@ -140,12 +124,7 @@ impl HevcDecoder {
         self.active = Some(key);
         self.display = sps.display_size();
         self.color = sps.color_over(self.cfg.color);
-        self.events
-            .push_back(Event::FormatChanged(OutputFormat::Video {
-                width: self.display.0,
-                height: self.display.1,
-                color: self.color,
-            }));
+        self.queue.format_changed(self.display, self.color);
         Ok(())
     }
 
@@ -188,7 +167,7 @@ impl HevcDecoder {
             self.emit(&out);
         }
         if self.tracker.waiting() == 0 {
-            self.need_more = true;
+            self.queue.need_more = true;
         }
         Ok(())
     }
@@ -411,16 +390,13 @@ impl HevcDecoder {
     }
 
     fn emit(&mut self, pic: &Pic) {
-        match self.make_frame(&pic.surface, pic.pts, pic.duration, pic.size, pic.color) {
-            Ok(frame) => {
-                self.events.push_back(Event::Output(frame));
-                self.queued_outputs += 1;
-            }
-            Err(e) => {
-                self.failed = Some(e.clone());
-                self.events.push_back(Event::Error(e));
-            }
-        }
+        let meta = Meta {
+            pts: pic.pts,
+            duration: pic.duration,
+            size: pic.size,
+            color: pic.color,
+        };
+        self.queue.emit(self.ctx.as_ref(), &pic.surface, meta);
     }
 
     fn bump_all(&mut self) {
@@ -428,134 +404,32 @@ impl HevcDecoder {
             self.emit(&pic);
         }
     }
-
-    fn make_frame(
-        &self,
-        surface: &Arc<Surface>,
-        pts: i64,
-        duration: Option<i64>,
-        size: (u32, u32),
-        color: ColorSpace,
-    ) -> Result<VideoFrame> {
-        let ctx = self.ctx.as_ref().expect("context exists");
-        ctx.sync(surface.id)?;
-        let data = match self.cfg.output {
-            OutputPreference::Cpu(_) => read_back(&self.dev, surface, size)?,
-            _ => FrameData::Native(export_dma(&self.dev, surface)?),
-        };
-        Ok(VideoFrame {
-            width: size.0,
-            height: size.1,
-            pts_us: pts,
-            duration_us: duration,
-            color,
-            hdr: None,
-            data,
-        })
-    }
-
-    fn fail(&mut self, error: Error) {
-        self.failed = Some(error.clone());
-        self.events.push_back(Event::Error(error));
-    }
 }
 
-impl Instance for HevcDecoder {
-    type Input = Chunk;
-    type Output = VideoFrame;
-
-    fn submit(&mut self, input: Chunk) -> std::result::Result<(), SubmitError<Chunk>> {
-        if self.closed {
-            return Err(SubmitError::Failed(
-                Error::invalid_state("the decoder is closed"),
-                input,
-            ));
-        }
-        if let Some(e) = &self.failed {
-            return Err(SubmitError::Failed(e.clone(), input));
-        }
-        if self.queued_outputs >= OUTPUT_CAP {
-            return Err(SubmitError::Full(input));
-        }
-        if let Some(pool) = &self.pool {
-            if pool.available() == 0 {
-                return Err(SubmitError::Full(input));
-            }
-        }
-        if self.need_key {
-            if !input.key {
-                return Err(SubmitError::Failed(
-                    Error::invalid_state("the first chunk after open or reset must be a key chunk"),
-                    input,
-                ));
-            }
-            self.need_key = false;
-        }
-        self.need_more = false;
-        if let Err(e) = self.decode_access_unit(&input) {
-            self.fail(e);
-        }
-        Ok(())
+impl VaCodec for HevcDecoder {
+    fn queue(&mut self) -> &mut Queue {
+        &mut self.queue
     }
 
-    fn poll(&mut self) -> Option<Event<VideoFrame>> {
-        if self.closed {
-            return None;
-        }
-        if let Some(event) = self.events.pop_front() {
-            if matches!(event, Event::Output(_)) {
-                self.queued_outputs = self.queued_outputs.saturating_sub(1);
-            }
-            return Some(event);
-        }
-        if self.need_more && self.failed.is_none() {
-            self.need_more = false;
-            return Some(Event::NeedMoreInput);
-        }
-        None
+    fn pool(&self) -> Option<&Arc<SurfacePool>> {
+        self.pool.as_ref()
     }
 
-    fn flush(&mut self) -> Result<FlushId> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
+    fn decode(&mut self, chunk: &Chunk) -> Result<()> {
+        self.decode_access_unit(chunk)
+    }
+
+    fn drain(&mut self) {
         self.bump_all();
-        let id = FlushId(self.next_flush);
-        self.next_flush += 1;
-        self.events.push_back(Event::Flushed(id));
-        Ok(id)
     }
 
-    fn reset(&mut self) -> Result<()> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
+    fn reset(&mut self) {
         self.tracker.reset();
-        self.events.clear();
-        self.queued_outputs = 0;
-        self.failed = None;
-        self.need_key = true;
-        self.need_more = false;
-        Ok(())
     }
 
-    fn close(&mut self) {
-        if self.closed {
-            return;
-        }
-        self.closed = true;
-        self.events.clear();
+    fn release(&mut self) {
         self.tracker.frames.clear();
         self.ctx = None;
         self.pool = None;
-    }
-}
-
-impl Drop for HevcDecoder {
-    fn drop(&mut self) {
-        self.close();
     }
 }

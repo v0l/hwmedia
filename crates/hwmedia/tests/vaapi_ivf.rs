@@ -10,33 +10,40 @@ const IVF: &[u8] = include_bytes!("fixtures/vp9_alt.ivf");
 const REFERENCE: &[u8] = include_bytes!("fixtures/vp9_alt.nv12");
 const IVF_10: &[u8] = include_bytes!("fixtures/vp9_10.ivf");
 const REFERENCE_10: &[u8] = include_bytes!("fixtures/vp9_10.p010");
+const AV1_8: &[u8] = include_bytes!("fixtures/av1_8.ivf");
+const AV1_REFERENCE_8: &[u8] = include_bytes!("fixtures/av1_8.nv12");
+const AV1_10: &[u8] = include_bytes!("fixtures/av1_10.ivf");
+const AV1_REFERENCE_10: &[u8] = include_bytes!("fixtures/av1_10.p010");
 
-fn backend() -> Option<VaapiBackend> {
+fn backend_for(codec: Codec) -> Option<VaapiBackend> {
     if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
         eprintln!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
         return None;
     }
     let b = VaapiBackend::probe();
     if b.capabilities()
-        .find(Media::Video, Direction::Decode, &Codec::Vp9)
+        .find(Media::Video, Direction::Decode, &codec)
         .is_empty()
     {
         panic!(
-            "HWMEDIA_VAAPI_TESTS is set but the capability table has no vp9 Decode entry: {}",
+            "HWMEDIA_VAAPI_TESTS is set but the capability table has no {codec} Decode entry: {}",
             b.status()
         );
     }
     Some(b)
 }
 
-fn chunks(ivf: &[u8]) -> Vec<Chunk> {
+fn chunks(codec: Codec, ivf: &[u8]) -> Vec<Chunk> {
     let mut at = 32;
     let mut out = Vec::new();
     while at + 12 <= ivf.len() {
         let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
         let pts = u64::from_le_bytes(ivf[at + 4..at + 12].try_into().unwrap()) as i64;
         let data = ivf[at + 12..at + 12 + size].to_vec();
-        let key = data[0] & 0b100 == 0;
+        let key = match codec {
+            Codec::Vp9 => data[0] & 0b100 == 0,
+            _ => out.is_empty(),
+        };
         out.push(Chunk::new(data, pts * 40_000, key));
         at += 12 + size;
     }
@@ -55,6 +62,7 @@ fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
 }
 
 fn decode_with(b: &VaapiBackend, config: VideoDecoderConfig, ivf: &[u8]) -> Vec<VideoFrame> {
+    let codec = config.codec.clone();
     let mut dec = b.open_video_decoder(config).unwrap();
     let mut frames = Vec::new();
     let drain = |dec: &mut Box<hwmedia::VideoDecoder>, frames: &mut Vec<VideoFrame>| {
@@ -66,7 +74,7 @@ fn decode_with(b: &VaapiBackend, config: VideoDecoderConfig, ivf: &[u8]) -> Vec<
             }
         }
     };
-    for mut chunk in chunks(ivf) {
+    for mut chunk in chunks(codec, ivf) {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,
@@ -106,9 +114,47 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
     }
 }
 
+fn av1_matches(ivf: &[u8], reference: &[u8], bit_depth: u8, format: PixelFormat) {
+    let Some(b) = backend_for(Codec::Av1) else {
+        return;
+    };
+    let config = VideoDecoderConfig {
+        codec: Codec::Av1,
+        width: 192,
+        height: 160,
+        bit_depth,
+        output: OutputPreference::Cpu(format),
+        ..Default::default()
+    };
+    let frames = decode_with(&b, config, ivf);
+    assert_eq!(frames.len(), 10);
+    let size = reference.len() / 10;
+    for (n, f) in frames.iter().enumerate() {
+        let FrameData::Cpu { planes, .. } = &f.data else {
+            panic!("cpu frame expected")
+        };
+        assert!(
+            planes[0].data == reference[n * size..(n + 1) * size],
+            "frame {n} differs"
+        );
+    }
+}
+
+#[test]
+fn av1_8_bit_matches_the_reference_decode() {
+    av1_matches(AV1_8, AV1_REFERENCE_8, 8, PixelFormat::Nv12);
+}
+
+#[test]
+fn av1_10_bit_matches_the_reference_decode_in_p010() {
+    av1_matches(AV1_10, AV1_REFERENCE_10, 10, PixelFormat::P010);
+}
+
 #[test]
 fn vp9_profile_2_matches_the_reference_decode_in_p010() {
-    let Some(b) = backend() else { return };
+    let Some(b) = backend_for(Codec::Vp9) else {
+        return;
+    };
     let config = VideoDecoderConfig {
         codec: Codec::Vp9,
         width: 192,
@@ -135,7 +181,9 @@ fn vp9_profile_2_matches_the_reference_decode_in_p010() {
 
 #[test]
 fn vp9_alt_ref_frames_match_the_reference_decode() {
-    let Some(b) = backend() else { return };
+    let Some(b) = backend_for(Codec::Vp9) else {
+        return;
+    };
     let frames = decode(&b);
     let size = (frames[0].width * frames[0].height + 2 * 165 * 125) as usize;
     assert_eq!(frames.len() * size, REFERENCE.len(), "frame count");

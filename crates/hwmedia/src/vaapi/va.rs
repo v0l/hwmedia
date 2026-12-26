@@ -241,7 +241,26 @@ impl Context {
         self.buffer_bytes(kind, data.as_ptr() as *const c_void, data.len())
     }
 
+    pub fn buffer_array<T: Copy>(&self, kind: u32, data: &[T]) -> Result<VaBufferId> {
+        self.buffer_elements(
+            kind,
+            data.as_ptr() as *const c_void,
+            std::mem::size_of::<T>(),
+            data.len(),
+        )
+    }
+
     fn buffer_bytes(&self, kind: u32, data: *const c_void, size: usize) -> Result<VaBufferId> {
+        self.buffer_elements(kind, data, size, 1)
+    }
+
+    fn buffer_elements(
+        &self,
+        kind: u32,
+        data: *const c_void,
+        size: usize,
+        count: usize,
+    ) -> Result<VaBufferId> {
         let mut id = 0;
         let status = unsafe {
             (self.dev.va.create_buffer)(
@@ -249,7 +268,7 @@ impl Context {
                 self.id,
                 kind,
                 size as u32,
-                1,
+                count as u32,
                 data as *mut c_void,
                 &mut id,
             )

@@ -1,20 +1,15 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, OutputFormat,
-    OutputPreference, PixelFormat, Result, SubmitError, VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, Error, Layer, OutputPreference, PixelFormat, Result, VideoDecoderConfig,
 };
 
-use super::decoder::{export_dma, read_back};
 use super::ffi::*;
 use super::probe::Device;
+use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 use super::vp9::*;
-
-const OUTPUT_CAP: usize = 8;
-const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
 
 pub struct Vp9Decoder {
     dev: Arc<Device>,
@@ -25,13 +20,7 @@ pub struct Vp9Decoder {
     active: Option<(u32, u32, u32)>,
     slots: [Option<Arc<Surface>>; 8],
     state: Persistent,
-    events: VecDeque<Event<VideoFrame>>,
-    queued_outputs: usize,
-    next_flush: u64,
-    need_key: bool,
-    need_more: bool,
-    failed: Option<Error>,
-    closed: bool,
+    queue: Queue,
     color: ColorSpace,
 }
 
@@ -52,6 +41,7 @@ impl Vp9Decoder {
             ));
         }
         Ok(Vp9Decoder {
+            queue: Queue::new(dev, cfg.output),
             dev: dev.clone(),
             config: None,
             color: cfg.color,
@@ -61,13 +51,6 @@ impl Vp9Decoder {
             active: None,
             slots: Default::default(),
             state: Persistent::default(),
-            events: VecDeque::new(),
-            queued_outputs: 0,
-            next_flush: 1,
-            need_key: true,
-            need_more: false,
-            failed: None,
-            closed: false,
         })
     }
 
@@ -108,12 +91,7 @@ impl Vp9Decoder {
         self.ctx = Some(ctx);
         self.pool = Some(pool);
         self.active = Some(key);
-        self.events
-            .push_back(Event::FormatChanged(OutputFormat::Video {
-                width: h.width,
-                height: h.height,
-                color: self.color,
-            }));
+        self.queue.format_changed((h.width, h.height), self.color);
         Ok(())
     }
 
@@ -256,142 +234,40 @@ impl Vp9Decoder {
     }
 
     fn output(&mut self, surface: &Arc<Surface>, chunk: &Chunk) {
-        let size = self.active.map_or((0, 0), |(w, h, _)| (w, h));
-        match self.make_frame(surface, chunk, size) {
-            Ok(frame) => {
-                self.events.push_back(Event::Output(frame));
-                self.queued_outputs += 1;
-            }
-            Err(e) => self.fail(e),
-        }
-    }
-
-    fn make_frame(
-        &self,
-        surface: &Arc<Surface>,
-        chunk: &Chunk,
-        size: (u32, u32),
-    ) -> Result<VideoFrame> {
-        let ctx = self.ctx.as_ref().expect("context exists");
-        ctx.sync(surface.id)?;
-        let data = match self.cfg.output {
-            OutputPreference::Cpu(_) => read_back(&self.dev, surface, size)?,
-            _ => FrameData::Native(export_dma(&self.dev, surface)?),
-        };
-        Ok(VideoFrame {
-            width: size.0,
-            height: size.1,
-            pts_us: chunk.pts_us,
-            duration_us: chunk.duration_us,
+        let meta = Meta {
+            pts: chunk.pts_us,
+            duration: chunk.duration_us,
+            size: self.active.map_or((0, 0), |(w, h, _)| (w, h)),
             color: self.color,
-            hdr: None,
-            data,
-        })
-    }
-
-    fn fail(&mut self, error: Error) {
-        self.failed = Some(error.clone());
-        self.events.push_back(Event::Error(error));
+        };
+        self.queue.emit(self.ctx.as_ref(), surface, meta);
     }
 }
 
-impl Instance for Vp9Decoder {
-    type Input = Chunk;
-    type Output = VideoFrame;
-
-    fn submit(&mut self, input: Chunk) -> std::result::Result<(), SubmitError<Chunk>> {
-        if self.closed {
-            return Err(SubmitError::Failed(
-                Error::invalid_state("the decoder is closed"),
-                input,
-            ));
-        }
-        if let Some(e) = &self.failed {
-            return Err(SubmitError::Failed(e.clone(), input));
-        }
-        if self.queued_outputs >= OUTPUT_CAP {
-            return Err(SubmitError::Full(input));
-        }
-        if let Some(pool) = &self.pool {
-            if pool.available() == 0 {
-                return Err(SubmitError::Full(input));
-            }
-        }
-        if self.need_key {
-            if !input.key {
-                return Err(SubmitError::Failed(
-                    Error::invalid_state("the first chunk after open or reset must be a key chunk"),
-                    input,
-                ));
-            }
-            self.need_key = false;
-        }
-        let before = self.queued_outputs;
-        if let Err(e) = self.decode_chunk(&input) {
-            self.fail(e);
-        }
-        self.need_more = self.queued_outputs == before;
-        Ok(())
+impl VaCodec for Vp9Decoder {
+    fn queue(&mut self) -> &mut Queue {
+        &mut self.queue
     }
 
-    fn poll(&mut self) -> Option<Event<VideoFrame>> {
-        if self.closed {
-            return None;
-        }
-        if let Some(event) = self.events.pop_front() {
-            if matches!(event, Event::Output(_)) {
-                self.queued_outputs = self.queued_outputs.saturating_sub(1);
-            }
-            return Some(event);
-        }
-        if self.need_more && self.failed.is_none() {
-            self.need_more = false;
-            return Some(Event::NeedMoreInput);
-        }
-        None
+    fn pool(&self) -> Option<&Arc<SurfacePool>> {
+        self.pool.as_ref()
     }
 
-    fn flush(&mut self) -> Result<FlushId> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        let id = FlushId(self.next_flush);
-        self.next_flush += 1;
-        self.events.push_back(Event::Flushed(id));
-        Ok(id)
+    fn decode(&mut self, chunk: &Chunk) -> Result<()> {
+        let before = self.queue.queued();
+        let result = self.decode_chunk(chunk);
+        self.queue.need_more = self.queue.queued() == before;
+        result
     }
 
-    fn reset(&mut self) -> Result<()> {
-        if self.closed {
-            return Err(Error::invalid_state("the decoder is closed"));
-        }
+    fn reset(&mut self) {
         self.slots = Default::default();
         self.state = Persistent::default();
-        self.events.clear();
-        self.queued_outputs = 0;
-        self.failed = None;
-        self.need_key = true;
-        self.need_more = false;
-        Ok(())
     }
 
-    fn close(&mut self) {
-        if self.closed {
-            return;
-        }
-        self.closed = true;
-        self.events.clear();
+    fn release(&mut self) {
         self.slots = Default::default();
         self.ctx = None;
         self.pool = None;
-    }
-}
-
-impl Drop for Vp9Decoder {
-    fn drop(&mut self) {
-        self.close();
     }
 }

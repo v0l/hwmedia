@@ -39,7 +39,7 @@ First release. One crate, `hwmedia`, that finds the backend for the machine at r
   - Apple (iOS and macOS): VideoToolbox, AudioToolbox and ImageIO.
   - Android: MediaCodec and the NDK image decoder, with AHardwareBuffer output and tunneled output on Android TV.
   - Windows: Media Foundation and WIC, with shared D3D11 handle output.
-  - Linux: NVIDIA NVDEC and NVENC, VA-API for H.264, HEVC and VP9, V4L2 stateful decoders and LG webOS NDL, probed and merged at run time.
+  - Linux: NVIDIA NVDEC and NVENC, VA-API for H.264, HEVC, VP9 and AV1 decode (8 and 10 bit), V4L2 stateful decoders and LG webOS NDL, probed and merged at run time.
   - Web: browser WebCodecs, including VideoFrame import.
 - Zero copy import of decoded frames into wgpu through Vulkan DMABuf, Metal, D3D12 and the browser, behind the `wgpu` feature.
 - The shared conformance suite behind the `conformance` feature, which also runs against a fake backend on every platform.

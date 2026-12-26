@@ -5,10 +5,10 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::parse::av1::*;
+use crate::parse::av1_stream::{Av1Sink, Av1Stream};
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, Matrix, NativeFrame,
-    NativeKind, OutputFormat, Primaries, Range, Result, SideData, SubmitError, Transfer,
-    VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame, NativeKind,
+    OutputFormat, Result, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 use super::context::Context;
@@ -43,8 +43,7 @@ pub(crate) struct Av1Decoder {
     ctx: Arc<Context>,
     cfg: VideoDecoderConfig,
     active: Option<Active>,
-    sequence: Option<SequenceHeader>,
-    sequence_bytes: Vec<u8>,
+    stream: Av1Stream,
     params_dirty: bool,
     sequence_std: Option<SequenceStd>,
     refs: Vec<Held>,
@@ -69,44 +68,13 @@ pub(crate) fn limits_for(ctx: &Context) -> Result<(Arc<Profile>, Limits)> {
     Ok((profile, limits))
 }
 
-fn color_of(base: ColorSpace, seq: &SequenceHeader) -> ColorSpace {
-    let mut color = base;
-    color.range = if seq.color_range {
-        Range::Full
-    } else {
-        Range::Limited
-    };
-    if seq.color_description_present {
-        color.matrix = match seq.matrix_coefficients {
-            1 => Matrix::Bt709,
-            5 | 6 => Matrix::Bt601,
-            9 => Matrix::Bt2020,
-            _ => color.matrix,
-        };
-        color.primaries = match seq.color_primaries {
-            1 => Primaries::Bt709,
-            9 => Primaries::Bt2020,
-            _ => color.primaries,
-        };
-        color.transfer = match seq.transfer_characteristics {
-            1 => Transfer::Bt709,
-            13 => Transfer::Srgb,
-            16 => Transfer::Pq,
-            18 => Transfer::Hlg,
-            _ => color.transfer,
-        };
-    }
-    color
-}
-
 impl Av1Decoder {
     pub fn open(ctx: &Arc<Context>, cfg: VideoDecoderConfig) -> Result<Self> {
         let mut decoder = Av1Decoder {
             ctx: ctx.clone(),
             cfg,
             active: None,
-            sequence: None,
-            sequence_bytes: Vec::new(),
+            stream: Av1Stream::default(),
             params_dirty: false,
             sequence_std: None,
             refs: vec![Held::default(); 8],
@@ -119,39 +87,9 @@ impl Av1Decoder {
             closed: false,
             color: ColorSpace::default(),
         };
-        let headers: Vec<Vec<u8>> = decoder
-            .cfg
-            .side_data
-            .iter()
-            .filter_map(|s| match s {
-                SideData::SequenceHeader(bytes) => Some(bytes.clone()),
-                _ => None,
-            })
-            .collect();
-        for bytes in headers {
-            decoder.ingest_sequence_obus(&bytes);
-        }
+        let side_data = decoder.cfg.side_data.clone();
+        decoder.ingest_side_data(&side_data);
         Ok(decoder)
-    }
-
-    fn ingest_sequence_obus(&mut self, data: &[u8]) {
-        let Some(obus) = split_obus(data) else { return };
-        for obu in obus {
-            if obu.kind == OBU_SEQUENCE_HEADER {
-                self.ingest_sequence(obu.payload);
-            }
-        }
-    }
-
-    fn ingest_sequence(&mut self, payload: &[u8]) {
-        if self.sequence_bytes == payload {
-            return;
-        }
-        if let Some(seq) = parse_sequence_header(payload) {
-            self.sequence = Some(seq);
-            self.sequence_bytes = payload.to_vec();
-            self.params_dirty = true;
-        }
     }
 
     fn ensure_engine(&mut self, seq: &SequenceHeader) -> Result<()> {
@@ -199,7 +137,7 @@ impl Av1Decoder {
             key: (w, h),
         });
         self.params_dirty = true;
-        self.color = color_of(self.cfg.color, seq);
+        self.color = seq.color_over(self.cfg.color);
         self.events
             .push_back(Event::FormatChanged(OutputFormat::Video {
                 width: w,
@@ -287,86 +225,6 @@ impl Av1Decoder {
     fn free_slot(&self) -> Option<usize> {
         let count = self.active.as_ref()?.engine.slot_count();
         (0..count).find(|s| !self.refs.iter().any(|h| h.slot == Some(*s)))
-    }
-
-    fn decode_access_unit(&mut self, chunk: &Chunk) -> Result<()> {
-        for side in &chunk.side_data {
-            if let SideData::SequenceHeader(bytes) = side {
-                self.ingest_sequence_obus(bytes);
-            }
-        }
-        let obus =
-            split_obus(&chunk.data).ok_or_else(|| Error::invalid_state("malformed AV1 OBUs"))?;
-        let mut pending: Option<(FrameHeader, Vec<u8>, usize)> = None;
-        for obu in &obus {
-            match obu.kind {
-                OBU_SEQUENCE_HEADER => self.ingest_sequence(obu.payload),
-                OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER => {
-                    if pending.is_some() {
-                        continue;
-                    }
-                    let seq = self.sequence.clone().ok_or_else(|| {
-                        Error::invalid_state("an AV1 frame arrived before a sequence header")
-                    })?;
-                    let states = self.states();
-                    let header = parse_frame_header(
-                        obu.payload,
-                        &seq,
-                        &states,
-                        obu.temporal_id,
-                        obu.spatial_id,
-                    )
-                    .map_err(Error::invalid_state)?;
-                    if header.show_existing_frame {
-                        self.show_existing(&header, chunk)?;
-                    } else {
-                        pending = Some((header, obu.raw.to_vec(), 0));
-                    }
-                }
-                OBU_FRAME => {
-                    let seq = self.sequence.clone().ok_or_else(|| {
-                        Error::invalid_state("an AV1 frame arrived before a sequence header")
-                    })?;
-                    let states = self.states();
-                    let header = parse_frame_header(
-                        obu.payload,
-                        &seq,
-                        &states,
-                        obu.temporal_id,
-                        obu.spatial_id,
-                    )
-                    .map_err(Error::invalid_state)?;
-                    let header_bytes = header.header_bits.div_ceil(8);
-                    let (_, _, tiles) =
-                        parse_tile_group(&obu.payload[header_bytes..], &header.tile)
-                            .map_err(Error::invalid_state)?;
-                    let base = obu.payload_offset + header_bytes;
-                    let positions: Vec<(usize, usize)> =
-                        tiles.iter().map(|(o, s)| (base + o, *s)).collect();
-                    self.decode_frame(&seq, &header, obu.raw, &positions, chunk)?;
-                }
-                OBU_TILE_GROUP => {
-                    let Some((header, mut raw, _)) = pending.take() else {
-                        continue;
-                    };
-                    let seq = self.sequence.clone().expect("sequence exists");
-                    let (_, end, tiles) = parse_tile_group(obu.payload, &header.tile)
-                        .map_err(Error::invalid_state)?;
-                    let base = raw.len() + obu.payload_offset;
-                    raw.extend_from_slice(obu.raw);
-                    let positions: Vec<(usize, usize)> =
-                        tiles.iter().map(|(o, s)| (base + o, *s)).collect();
-                    let _ = end;
-                    self.decode_frame(&seq, &header, &raw, &positions, chunk)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn states(&self) -> [RefState; 8] {
-        std::array::from_fn(|i| self.refs[i].state.clone())
     }
 
     fn show_existing(&mut self, header: &FrameHeader, chunk: &Chunk) -> Result<()> {
@@ -685,6 +543,35 @@ fn reference_info(state: &RefState) -> vk::native::StdVideoDecodeAV1ReferenceInf
     info
 }
 
+impl Av1Sink for Av1Decoder {
+    fn stream(&mut self) -> &mut Av1Stream {
+        &mut self.stream
+    }
+
+    fn sequence_changed(&mut self) {
+        self.params_dirty = true;
+    }
+
+    fn ref_states(&self) -> [RefState; 8] {
+        std::array::from_fn(|i| self.refs[i].state.clone())
+    }
+
+    fn show_existing(&mut self, header: &FrameHeader, chunk: &Chunk) -> Result<()> {
+        self.show_existing(header, chunk)
+    }
+
+    fn decode_frame(
+        &mut self,
+        seq: &SequenceHeader,
+        header: &FrameHeader,
+        data: &[u8],
+        tiles: &[(usize, usize)],
+        chunk: &Chunk,
+    ) -> Result<()> {
+        self.decode_frame(seq, header, data, tiles, chunk)
+    }
+}
+
 impl Instance for Av1Decoder {
     type Input = Chunk;
     type Output = VideoFrame;
@@ -712,7 +599,7 @@ impl Instance for Av1Decoder {
             self.need_key = false;
         }
         self.need_more = true;
-        if let Err(e) = self.decode_access_unit(&input) {
+        if let Err(e) = self.decode_temporal_unit(&input) {
             self.fail(e);
         }
         Ok(())
