@@ -10,6 +10,7 @@ mod structs;
 mod va;
 mod vp9;
 mod vp9_decoder;
+mod vp9_quant;
 
 use crate::parse::{bits, h264, hevc};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -95,6 +96,7 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         | PROFILE_H264_CONSTRAINED_BASELINE
         | PROFILE_HEVC_MAIN => RT_YUV420,
         PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_VP9_2 if decode => RT_YUV420_10,
         PROFILE_VP9_0 if decode => RT_YUV420,
         _ => 0,
     }

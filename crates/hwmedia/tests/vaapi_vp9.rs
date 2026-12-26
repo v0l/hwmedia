@@ -8,6 +8,8 @@ use hwmedia::{
 
 const IVF: &[u8] = include_bytes!("fixtures/vp9_alt.ivf");
 const REFERENCE: &[u8] = include_bytes!("fixtures/vp9_alt.nv12");
+const IVF_10: &[u8] = include_bytes!("fixtures/vp9_10.ivf");
+const REFERENCE_10: &[u8] = include_bytes!("fixtures/vp9_10.p010");
 
 fn backend() -> Option<VaapiBackend> {
     if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
@@ -27,13 +29,13 @@ fn backend() -> Option<VaapiBackend> {
     Some(b)
 }
 
-fn chunks() -> Vec<Chunk> {
+fn chunks(ivf: &[u8]) -> Vec<Chunk> {
     let mut at = 32;
     let mut out = Vec::new();
-    while at + 12 <= IVF.len() {
-        let size = u32::from_le_bytes(IVF[at..at + 4].try_into().unwrap()) as usize;
-        let pts = u64::from_le_bytes(IVF[at + 4..at + 12].try_into().unwrap()) as i64;
-        let data = IVF[at + 12..at + 12 + size].to_vec();
+    while at + 12 <= ivf.len() {
+        let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
+        let pts = u64::from_le_bytes(ivf[at + 4..at + 12].try_into().unwrap()) as i64;
+        let data = ivf[at + 12..at + 12 + size].to_vec();
         let key = data[0] & 0b100 == 0;
         out.push(Chunk::new(data, pts * 40_000, key));
         at += 12 + size;
@@ -42,15 +44,18 @@ fn chunks() -> Vec<Chunk> {
 }
 
 fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
-    let mut dec = b
-        .open_video_decoder(VideoDecoderConfig {
-            codec: Codec::Vp9,
-            width: 330,
-            height: 250,
-            output: OutputPreference::Cpu(PixelFormat::Nv12),
-            ..Default::default()
-        })
-        .unwrap();
+    let config = VideoDecoderConfig {
+        codec: Codec::Vp9,
+        width: 330,
+        height: 250,
+        output: OutputPreference::Cpu(PixelFormat::Nv12),
+        ..Default::default()
+    };
+    decode_with(b, config, IVF)
+}
+
+fn decode_with(b: &VaapiBackend, config: VideoDecoderConfig, ivf: &[u8]) -> Vec<VideoFrame> {
+    let mut dec = b.open_video_decoder(config).unwrap();
     let mut frames = Vec::new();
     let drain = |dec: &mut Box<hwmedia::VideoDecoder>, frames: &mut Vec<VideoFrame>| {
         while let Some(e) = dec.poll() {
@@ -61,7 +66,7 @@ fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
             }
         }
     };
-    for mut chunk in chunks() {
+    for mut chunk in chunks(ivf) {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,
@@ -98,6 +103,33 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
         f64::INFINITY
     } else {
         10.0 * (255.0f64 * 255.0 / mse).log10()
+    }
+}
+
+#[test]
+fn vp9_profile_2_matches_the_reference_decode_in_p010() {
+    let Some(b) = backend() else { return };
+    let config = VideoDecoderConfig {
+        codec: Codec::Vp9,
+        width: 192,
+        height: 160,
+        profile: Some(2),
+        bit_depth: 10,
+        output: OutputPreference::Cpu(PixelFormat::P010),
+        ..Default::default()
+    };
+    let frames = decode_with(&b, config, IVF_10);
+    let size = 192 * 160 * 3;
+    assert_eq!(frames.len() * size, REFERENCE_10.len());
+    for (n, f) in frames.iter().enumerate() {
+        let FrameData::Cpu { format, planes } = &f.data else {
+            panic!("cpu frame expected")
+        };
+        assert_eq!(*format, PixelFormat::P010);
+        assert!(
+            planes[0].data == REFERENCE_10[n * size..(n + 1) * size],
+            "frame {n} differs"
+        );
     }
 }
 

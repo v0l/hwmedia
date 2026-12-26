@@ -1,4 +1,5 @@
 use super::bits::BitReader;
+use super::vp9_quant::{AC_Q_10, DC_Q_10};
 
 pub const KEY_FRAME: u32 = 0;
 const SYNC_CODE: u32 = 0x49_83_42;
@@ -31,12 +32,21 @@ const AC_Q_TAIL: [i16; 160] = [
     1479, 1508, 1537, 1567, 1597, 1628, 1660, 1692, 1725, 1759, 1793, 1828,
 ];
 
-pub fn dc_q(index: i32) -> i16 {
-    DC_Q[index.clamp(0, 255) as usize]
+pub fn dc_q(index: i32, bit_depth: u32) -> i16 {
+    let index = index.clamp(0, 255) as usize;
+    if bit_depth > 8 {
+        DC_Q_10[index]
+    } else {
+        DC_Q[index]
+    }
 }
 
-pub fn ac_q(index: i32) -> i16 {
-    match index.clamp(0, 255) {
+pub fn ac_q(index: i32, bit_depth: u32) -> i16 {
+    let index = index.clamp(0, 255);
+    if bit_depth > 8 {
+        return AC_Q_10[index as usize];
+    }
+    match index {
         0 => 4,
         i @ 1..=95 => (i + 7) as i16,
         i => AC_Q_TAIL[(i - 96) as usize],
@@ -88,6 +98,7 @@ pub struct Persistent {
     pub abs_delta: bool,
     pub features: [[SegmentFeature; 4]; 8],
     pub slot_sizes: [(u32, u32); 8],
+    pub bit_depth: u32,
 }
 
 impl Default for Persistent {
@@ -100,6 +111,7 @@ impl Default for Persistent {
             abs_delta: false,
             features: [[SegmentFeature::default(); 4]; 8],
             slot_sizes: [(0, 0); 8],
+            bit_depth: 8,
         }
     }
 }
@@ -253,6 +265,7 @@ pub fn parse_frame_header(data: &[u8], state: &mut Persistent) -> Option<FrameHe
             return None;
         }
         color_config(&mut r, &mut h)?;
+        state.bit_depth = h.bit_depth;
         frame_size(&mut r, &mut h)?;
         render_size(&mut r)?;
         h.refresh_flags = 0xff;
@@ -269,11 +282,12 @@ pub fn parse_frame_header(data: &[u8], state: &mut Persistent) -> Option<FrameHe
                 h.bit_depth = 8;
                 h.subsampling = (1, 1);
             }
+            state.bit_depth = h.bit_depth;
             h.refresh_flags = r.bits(8)? as u8;
             frame_size(&mut r, &mut h)?;
             render_size(&mut r)?;
         } else {
-            h.bit_depth = 8;
+            h.bit_depth = state.bit_depth;
             h.subsampling = (1, 1);
             h.refresh_flags = r.bits(8)? as u8;
             for i in 0..3 {
@@ -416,11 +430,13 @@ mod tests {
     fn quant_tables_match_libvpx() {
         assert_eq!(ac_q(0), 4);
         assert_eq!(ac_q(1), 8);
-        assert_eq!(ac_q(95), 102);
-        assert_eq!(ac_q(96), 104);
-        assert_eq!(ac_q(255), 1828);
-        assert_eq!(dc_q(255), 1336);
-        assert_eq!(dc_q(98), 90);
+        assert_eq!(ac_q(95, 8), 102);
+        assert_eq!(ac_q(96, 8), 104);
+        assert_eq!(ac_q(255, 8), 1828);
+        assert_eq!(dc_q(255, 8), 1336);
+        assert_eq!(dc_q(98, 8), 90);
+        assert_eq!(dc_q(255, 10), 5347);
+        assert_eq!(ac_q(255, 10), 7312);
     }
 
     #[test]

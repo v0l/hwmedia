@@ -10,7 +10,7 @@ use super::decoder::{export_dma, read_back};
 use super::ffi::*;
 use super::probe::Device;
 use super::structs::*;
-use super::va::{Config, Context, Surface, SurfacePool, NV12};
+use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 use super::vp9::*;
 
 const OUTPUT_CAP: usize = 8;
@@ -18,11 +18,11 @@ const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
 
 pub struct Vp9Decoder {
     dev: Arc<Device>,
-    config: Config,
+    config: Option<Config>,
     cfg: VideoDecoderConfig,
     ctx: Option<Context>,
     pool: Option<Arc<SurfacePool>>,
-    active: Option<(u32, u32)>,
+    active: Option<(u32, u32, u32)>,
     slots: [Option<Arc<Surface>>; 8],
     state: Persistent,
     events: VecDeque<Event<VideoFrame>>,
@@ -38,27 +38,22 @@ pub struct Vp9Decoder {
 impl Vp9Decoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
         if let OutputPreference::Cpu(format) = cfg.output {
-            if format != PixelFormat::Nv12 {
+            if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API decoder gives CPU frames as NV12 only",
+                    "the VA-API VP9 decoder gives CPU frames as NV12 or P010 only",
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 0) {
+        if matches!(cfg.profile, Some(p) if p != 0 && p != 2) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only VP9 profile 0 is decoded through VA-API",
+                "only VP9 profiles 0 and 2 are decoded through VA-API",
             ));
         }
-        let mut attribs = [ConfigAttrib {
-            kind: ATTRIB_RT_FORMAT,
-            value: 1,
-        }];
-        let config = Config::new(dev, super::caps::PROFILE_VP9_0, 1, &mut attribs)?;
         Ok(Vp9Decoder {
             dev: dev.clone(),
-            config,
+            config: None,
             color: cfg.color,
             cfg,
             ctx: None,
@@ -77,23 +72,38 @@ impl Vp9Decoder {
     }
 
     fn ensure_context(&mut self, h: &FrameHeader) -> Result<()> {
-        let key = (h.width, h.height);
+        let key = (h.width, h.height, h.bit_depth);
         if self.active == Some(key) {
             return Ok(());
         }
         if h.frame_type != KEY_FRAME && self.active.is_some() {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "VP9 size changes on a non key frame are not decoded",
+                "VP9 size or depth changes on a non key frame are not decoded",
             ));
         }
+        let depth = h.bit_depth as u8;
+        let format = SurfaceFormat::of_depth(depth)?;
+        self.cfg.output.check_depth(depth)?;
+        let profile = if h.profile == 2 {
+            super::caps::PROFILE_VP9_2
+        } else {
+            super::caps::PROFILE_VP9_0
+        };
         self.slots = Default::default();
         self.ctx = None;
         self.pool = None;
+        self.config = None;
+        let mut attribs = [ConfigAttrib {
+            kind: ATTRIB_RT_FORMAT,
+            value: format.rt,
+        }];
+        let config = Config::new(&self.dev, profile, 1, &mut attribs)?;
         let count = 8 + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, NV12, h.width, h.height, count)?;
+        let pool = SurfacePool::new(&self.dev, format, h.width, h.height, count)?;
         let mut ids = pool.ids();
-        let mut ctx = Context::new(&self.dev, &self.config, h.width, h.height, &mut ids)?;
+        let mut ctx = Context::new(&self.dev, &config, h.width, h.height, &mut ids)?;
+        self.config = Some(config);
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
         self.ctx = Some(ctx);
         self.pool = Some(pool);
@@ -118,10 +128,13 @@ impl Vp9Decoder {
                 self.output(&surface, chunk);
                 continue;
             }
-            if h.profile != 0 || h.bit_depth != 8 || h.subsampling != (1, 1) {
+            if !matches!((h.profile, h.bit_depth), (0, 8) | (2, 10)) || h.subsampling != (1, 1) {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    "only 8 bit 4:2:0 VP9 profile 0 is decoded",
+                    format!(
+                        "VP9 profile {} at {} bits is not decoded through VA-API, only 4:2:0 profile 0 and 10 bit profile 2",
+                        h.profile, h.bit_depth
+                    ),
                 ));
             }
             if self.active.is_none() && h.frame_type != KEY_FRAME {
@@ -224,10 +237,10 @@ impl Vp9Decoder {
         sp.slice_data_size = frame.len() as u32;
         for (seg, param) in sp.seg_param.iter_mut().enumerate() {
             let q = h.segment_qindex(&self.state, seg);
-            param.luma_dc_quant_scale = dc_q(q + h.delta_q[0]);
-            param.luma_ac_quant_scale = ac_q(q);
-            param.chroma_dc_quant_scale = dc_q(q + h.delta_q[1]);
-            param.chroma_ac_quant_scale = ac_q(q + h.delta_q[2]);
+            param.luma_dc_quant_scale = dc_q(q + h.delta_q[0], h.bit_depth);
+            param.luma_ac_quant_scale = ac_q(q, h.bit_depth);
+            param.chroma_dc_quant_scale = dc_q(q + h.delta_q[1], h.bit_depth);
+            param.chroma_ac_quant_scale = ac_q(q + h.delta_q[2], h.bit_depth);
             param.filter_level = h.segment_filter_levels(&self.state, seg);
             if h.segmentation {
                 let reference = self.state.features[seg][2];
@@ -243,7 +256,7 @@ impl Vp9Decoder {
     }
 
     fn output(&mut self, surface: &Arc<Surface>, chunk: &Chunk) {
-        let size = self.active.unwrap_or((0, 0));
+        let size = self.active.map_or((0, 0), |(w, h, _)| (w, h));
         match self.make_frame(surface, chunk, size) {
             Ok(frame) => {
                 self.events.push_back(Event::Output(frame));
