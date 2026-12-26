@@ -365,10 +365,31 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_is_recognised_by_its_vendor_string() {
+        for (vendor, nvidia) in [
+            ("VA-API NVDEC driver [direct backend]", true),
+            ("NVIDIA", true),
+            ("rusticl", false),
+            ("Mesa Gallium driver 25.0.0 - RADV", false),
+            ("", false),
+        ] {
+            let backend = VaapiBackend {
+                capabilities: Capabilities::empty("vaapi"),
+                vendor: vendor.to_string(),
+                status: String::new(),
+                device: None,
+                live: Arc::new(AtomicU32::new(0)),
+            };
+            assert_eq!(backend.is_nvidia(), nvidia, "{vendor}");
+        }
+    }
+
+    #[test]
     fn backend_never_panics_and_has_no_software_codec() {
         let backend = VaapiBackend::probe();
         for entry in backend.capabilities().entries {
             assert_eq!(entry.implementation, crate::Implementation::Hardware);
+            assert_eq!(entry.provider, backend.vendor());
         }
         assert!(!backend.status().is_empty() || !backend.capabilities().entries.is_empty());
     }
