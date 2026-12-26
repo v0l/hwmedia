@@ -29,6 +29,7 @@ const MAX_INSTANCES: u32 = 8;
 
 pub struct VaapiBackend {
     capabilities: Capabilities,
+    vendor: String,
     status: String,
     device: Option<Arc<probe::Device>>,
     live: Arc<AtomicU32>,
@@ -160,6 +161,7 @@ impl VaapiBackend {
                     let mut entries = implemented(device.probe());
                     for entry in &mut entries {
                         entry.device = Some(device.identity.clone());
+                        entry.provider = device.vendor.clone();
                     }
                     if entries.is_empty() {
                         failures.push(format!("{node}: no usable VA-API entrypoint"));
@@ -170,6 +172,7 @@ impl VaapiBackend {
                             backend: "vaapi".into(),
                             entries,
                         },
+                        vendor: device.vendor.clone(),
                         status: format!("{node}: {}", device.vendor),
                         device: Some(device),
                         live: Arc::new(AtomicU32::new(0)),
@@ -184,6 +187,7 @@ impl VaapiBackend {
     fn without_hardware(status: String) -> Self {
         Self {
             capabilities: Capabilities::empty("vaapi"),
+            vendor: String::new(),
             status,
             device: None,
             live: Arc::new(AtomicU32::new(0)),
@@ -192,6 +196,15 @@ impl VaapiBackend {
 
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    pub fn vendor(&self) -> &str {
+        &self.vendor
+    }
+
+    pub fn is_nvidia(&self) -> bool {
+        let vendor = self.vendor.to_ascii_lowercase();
+        vendor.contains("nvdec") || vendor.contains("nvidia")
     }
 
     fn device(&self) -> Result<&Arc<probe::Device>> {

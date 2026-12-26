@@ -84,16 +84,45 @@ fn h264_encode_then_decode_round_trip() {
     }
     let backend = VaapiBackend::probe();
     let caps = backend.capabilities();
-    for direction in [hwmedia::Direction::Decode, hwmedia::Direction::Encode] {
-        if caps
-            .find(hwmedia::Media::Video, direction, &Codec::H264)
-            .is_empty()
-        {
-            panic!(
-                "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 {direction:?} entry: {}",
-                backend.status()
-            );
-        }
+    if caps
+        .find(
+            hwmedia::Media::Video,
+            hwmedia::Direction::Decode,
+            &Codec::H264,
+        )
+        .is_empty()
+    {
+        panic!(
+            "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 Decode entry: {}",
+            backend.status()
+        );
+    }
+    if caps
+        .find(
+            hwmedia::Media::Video,
+            hwmedia::Direction::Encode,
+            &Codec::H264,
+        )
+        .is_empty()
+    {
+        let err = backend
+            .open_video_encoder(VideoEncoderConfig {
+                codec: Codec::H264,
+                width: 320,
+                height: 240,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                bitrate_bps: 2_000_000,
+                ..Default::default()
+            })
+            .err()
+            .expect("no encode entry in the capability table but the encoder opened");
+        assert_eq!(err.kind, hwmedia::ErrorKind::Unsupported, "{err}");
+        eprintln!(
+            "skipped: the VA-API driver {} reports no h264 encode entrypoint: {err}",
+            backend.vendor()
+        );
+        return;
     }
     let (w, h) = (320usize, 240usize);
     let mut encoder = backend

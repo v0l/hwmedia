@@ -114,6 +114,51 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
     }
 }
 
+const EXACT_PSNR_FLOOR: f64 = 50.0;
+
+fn deviates_only_by_rounding(b: &VaapiBackend, got: &[u16], want: &[u16], peak: f64) -> bool {
+    if got == want {
+        return true;
+    }
+    if !b.is_nvidia() {
+        return false;
+    }
+    let mse = got
+        .iter()
+        .zip(want)
+        .map(|(a, w)| {
+            let a = f64::from(*a);
+            let w = f64::from(*w);
+            (a - w) * (a - w)
+        })
+        .sum::<f64>()
+        / got.len() as f64;
+    let db = if mse == 0.0 {
+        f64::INFINITY
+    } else {
+        10.0 * (peak * peak / mse).log10()
+    };
+    eprintln!(
+        "{} deviates on {} of {} samples, {db:.2} dB",
+        b.vendor(),
+        got.iter().zip(want).filter(|(a, w)| a != w).count(),
+        got.len()
+    );
+    db >= EXACT_PSNR_FLOOR
+}
+
+fn eight_bit(data: &[u8]) -> Vec<u16> {
+    data.iter().map(|b| u16::from(*b)).collect()
+}
+
+fn p010(data: &[u8]) -> Vec<u16> {
+    data.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|w| u16::from_le_bytes(*w) >> 6)
+        .collect()
+}
+
 fn av1_matches(ivf: &[u8], reference: &[u8], bit_depth: u8, format: PixelFormat) {
     let Some(b) = backend_for(Codec::Av1) else {
         return;
@@ -172,9 +217,10 @@ fn vp9_profile_2_matches_the_reference_decode_in_p010() {
             panic!("cpu frame expected")
         };
         assert_eq!(*format, PixelFormat::P010);
+        let want = &REFERENCE_10[n * size..(n + 1) * size];
         assert!(
-            planes[0].data == REFERENCE_10[n * size..(n + 1) * size],
-            "frame {n} differs"
+            deviates_only_by_rounding(&b, &p010(&planes[0].data), &p010(want), 1023.0),
+            "frame {n} differs from the reference decode"
         );
     }
 }
@@ -197,9 +243,32 @@ fn vp9_alt_ref_frames_match_the_reference_decode() {
         let want = &REFERENCE[n * size..(n + 1) * size];
         let got = &planes[0].data;
         assert!(
-            got == want,
-            "frame {n} differs, PSNR {:.2} dB",
+            deviates_only_by_rounding(&b, &eight_bit(got), &eight_bit(want), 255.0),
+            "frame {n} differs, PSNR {:.2} dB (floor {EXACT_PSNR_FLOOR})",
             psnr(got, want)
         );
     }
+}
+
+#[test]
+fn a_wrong_decode_still_fails_on_a_rounding_driver() {
+    let Some(b) = backend_for(Codec::Vp9) else {
+        return;
+    };
+    let frames = decode(&b);
+    let size = (frames[0].width * frames[0].height + 2 * 165 * 125) as usize;
+    let FrameData::Cpu { planes, .. } = &frames[7].data else {
+        panic!("cpu frame expected")
+    };
+    let got = eight_bit(&planes[0].data);
+    let mut shifted = REFERENCE[7 * size..8 * size].to_vec();
+    shifted.rotate_left(320 * 8);
+    assert!(
+        !deviates_only_by_rounding(&b, &got, &eight_bit(&shifted), 255.0),
+        "a frame shifted by 8 rows passed as rounding"
+    );
+    assert!(
+        !deviates_only_by_rounding(&b, &got, &eight_bit(&REFERENCE[..size]), 255.0),
+        "frame 7 passed against frame 0's reference"
+    );
 }

@@ -7,6 +7,9 @@ use hwmedia::{
     VideoFrame,
 };
 
+#[path = "support/streams.rs"]
+mod streams;
+
 const W: usize = 320;
 const H: usize = 240;
 
@@ -37,19 +40,52 @@ fn backend() -> Option<VaapiBackend> {
         return None;
     }
     let b = VaapiBackend::probe();
-    let caps = b.capabilities();
-    for direction in [hwmedia::Direction::Decode, hwmedia::Direction::Encode] {
-        if caps
-            .find(hwmedia::Media::Video, direction, &Codec::H264)
-            .is_empty()
-        {
-            panic!(
-                "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 {direction:?} entry: {}",
-                b.status()
-            );
-        }
+    if b.capabilities()
+        .find(
+            hwmedia::Media::Video,
+            hwmedia::Direction::Decode,
+            &Codec::H264,
+        )
+        .is_empty()
+    {
+        panic!(
+            "HWMEDIA_VAAPI_TESTS is set but the capability table has no h264 Decode entry: {}",
+            b.status()
+        );
     }
     Some(b)
+}
+
+fn has_encode(b: &VaapiBackend) -> bool {
+    !b.capabilities()
+        .find(
+            hwmedia::Media::Video,
+            hwmedia::Direction::Encode,
+            &Codec::H264,
+        )
+        .is_empty()
+}
+
+fn require_encode(b: &VaapiBackend) -> bool {
+    if has_encode(b) {
+        return true;
+    }
+    eprintln!(
+        "skipped: the VA-API driver {} reports no H.264 encode entrypoint",
+        b.vendor()
+    );
+    false
+}
+
+fn refused_without_encode(b: &VaapiBackend) {
+    if has_encode(b) {
+        return;
+    }
+    let e = b
+        .open_video_encoder(encoder_config())
+        .err()
+        .expect("the capability table has no H.264 encode entry but the encoder opened anyway");
+    assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
 }
 
 fn encoder_config() -> VideoEncoderConfig {
@@ -90,6 +126,23 @@ fn stream(b: &VaapiBackend, count: usize, base: i64, key_at: Option<usize>) -> V
         }
     }
     out
+}
+
+fn decoder_stream(b: &VaapiBackend, count: usize, base: i64) -> Vec<Chunk> {
+    if has_encode(b) {
+        return stream(b, count, base, None);
+    }
+    let all = streams::chunks(&Codec::H264);
+    assert!(
+        all.len() >= count,
+        "the fixture carries {} chunks, {count} were asked for",
+        all.len()
+    );
+    all.into_iter()
+        .take(count)
+        .enumerate()
+        .map(|(n, c)| Chunk::new(c.data, base + n as i64 * 1000, n == 0))
+        .collect()
 }
 
 fn pump_until_flush<T>(
@@ -149,9 +202,9 @@ fn decoder_flush_barrier_and_order() {
         .open_video_decoder(decoder_config(OutputPreference::Cpu(PixelFormat::Nv12)))
         .unwrap();
     let mut events = Vec::new();
-    feed_all(dec.as_mut(), stream(&b, 6, 0, None), &mut events);
+    feed_all(dec.as_mut(), decoder_stream(&b, 6, 0), &mut events);
     let first = dec.flush().unwrap();
-    feed_all(dec.as_mut(), stream(&b, 6, 1_000_000, None), &mut events);
+    feed_all(dec.as_mut(), decoder_stream(&b, 6, 1_000_000), &mut events);
     let second = dec.flush().unwrap();
     assert!(second > first);
     pump_until_flush(dec.as_mut(), second, &mut events);
@@ -178,7 +231,7 @@ fn decoder_reset_drops_pending_and_needs_key() {
     let mut dec = b
         .open_video_decoder(decoder_config(OutputPreference::Any))
         .unwrap();
-    let old = stream(&b, 4, 0, None);
+    let old = decoder_stream(&b, 4, 0);
     for c in old.clone() {
         let _ = dec.submit(c);
     }
@@ -189,7 +242,7 @@ fn decoder_reset_drops_pending_and_needs_key() {
         _ => panic!("delta chunk after reset was accepted"),
     }
     let mut events = Vec::new();
-    feed_all(dec.as_mut(), stream(&b, 4, 5_000_000, None), &mut events);
+    feed_all(dec.as_mut(), decoder_stream(&b, 4, 5_000_000), &mut events);
     let id = dec.flush().unwrap();
     pump_until_flush(dec.as_mut(), id, &mut events);
     let pts = pts_of(&events);
@@ -203,7 +256,7 @@ fn decoder_back_pressure_returns_input() {
     let mut dec = b
         .open_video_decoder(decoder_config(OutputPreference::Any))
         .unwrap();
-    let chunks = stream(&b, 20, 0, None);
+    let chunks = decoder_stream(&b, streams::chunks(&Codec::H264).len(), 0);
     let mut full = false;
     for c in chunks {
         match dec.submit(c) {
@@ -227,7 +280,7 @@ fn decoder_native_frames_are_dmabuf() {
         .open_video_decoder(decoder_config(OutputPreference::Native))
         .unwrap();
     let mut events = Vec::new();
-    feed_all(dec.as_mut(), stream(&b, 2, 0, None), &mut events);
+    feed_all(dec.as_mut(), decoder_stream(&b, 2, 0), &mut events);
     let id = dec.flush().unwrap();
     pump_until_flush(dec.as_mut(), id, &mut events);
     let mut seen = 0;
@@ -249,6 +302,10 @@ fn decoder_native_frames_are_dmabuf() {
 #[test]
 fn encoder_key_frame_request_and_flush() {
     let Some(b) = backend() else { return };
+    refused_without_encode(&b);
+    if !require_encode(&b) {
+        return;
+    }
     let chunks = stream(&b, 6, 0, Some(3));
     assert!(chunks[0].key);
     assert!(!chunks[1].key && !chunks[2].key);
@@ -261,6 +318,10 @@ fn encoder_key_frame_request_and_flush() {
 #[test]
 fn encoder_back_pressure_flush_reset_and_limits() {
     let Some(b) = backend() else { return };
+    refused_without_encode(&b);
+    if !require_encode(&b) {
+        return;
+    }
     let mut enc = b.open_video_encoder(encoder_config()).unwrap();
     let mut full = false;
     for n in 0..64 {

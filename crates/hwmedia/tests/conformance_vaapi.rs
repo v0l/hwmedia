@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hwmedia::conformance::{run, RealStreams, Subject};
+use hwmedia::conformance::{run_skipping, RealStreams, Subject};
 use hwmedia::VaapiBackend;
 use hwmedia::{
     Backend, Chunk, Codec, Direction, Event, FrameData, Media, PixelFormat, Plane, RateControl,
     VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
+
+#[path = "support/streams.rs"]
+mod streams;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -50,7 +53,14 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
     }
 }
 
-fn key_chunk(backend: &VaapiBackend, codec: Codec) -> Chunk {
+fn key_chunk(backend: &VaapiBackend, codec: Codec) -> Option<Chunk> {
+    if backend
+        .capabilities()
+        .find(Media::Video, Direction::Encode, &codec)
+        .is_empty()
+    {
+        return None;
+    }
     let mut encoder = backend
         .open_video_encoder(encoder_config(codec))
         .expect("open encoder");
@@ -72,10 +82,46 @@ fn key_chunk(backend: &VaapiBackend, codec: Codec) -> Chunk {
         }
     }
     encoder.close();
-    chunk.expect("key chunk")
+    chunk
 }
 
-fn vaapi_subject(codec: Codec) -> Option<Subject> {
+fn fixture_key_chunk(codec: &Codec) -> Chunk {
+    let mut chunks = streams::chunks(codec);
+    assert!(!chunks.is_empty(), "no fixture chunk for {codec}");
+    chunks.remove(0)
+}
+
+fn encoder_skips(b: &VaapiBackend, codec: &Codec) -> Vec<(&'static str, String)> {
+    if !b
+        .capabilities()
+        .find(Media::Video, Direction::Encode, codec)
+        .is_empty()
+    {
+        return Vec::new();
+    }
+    let reason = format!(
+        "the VA-API driver {} reports no {codec} encode entrypoint, so there is no encoder to check",
+        b.vendor()
+    );
+    let mut skips = Vec::new();
+    for name in [
+        "video_encoder_submit_after_close_fails",
+        "video_encoder_close_is_idempotent",
+        "video_encoder_poll_never_blocks",
+        "video_encoder_back_pressure_returns_input",
+        "video_encoder_flush_barrier_ordering",
+        "video_encoder_reset_drops_pending_work",
+        "video_encoder_timestamps_survive_round_trip",
+        "video_encoder_instance_limit_is_enforced",
+        "video_encoder_drop_releases_instance_slot",
+        "video_encoder_key_frame_request",
+    ] {
+        skips.push((name, reason.clone()));
+    }
+    skips
+}
+
+fn vaapi_subject(codec: Codec) -> Option<(Subject, Vec<(&'static str, String)>)> {
     if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
         println!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
         return None;
@@ -88,17 +134,22 @@ fn vaapi_subject(codec: Codec) -> Option<Subject> {
         );
     }
     let caps = probe.capabilities();
-    for direction in [Direction::Decode, Direction::Encode] {
-        if caps.find(Media::Video, direction, &codec).is_empty() {
-            panic!(
-                "HWMEDIA_VAAPI_TESTS is set but the capability table has no {codec} {direction:?} entry: {}",
-                probe.status()
-            );
-        }
+    if caps
+        .find(Media::Video, Direction::Decode, &codec)
+        .is_empty()
+    {
+        panic!(
+            "HWMEDIA_VAAPI_TESTS is set but the capability table has no {codec} Decode entry: {}",
+            probe.status()
+        );
     }
-    let key = key_chunk(&probe, codec.clone());
+    let key = match key_chunk(&probe, codec.clone()) {
+        Some(k) => k,
+        None => fixture_key_chunk(&codec),
+    };
+    let skips = encoder_skips(&probe, &codec);
     drop(probe);
-    Some(Subject {
+    let subject = Subject {
         name: format!("vaapi {codec}"),
         factory: Box::new(|| Arc::new(VaapiBackend::probe())),
         video_decoder: VideoDecoderConfig {
@@ -118,14 +169,19 @@ fn vaapi_subject(codec: Codec) -> Option<Subject> {
             frame: Arc::new(frame),
             decoder_outputs_sorted: false,
         }),
-    })
+    };
+    Some((subject, skips))
 }
 
 fn check(codec: Codec) {
-    let Some(subject) = vaapi_subject(codec) else {
+    let Some((subject, skips)) = vaapi_subject(codec) else {
         return;
     };
-    let report = run(&subject);
+    let borrowed: Vec<(&str, &str)> = skips
+        .iter()
+        .map(|(name, reason)| (*name, reason.as_str()))
+        .collect();
+    let report = run_skipping(&subject, &borrowed);
     for line in report.lines() {
         println!("{line}");
     }
