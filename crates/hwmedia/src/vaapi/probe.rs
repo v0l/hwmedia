@@ -6,11 +6,15 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::{normalize_pci_bus_id, DeviceIdentity};
 
 use super::caps::{codec_of, direction_of, ProbedConfig};
+use super::decoder::export_dma;
 use super::ffi::{
     ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
     ATTRIB_MAX_PICTURE_WIDTH, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, SURFACE_ATTRIB_MAX_HEIGHT,
     SURFACE_ATTRIB_MAX_WIDTH, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
 };
+use super::va::{SurfaceFormat, SurfacePool, NV12, P010};
+
+const LARGEST_CODING_BLOCK: u32 = 64;
 
 pub struct Device {
     pub va: Arc<Va>,
@@ -232,7 +236,19 @@ impl Device {
         result
     }
 
-    pub fn probe(&self) -> Vec<ProbedConfig> {
+    fn exports(self: &Arc<Self>, format: SurfaceFormat) -> bool {
+        let side = LARGEST_CODING_BLOCK;
+        SurfacePool::new(self, format, side, side, 1)
+            .ok()
+            .and_then(|pool| pool.take())
+            .is_some_and(|surface| export_dma(self, &surface).is_ok())
+    }
+
+    pub fn probe(self: &Arc<Self>) -> Vec<ProbedConfig> {
+        let exported = [NV12, P010]
+            .into_iter()
+            .filter(|format| self.exports(*format))
+            .fold(0, |bits, format| bits | format.rt);
         let mut out = Vec::new();
         for profile in self.profiles() {
             if codec_of(profile).is_none() {
@@ -277,6 +293,7 @@ impl Device {
                     rate_control: rate,
                     max_width: width,
                     max_height: height,
+                    dmabuf_formats: exported,
                 });
             }
         }

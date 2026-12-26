@@ -286,7 +286,38 @@ mod tests {
             rate_control: 0,
             max_width: w,
             max_height: h,
+            dmabuf_formats: RT_YUV420 | RT_YUV420_10,
         }
+    }
+
+    #[test]
+    fn a_depth_lists_dmabuf_only_when_its_surface_format_exports() {
+        let formats = [(8, RT_YUV420), (10, RT_YUV420_10)];
+        let every = formats.iter().fold(0, |bits, (_, rt)| bits | rt);
+        for exported in [0, RT_YUV420, RT_YUV420_10, every] {
+            let mut config = decode(PROFILE_HEVC_MAIN10, every, 1920, 1080);
+            config.dmabuf_formats = exported;
+            let entries = implemented(vec![config]);
+            for (depth, rt) in formats {
+                let offering: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.bit_depths.contains(&depth))
+                    .collect();
+                assert_eq!(offering.len(), 1, "exported {exported:#x}, {depth} bit");
+                assert_eq!(
+                    offering[0].native.contains(&crate::NativeKind::DmaBuf),
+                    exported & rt != 0,
+                    "exported {exported:#x}, {depth} bit"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_encoder_lists_no_native_output() {
+        let mut config = decode(PROFILE_H264_HIGH, RT_YUV420, 1920, 1080);
+        config.entrypoint = ENTRYPOINT_ENC_SLICE;
+        assert!(build_entries(&[config])[0].native.is_empty());
     }
 
     #[test]
@@ -301,6 +332,7 @@ mod tests {
                 rate_control: RC_CBR | RC_VBR | RC_CQP,
                 max_width: 4096,
                 max_height: 4096,
+                dmabuf_formats: 0,
             },
         ]);
         assert_eq!(entries.len(), 2);
