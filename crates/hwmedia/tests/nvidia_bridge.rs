@@ -19,6 +19,26 @@ struct Clip {
     codec: Codec,
     width: u32,
     height: u32,
+    depth: u8,
+}
+
+impl Clip {
+    fn format(&self) -> PixelFormat {
+        if self.depth > 8 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        }
+    }
+}
+
+fn ten_bit(codec: Codec) -> Clip {
+    Clip {
+        codec,
+        width: 1920,
+        height: 1080,
+        depth: 10,
+    }
 }
 
 fn h264_1080p() -> Clip {
@@ -26,6 +46,7 @@ fn h264_1080p() -> Clip {
         codec: Codec::H264,
         width: 1920,
         height: 1080,
+        depth: 8,
     }
 }
 
@@ -34,6 +55,7 @@ fn hevc_1632p() -> Clip {
         codec: Codec::Hevc,
         width: 2176,
         height: 1632,
+        depth: 8,
     }
 }
 
@@ -54,7 +76,60 @@ fn gpu_enabled() -> bool {
     true
 }
 
+fn ivf_stream(clip: &Clip) -> Vec<Chunk> {
+    let (encoder, extra): (_, &[&str]) = match clip.codec {
+        Codec::Vp9 => ("libvpx-vp9", &["-deadline", "realtime", "-cpu-used", "8"]),
+        _ => ("libsvtav1", &["-preset", "10"]),
+    };
+    let path = std::env::temp_dir().join(format!(
+        "hwmedia-bridge-{}x{}-{}bit-{encoder}-{}.ivf",
+        clip.width,
+        clip.height,
+        clip.depth,
+        std::process::id()
+    ));
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!(
+            "testsrc2=size={}x{}:rate=30",
+            clip.width, clip.height
+        ))
+        .args(["-frames:v", &FRAMES.to_string(), "-pix_fmt"])
+        .arg(if clip.depth > 8 {
+            "yuv420p10le"
+        } else {
+            "yuv420p"
+        })
+        .args(["-c:v", encoder, "-g", "15"])
+        .args(extra)
+        .args(["-f", "ivf"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg on the host");
+    assert!(status.success());
+    let data = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    let mut chunks = Vec::new();
+    let mut at = 32;
+    while at + 12 <= data.len() {
+        let len = u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        at += 12;
+        let n = chunks.len();
+        chunks.push(Chunk::new(
+            data[at..at + len].to_vec(),
+            n as i64 * 33_333,
+            n % 15 == 0,
+        ));
+        at += len;
+    }
+    assert_eq!(chunks.len(), FRAMES);
+    chunks
+}
+
 fn stream(clip: &Clip) -> Vec<Chunk> {
+    if matches!(clip.codec, Codec::Vp9 | Codec::Av1) {
+        return ivf_stream(clip);
+    }
     let (name, encoder, params, is_delimiter): (_, _, _, fn(u8) -> bool) = match clip.codec {
         Codec::H264 => ("h264", "libx264", "aud=1".to_string(), |h| h & 0x1f == 9),
         _ => (
@@ -65,13 +140,22 @@ fn stream(clip: &Clip) -> Vec<Chunk> {
         ),
     };
     let (width, height) = (clip.width, clip.height);
-    let path = format!("/tmp/hwmedia-bridge-{width}x{height}.{name}");
-    if !std::path::Path::new(&path).exists() {
+    let pix_fmt = if clip.depth > 8 {
+        "yuv420p10le"
+    } else {
+        "yuv420p"
+    };
+    let path = std::env::temp_dir().join(format!(
+        "hwmedia-bridge-{width}x{height}-{}bit-{}.{name}",
+        clip.depth,
+        std::process::id()
+    ));
+    if !path.exists() {
         let mut command = Command::new("ffmpeg");
         command
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg(format!("testsrc2=size={width}x{height}:rate=30"))
-            .args(["-frames:v", &FRAMES.to_string(), "-pix_fmt", "yuv420p"])
+            .args(["-frames:v", &FRAMES.to_string(), "-pix_fmt", pix_fmt])
             .args([
                 "-c:v",
                 encoder,
@@ -95,8 +179,8 @@ fn stream(clip: &Clip) -> Vec<Chunk> {
             } else {
                 "hevc"
             },
-            &path,
         ]);
+        command.arg(&path);
         assert!(command.status().expect("ffmpeg on the host").success());
     }
     let data = std::fs::read(&path).unwrap();
@@ -137,8 +221,9 @@ fn open(backend: &NvidiaBackend, clip: &Clip, cpu: bool) -> Box<VideoDecoder> {
             codec: clip.codec.clone(),
             width: clip.width,
             height: clip.height,
+            bit_depth: clip.depth,
             output: if cpu {
-                OutputPreference::Cpu(PixelFormat::Nv12)
+                OutputPreference::Cpu(clip.format())
             } else {
                 OutputPreference::Native
             },
@@ -192,6 +277,15 @@ fn run(
 }
 
 fn wgpu_device() -> (wgpu::Device, wgpu::Queue) {
+    wgpu_device_with(
+        wgpu::Features::TEXTURE_FORMAT_NV12
+            | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
+            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD,
+    )
+}
+
+fn wgpu_device_with(features: wgpu::Features) -> (wgpu::Device, wgpu::Queue) {
     let bus = std::env::var("HWMEDIA_VULKAN_PCI").expect("HWMEDIA_VULKAN_PCI");
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
@@ -199,27 +293,23 @@ fn wgpu_device() -> (wgpu::Device, wgpu::Queue) {
         .find(|a| a.get_info().device_pci_bus_id == bus)
         .expect("Vulkan adapter for HWMEDIA_VULKAN_PCI");
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: wgpu::Features::TEXTURE_FORMAT_NV12
-            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF
-            | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD,
+        required_features: features,
         ..Default::default()
     }))
     .unwrap()
 }
 
-fn nv12_bytes(frame: &VideoFrame) -> Vec<u8> {
+fn cpu_bytes(frame: &VideoFrame) -> Vec<u8> {
     let FrameData::Cpu { planes, .. } = &frame.data else {
         panic!("cpu frame");
     };
-    planes[0].data.clone()
+    planes.iter().flat_map(|p| p.data.iter().copied()).collect()
 }
 
 fn reference(backend: &NvidiaBackend, clip: &Clip, chunks: &[Chunk]) -> Vec<(i64, Vec<u8>)> {
     let mut cpu = open(backend, clip, true);
     let mut frames = Vec::new();
-    run(&mut cpu, chunks, |f| {
-        frames.push((f.pts_us, nv12_bytes(&f)))
-    });
+    run(&mut cpu, chunks, |f| frames.push((f.pts_us, cpu_bytes(&f))));
     cpu.close();
     frames.sort_by_key(|f| f.0);
     assert_eq!(frames.len(), FRAMES);
@@ -244,6 +334,7 @@ fn compare_through_the_library(clip: &Clip, label: &str, route: BridgeRoute) {
         let pts = frame.pts_us;
         let bridged = bridge.convert(frame).expect("convert");
         assert_eq!(bridged.route, route, "{label} took another route");
+        assert_eq!(bridged.imported.format, clip.format(), "{label}");
         let planes = read_frame(&device, &queue, &bridged.imported).unwrap();
         let got: Vec<u8> = planes.iter().flat_map(|p| p.data.iter().copied()).collect();
         let (_, expected) = want.iter().find(|(p, _)| *p == pts).expect("pts");
@@ -278,6 +369,54 @@ fn bridge_h264_1080p_equals_cpu_decode_bit_exact() {
     if gpu_enabled() {
         compare_through_the_library(&h264_1080p(), "H.264 1080p", BridgeRoute::OpaqueFd);
     }
+}
+
+#[test]
+fn bridge_ten_bit_equals_cpu_decode_bit_exact_on_every_ten_bit_codec() {
+    if !gpu_enabled() {
+        return;
+    }
+    for codec in [Codec::Hevc, Codec::Vp9, Codec::Av1] {
+        let label = format!("{codec:?} 1080p 10 bit");
+        compare_through_the_library(&ten_bit(codec), &label, BridgeRoute::OpaqueFd);
+    }
+}
+
+#[test]
+fn pinned_fallback_ten_bit_equals_cpu_decode_bit_exact() {
+    if gpu_enabled() {
+        compare_through_the_library(
+            &ten_bit(Codec::Hevc),
+            "HEVC 10 bit pinned",
+            BridgeRoute::PinnedCpu,
+        );
+    }
+}
+
+#[test]
+fn a_device_without_sixteen_bit_planes_refuses_p010_by_name() {
+    if !gpu_enabled() {
+        return;
+    }
+    watchdog();
+    let backend = NvidiaBackend::probe_ordinal(0).expect("NVDEC");
+    let (device, queue) = wgpu_device_with(wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD);
+    let bridge = backend.wgpu_bridge(&device, &queue).expect("bridge");
+    let clip = ten_bit(Codec::Hevc);
+    let chunks = stream(&clip);
+    let mut native = open(&backend, &clip, false);
+    let mut refused = 0;
+    run(&mut native, &chunks, |frame| {
+        let error = bridge.convert(frame).err().expect("refusal");
+        assert_eq!(error.kind, hwmedia::ErrorKind::Unsupported);
+        assert!(
+            error.message.contains("TEXTURE_FORMAT_16BIT_NORM"),
+            "{error}"
+        );
+        refused += 1;
+    });
+    native.close();
+    assert_eq!(refused, FRAMES);
 }
 
 #[test]

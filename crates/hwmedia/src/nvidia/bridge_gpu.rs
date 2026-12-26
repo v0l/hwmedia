@@ -15,7 +15,7 @@ use wgpu::hal::api::Vulkan;
 
 use super::bridge::{BridgeRoute, BridgeStats, Lease, Path, Router};
 use super::decoder::ContextScope;
-use crate::wgpu_import::{ImportedFrame, ImportedPlane};
+use crate::wgpu_import::{planes_of, ImportedFrame, ImportedPlane};
 use crate::{
     ColorSpace, CudaDeviceFrame, Error, ErrorKind, HdrMetadata, Layer, PixelFormat, VideoFrame,
 };
@@ -487,8 +487,37 @@ fn prepare(hal: &wgpu::hal::vulkan::Device, image: vk::Image) -> Result<(), Erro
     result
 }
 
+fn plane_table(
+    device: &wgpu::Device,
+    format: PixelFormat,
+) -> Result<&'static crate::wgpu_import::Planes, Error> {
+    let planes = planes_of(format).ok_or_else(|| {
+        Error::unsupported(
+            Layer::Backend,
+            format!("{format:?} CUDA frames are not bridged"),
+        )
+    })?;
+    if !device.features().contains(planes.feature) {
+        return Err(Error::unsupported(
+            Layer::Backend,
+            format!(
+                "the wgpu device was opened without {:?}, which {format:?} planes need",
+                planes.feature
+            ),
+        ));
+    }
+    Ok(planes)
+}
+
+fn row_bytes(format: wgpu::TextureFormat, width: u32) -> Result<usize, Error> {
+    let texel = format.block_copy_size(None).ok_or_else(|| {
+        Error::unsupported(Layer::Backend, format!("{format:?} has no texel size"))
+    })?;
+    Ok(width as usize * texel as usize)
+}
+
 impl Path<Slot> for OpaquePath {
-    fn create(&self, width: u32, height: u32) -> Result<Slot, Error> {
+    fn create(&self, format: PixelFormat, width: u32, height: u32) -> Result<Slot, Error> {
         if !self
             .device
             .features()
@@ -499,18 +528,16 @@ impl Path<Slot> for OpaquePath {
                 "the wgpu device was opened without VULKAN_EXTERNAL_MEMORY_FD",
             ));
         }
-        let luma = self.image(
-            wgpu::TextureFormat::R8Unorm,
-            vk::Format::R8_UNORM,
-            width,
-            height,
-        )?;
-        let chroma = self.image(
-            wgpu::TextureFormat::Rg8Unorm,
-            vk::Format::R8G8_UNORM,
-            width / 2,
-            height / 2,
-        )?;
+        let planes = plane_table(&self.device, format)?;
+        let [luma, chroma] = [&planes.luma, &planes.chroma].map(|plane| {
+            self.image(
+                plane.wgpu,
+                plane.vk,
+                width.div_ceil(plane.shrink),
+                height.div_ceil(plane.shrink),
+            )
+        });
+        let (luma, chroma) = (luma?, chroma?);
         Ok(Slot {
             luma: luma.texture,
             chroma: chroma.texture,
@@ -573,8 +600,17 @@ fn host_texture(
 }
 
 impl Path<Slot> for PinnedPath {
-    fn create(&self, width: u32, height: u32) -> Result<Slot, Error> {
-        let bytes = width as usize * height as usize * 3 / 2;
+    fn create(&self, format: PixelFormat, width: u32, height: u32) -> Result<Slot, Error> {
+        let planes = plane_table(&self.device, format)?;
+        let [luma, chroma] = [&planes.luma, &planes.chroma].map(|plane| {
+            (
+                plane.wgpu,
+                width.div_ceil(plane.shrink),
+                height.div_ceil(plane.shrink),
+            )
+        });
+        let bytes = row_bytes(luma.0, luma.1)? * luma.2 as usize
+            + row_bytes(chroma.0, chroma.1)? * chroma.2 as usize;
         let context = self.cuda.context.clone();
         let _scope = ContextScope::enter(&context);
         let mut ptr = std::ptr::null_mut();
@@ -583,13 +619,8 @@ impl Path<Slot> for PinnedPath {
             "cuMemHostAlloc failed",
         )?;
         Ok(Slot {
-            luma: host_texture(&self.device, wgpu::TextureFormat::R8Unorm, width, height),
-            chroma: host_texture(
-                &self.device,
-                wgpu::TextureFormat::Rg8Unorm,
-                width / 2,
-                height / 2,
-            ),
+            luma: host_texture(&self.device, luma.0, luma.1, luma.2),
+            chroma: host_texture(&self.device, chroma.0, chroma.1, chroma.2),
             storage: Storage::Pinned {
                 host: PinnedHost { context, ptr },
                 bytes,
@@ -601,25 +632,31 @@ impl Path<Slot> for PinnedPath {
         let Storage::Pinned { host, bytes } = &slot.storage else {
             return Err(Error::invalid_state("not a pinned CPU slot"));
         };
-        let width = slot.luma.width() as usize;
-        let luma_bytes = width * slot.luma.height() as usize;
-        let target = |offset: usize| Target {
+        let luma_pitch = row_bytes(slot.luma.format(), slot.luma.width())?;
+        let chroma_pitch = row_bytes(slot.chroma.format(), slot.chroma.width())?;
+        let luma_bytes = luma_pitch * slot.luma.height() as usize;
+        let target = |offset: usize, pitch: usize| Target {
             memory_type: CUmemorytype::CU_MEMORYTYPE_HOST,
             device: 0,
             host: unsafe { host.ptr.cast::<u8>().add(offset) }.cast(),
-            pitch: width,
+            pitch,
         };
-        self.cuda
-            .copy_planes(frame, [target(0), target(luma_bytes)])?;
+        self.cuda.copy_planes(
+            frame,
+            [target(0, luma_pitch), target(luma_bytes, chroma_pitch)],
+        )?;
         let all = unsafe { std::slice::from_raw_parts(host.ptr.cast::<u8>(), *bytes) };
         let (luma, chroma) = all.split_at(luma_bytes);
-        for (data, texture) in [(luma, &slot.luma), (chroma, &slot.chroma)] {
+        for (data, texture, pitch) in [
+            (luma, &slot.luma, luma_pitch),
+            (chroma, &slot.chroma, chroma_pitch),
+        ] {
             self.queue.write_texture(
                 texture.as_image_copy(),
                 data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(width as u32),
+                    bytes_per_row: Some(pitch as u32),
                     rows_per_image: None,
                 },
                 plane_extent(texture.width(), texture.height()),
@@ -633,7 +670,7 @@ impl Path<Slot> for PinnedPath {
 struct Refused;
 
 impl Path<Slot> for Refused {
-    fn create(&self, _: u32, _: u32) -> Result<Slot, Error> {
+    fn create(&self, _: PixelFormat, _: u32, _: u32) -> Result<Slot, Error> {
         Err(Error::unsupported(
             Layer::Backend,
             "the opaque fd route is switched off",
@@ -701,12 +738,12 @@ impl CudaWgpuBridge {
             height: texture.height(),
         };
         let imported = ImportedFrame {
-            format: PixelFormat::Nv12,
+            format: routed.format,
             width: routed.width,
             height: routed.height,
             planes: vec![
-                plane(&slot.luma, wgpu::TextureFormat::R8Unorm),
-                plane(&slot.chroma, wgpu::TextureFormat::Rg8Unorm),
+                plane(&slot.luma, slot.luma.format()),
+                plane(&slot.chroma, slot.chroma.format()),
             ],
         };
         Ok(BridgedFrame {

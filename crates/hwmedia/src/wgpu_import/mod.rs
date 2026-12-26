@@ -10,6 +10,8 @@ pub mod sand;
 mod vulkan;
 #[cfg(target_os = "linux")]
 pub use vulkan::{dmabuf_probe, DmabufProbe};
+#[cfg(target_os = "linux")]
+pub(crate) use vulkan::{planes_of, Planes};
 #[cfg(target_arch = "wasm32")]
 mod web;
 
