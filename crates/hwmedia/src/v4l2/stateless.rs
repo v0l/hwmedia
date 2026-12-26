@@ -291,7 +291,7 @@ impl<K: Kernel> StatelessDecoder<K> {
                 ),
             ));
         }
-        self.check_output_matches_depth(depth)?;
+        self.cfg.output.check_depth(depth)?;
         self.bump_all();
         self.drain_in_flight()?;
         self.tracker.frames.clear();
@@ -329,23 +329,6 @@ impl<K: Kernel> StatelessDecoder<K> {
                 height: h,
                 color: self.color,
             }));
-        Ok(())
-    }
-
-    fn check_output_matches_depth(&self, depth: u8) -> Result<()> {
-        if let OutputPreference::Cpu(format) = self.cfg.output {
-            let want = if depth > 8 {
-                PixelFormat::P010
-            } else {
-                PixelFormat::Nv12
-            };
-            if format != want {
-                return Err(Error::unsupported(
-                    Layer::Backend,
-                    format!("a {depth} bit stream is delivered as {want:?}, not {format:?}"),
-                ));
-            }
-        }
         Ok(())
     }
 

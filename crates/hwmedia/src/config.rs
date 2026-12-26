@@ -15,6 +15,27 @@ pub enum OutputPreference {
     Native,
 }
 
+#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "v4l2")))]
+impl OutputPreference {
+    pub(crate) fn check_depth(self, depth: u8) -> Result<()> {
+        let OutputPreference::Cpu(format) = self else {
+            return Ok(());
+        };
+        let want = if depth > 8 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        };
+        if format != want {
+            return Err(Error::unsupported(
+                crate::error::Layer::Backend,
+                format!("a {depth} bit stream is delivered as {want:?}, not {format:?}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct VideoDecoderConfig {
     pub codec: Codec,

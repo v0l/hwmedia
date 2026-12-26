@@ -43,6 +43,7 @@ pub const MISC_RATE_CONTROL: u32 = 1;
 pub const MISC_HRD: u32 = 5;
 
 pub const FOURCC_NV12: u32 = 0x3231_564E;
+pub const FOURCC_P010: u32 = 0x3031_3050;
 pub const EXPORT_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 pub const EXPORT_READ_ONLY: u32 = 0x0001;
 pub const EXPORT_COMPOSED_LAYERS: u32 = 0x0008;

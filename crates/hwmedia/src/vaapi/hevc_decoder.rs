@@ -13,7 +13,7 @@ use super::ffi::*;
 use super::hevc::*;
 use super::probe::Device;
 use super::structs::*;
-use super::va::{Config, Context, Surface, SurfacePool};
+use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 
 const OUTPUT_CAP: usize = 8;
 const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
@@ -29,11 +29,11 @@ struct Pic {
 
 pub struct HevcDecoder {
     dev: Arc<Device>,
-    config: Config,
+    config: Option<Config>,
     cfg: VideoDecoderConfig,
     ctx: Option<Context>,
     pool: Option<Arc<SurfacePool>>,
-    active: Option<(u32, u32, u32)>,
+    active: Option<(u32, u32, u32, u8)>,
     stream: HevcStream,
     tracker: Tracker<Pic>,
     events: VecDeque<Event<VideoFrame>>,
@@ -50,27 +50,22 @@ pub struct HevcDecoder {
 impl HevcDecoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
         if let OutputPreference::Cpu(format) = cfg.output {
-            if format != PixelFormat::Nv12 {
+            if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API decoder gives CPU frames as NV12 only",
+                    "the VA-API HEVC decoder gives CPU frames as NV12 or P010 only",
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 1) {
+        if matches!(cfg.profile, Some(p) if p != 1 && p != 2) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only HEVC Main is decoded through VA-API",
+                "only HEVC Main and Main 10 are decoded through VA-API",
             ));
         }
-        let mut attribs = [ConfigAttrib {
-            kind: ATTRIB_RT_FORMAT,
-            value: 1,
-        }];
-        let config = Config::new(dev, super::caps::PROFILE_HEVC_MAIN, 1, &mut attribs)?;
         let mut decoder = HevcDecoder {
             dev: dev.clone(),
-            config,
+            config: None,
             cfg,
             ctx: None,
             pool: None,
@@ -103,28 +98,42 @@ impl HevcDecoder {
     }
 
     fn ensure_context(&mut self, sps: &Sps) -> Result<()> {
-        let key = (sps.width, sps.height, sps.max_dec_pic_buffering);
+        let depth = sps.bit_depth_luma as u8;
+        let key = (sps.width, sps.height, sps.max_dec_pic_buffering, depth);
         if self.active == Some(key) {
             return Ok(());
         }
         if sps.chroma_format_idc != 1
-            || sps.bit_depth_luma != 8
-            || sps.bit_depth_chroma != 8
+            || sps.bit_depth_chroma != sps.bit_depth_luma
             || sps.profile_idc > 3
         {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only 8 bit 4:2:0 HEVC is decoded",
+                "only 4:2:0 HEVC Main and Main 10 are decoded through VA-API",
             ));
         }
+        let format = SurfaceFormat::of_depth(depth)?;
+        self.cfg.output.check_depth(depth)?;
+        let profile = if sps.profile_idc == 2 || depth > 8 {
+            super::caps::PROFILE_HEVC_MAIN10
+        } else {
+            super::caps::PROFILE_HEVC_MAIN
+        };
         self.bump_all();
         self.tracker.frames.clear();
         self.ctx = None;
         self.pool = None;
+        self.config = None;
+        let mut attribs = [ConfigAttrib {
+            kind: ATTRIB_RT_FORMAT,
+            value: format.rt,
+        }];
+        let config = Config::new(&self.dev, profile, 1, &mut attribs)?;
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, sps.width, sps.height, count)?;
+        let pool = SurfacePool::new(&self.dev, format, sps.width, sps.height, count)?;
         let mut ids = pool.ids();
-        let mut ctx = Context::new(&self.dev, &self.config, sps.width, sps.height, &mut ids)?;
+        let mut ctx = Context::new(&self.dev, &config, sps.width, sps.height, &mut ids)?;
+        self.config = Some(config);
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
         self.ctx = Some(ctx);
         self.pool = Some(pool);

@@ -13,7 +13,7 @@ use super::ffi::*;
 use super::h264::*;
 use super::probe::Device;
 use super::structs::*;
-use super::va::{align16, check, Config, Context, MappedImage, Surface, SurfacePool};
+use super::va::{align16, check, Config, Context, MappedImage, Surface, SurfacePool, NV12};
 
 const OUTPUT_CAP: usize = 8;
 const SPARE_SURFACES: usize = OUTPUT_CAP + 4;
@@ -233,7 +233,7 @@ impl H264Decoder {
         self.ctx = None;
         self.pool = None;
         let count = sps.dpb_frames() as usize + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, w, h, count)?;
+        let pool = SurfacePool::new(&self.dev, NV12, w, h, count)?;
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &self.config, w, h, &mut ids)?;
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
@@ -854,7 +854,8 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
     {
         let coded_w = surface.pool.width;
         let coded_h = surface.pool.height;
-        let image = MappedImage::create(dev, coded_w, coded_h)?;
+        let format = surface.pool.format;
+        let image = MappedImage::create(dev, format, coded_w, coded_h)?;
         let status = unsafe {
             (dev.va.get_image)(
                 dev.display,
@@ -872,20 +873,21 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
         let uv_offset = image.image.offsets[1] as usize;
-        let mut out = Vec::with_capacity(w * h * 3 / 2);
+        let line = w * format.bytes_per_sample;
+        let mut out = Vec::with_capacity(line * h * 3 / 2);
         for row in 0..h {
-            out.extend_from_slice(&bytes[row * pitch..row * pitch + w]);
+            out.extend_from_slice(&bytes[row * pitch..row * pitch + line]);
         }
-        let chroma_w = w.div_ceil(2) * 2;
+        let chroma_w = w.div_ceil(2) * 2 * format.bytes_per_sample;
         for row in 0..h.div_ceil(2) {
             let start = uv_offset + row * uv_pitch;
             out.extend_from_slice(&bytes[start..start + chroma_w]);
         }
         Ok(FrameData::Cpu {
-            format: PixelFormat::Nv12,
+            format: format.pixel,
             planes: vec![Plane {
                 data: out,
-                stride: w,
+                stride: line,
             }],
         })
     }

@@ -8,6 +8,10 @@ use hwmedia::{
 
 const STREAM: &[u8] = include_bytes!("fixtures/hevc_b.h265");
 const REFERENCE: &[u8] = include_bytes!("fixtures/hevc_b.nv12");
+const STREAM_10: &[u8] = include_bytes!("fixtures/hevc_10.h265");
+const REFERENCE_10: &[u8] = include_bytes!("fixtures/hevc_10.p010");
+const WEIGHTED_10: &[u8] = include_bytes!("fixtures/hevc_10_weighted.h265");
+const WEIGHTED_REFERENCE_10: &[u8] = include_bytes!("fixtures/hevc_10_weighted.p010");
 
 fn backend() -> Option<VaapiBackend> {
     if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
@@ -27,11 +31,11 @@ fn backend() -> Option<VaapiBackend> {
     Some(b)
 }
 
-fn access_units() -> Vec<Chunk> {
+fn access_units(stream: &[u8]) -> Vec<Chunk> {
     let mut starts = Vec::new();
     let mut i = 0;
-    while i + 3 <= STREAM.len() {
-        if STREAM[i..i + 3] == [0, 0, 1] {
+    while i + 3 <= stream.len() {
+        if stream[i..i + 3] == [0, 0, 1] {
             starts.push(i);
             i += 3;
         } else {
@@ -43,8 +47,8 @@ fn access_units() -> Vec<Chunk> {
     let mut key = false;
     let mut has_slice = false;
     for (n, &s) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(STREAM.len());
-        let nal = &STREAM[s + 3..end];
+        let end = starts.get(n + 1).copied().unwrap_or(stream.len());
+        let nal = &stream[s + 3..end];
         let kind = (nal[0] >> 1) & 0x3f;
         let is_slice = kind <= 21;
         let first_slice = is_slice && nal[2] & 0x80 != 0;
@@ -71,15 +75,18 @@ fn access_units() -> Vec<Chunk> {
 }
 
 fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
-    let mut dec = b
-        .open_video_decoder(VideoDecoderConfig {
-            codec: Codec::Hevc,
-            width: 320,
-            height: 240,
-            output: OutputPreference::Cpu(PixelFormat::Nv12),
-            ..Default::default()
-        })
-        .unwrap();
+    let config = VideoDecoderConfig {
+        codec: Codec::Hevc,
+        width: 320,
+        height: 240,
+        output: OutputPreference::Cpu(PixelFormat::Nv12),
+        ..Default::default()
+    };
+    decode_with(b, config, STREAM)
+}
+
+fn decode_with(b: &VaapiBackend, config: VideoDecoderConfig, stream: &[u8]) -> Vec<VideoFrame> {
+    let mut dec = b.open_video_decoder(config).unwrap();
     let mut frames = Vec::new();
     let drain = |dec: &mut Box<hwmedia::VideoDecoder>, frames: &mut Vec<VideoFrame>| {
         while let Some(e) = dec.poll() {
@@ -90,7 +97,7 @@ fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
             }
         }
     };
-    for mut chunk in access_units() {
+    for mut chunk in access_units(stream) {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,
@@ -244,6 +251,60 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
     } else {
         10.0 * (255.0f64 * 255.0 / mse).log10()
     }
+}
+
+fn main10(b: &VaapiBackend, stream: &[u8], reference: &[u8], output: OutputPreference) {
+    let config = VideoDecoderConfig {
+        codec: Codec::Hevc,
+        width: 192,
+        height: 160,
+        profile: Some(2),
+        bit_depth: 10,
+        output,
+        ..Default::default()
+    };
+    let frames = decode_with(b, config, stream);
+    let size = 192 * 160 * 3;
+    assert_eq!(frames.len(), 10);
+    for (n, f) in frames.iter().enumerate() {
+        match &f.data {
+            FrameData::Cpu { format, planes } => {
+                assert_eq!(*format, PixelFormat::P010);
+                assert_eq!(planes[0].stride, 192 * 2);
+                let want = &reference[n * size..(n + 1) * size];
+                assert!(planes[0].data == want, "frame {n} differs");
+            }
+            FrameData::Native(native) => {
+                assert_eq!(native.drm_fourcc, u32::from_le_bytes(*b"P010"));
+                assert_eq!(native.dma_planes.len(), 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn hevc_main10_matches_the_reference_decode_in_p010() {
+    let Some(b) = backend() else { return };
+    let caps = b.capabilities();
+    let entry = caps.find(Media::Video, Direction::Decode, &Codec::Hevc)[0];
+    assert!(entry.bit_depths.contains(&10), "{:?}", entry.bit_depths);
+    for (stream, reference) in [
+        (STREAM_10, REFERENCE_10),
+        (WEIGHTED_10, WEIGHTED_REFERENCE_10),
+    ] {
+        main10(
+            &b,
+            stream,
+            reference,
+            OutputPreference::Cpu(PixelFormat::P010),
+        );
+    }
+}
+
+#[test]
+fn hevc_main10_exports_a_p010_dmabuf() {
+    let Some(b) = backend() else { return };
+    main10(&b, STREAM_10, REFERENCE_10, OutputPreference::Native);
 }
 
 #[test]

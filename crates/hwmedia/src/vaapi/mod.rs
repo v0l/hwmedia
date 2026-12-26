@@ -85,25 +85,32 @@ impl<T: crate::Instance> crate::Instance for Slotted<T> {
     }
 }
 
-fn implemented(entries: Vec<crate::CodecCaps>) -> Vec<crate::CodecCaps> {
-    entries
+fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
+    use caps::*;
+    let decode = direction == Direction::Decode;
+    match va_profile {
+        PROFILE_H264_BASELINE
+        | PROFILE_H264_MAIN
+        | PROFILE_H264_HIGH
+        | PROFILE_H264_CONSTRAINED_BASELINE
+        | PROFILE_HEVC_MAIN => RT_YUV420,
+        PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_VP9_0 if decode => RT_YUV420,
+        _ => 0,
+    }
+}
+
+fn implemented(probed: Vec<ProbedConfig>) -> Vec<crate::CodecCaps> {
+    let usable: Vec<ProbedConfig> = probed
         .into_iter()
-        .filter(|e| {
-            e.codec == Codec::H264
-                || e.codec == Codec::Hevc
-                || (e.codec == Codec::Vp9 && e.direction == Direction::Decode)
+        .filter_map(|mut c| {
+            c.rt_formats &= implemented_formats(c.va_profile, caps::direction_of(c.entrypoint)?);
+            (c.rt_formats != 0).then_some(c)
         })
+        .collect();
+    build_entries(&usable)
+        .into_iter()
         .map(|mut e| {
-            if e.codec == Codec::Vp9 {
-                e.profiles.retain(|p| p.profile == 0);
-                e.bit_depths = vec![8];
-                e.chroma_formats = vec![crate::ChromaFormat::Yuv420];
-            }
-            if e.codec == Codec::Hevc {
-                e.profiles.retain(|p| p.profile == 1);
-                e.bit_depths = vec![8];
-                e.chroma_formats = vec![crate::ChromaFormat::Yuv420];
-            }
             e.max_instances = MAX_INSTANCES;
             e.low_latency = e.direction == Direction::Decode || e.low_latency;
             e.max_frame_rate = 0;
@@ -145,7 +152,7 @@ impl VaapiBackend {
         for node in nodes {
             match probe::Device::shared(&va, &node) {
                 Ok(device) => {
-                    let mut entries = implemented(build_entries(&device.probe()));
+                    let mut entries = implemented(device.probe());
                     for entry in &mut entries {
                         entry.device = Some(device.identity.clone());
                     }
@@ -295,6 +302,19 @@ mod tests {
             ]
         );
         assert_eq!(h264.chroma_formats, vec![ChromaFormat::Yuv420]);
+    }
+
+    #[test]
+    fn depths_follow_what_the_driver_reports_and_the_decoders_read() {
+        let main = decode(PROFILE_HEVC_MAIN, RT_YUV420, 1920, 1080);
+        let main10 = decode(PROFILE_HEVC_MAIN10, RT_YUV420 | RT_YUV420_10, 1920, 1080);
+        let both = implemented(vec![main.clone(), main10]);
+        assert_eq!(both[0].bit_depths, vec![8, 10]);
+        assert_eq!(both[0].profiles.len(), 2);
+        let eight = implemented(vec![main]);
+        assert_eq!(eight[0].bit_depths, vec![8]);
+        let twelve = decode(PROFILE_HEVC_MAIN12, RT_YUV420_12, 1920, 1080);
+        assert!(implemented(vec![twelve]).is_empty());
     }
 
     #[test]

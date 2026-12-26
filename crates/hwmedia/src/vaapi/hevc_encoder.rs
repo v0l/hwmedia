@@ -13,7 +13,7 @@ use super::ffi::*;
 use super::hevc::{SLICE_B, SLICE_I};
 use super::probe::Device;
 use super::structs::*;
-use super::va::{align16, Config, Context, Surface, SurfacePool};
+use super::va::{align16, Config, Context, Surface, SurfacePool, NV12};
 
 const OUTPUT_CAP: usize = 8;
 const CODED_BUFFER_MARGIN: usize = 1 << 16;
@@ -277,7 +277,7 @@ impl HevcEncoder {
         ];
         let config = Config::new(dev, PROFILE_HEVC_MAIN, entrypoint, &mut attribs)?;
         let coded = (align16(cfg.width), align16(cfg.height));
-        let pool = SurfacePool::new(dev, coded.0, coded.1, 4)?;
+        let pool = SurfacePool::new(dev, NV12, coded.0, coded.1, 4)?;
         let mut ids = pool.ids();
         let ctx = Context::new(dev, &config, coded.0, coded.1, &mut ids)?;
         let input = pool.take().expect("fresh pool");

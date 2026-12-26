@@ -2,8 +2,9 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::{Error, Result};
+use crate::{Error, PixelFormat, Result};
 
+use super::caps::{RT_YUV420, RT_YUV420_10};
 use super::ffi::*;
 use super::probe::Device;
 
@@ -59,8 +60,47 @@ impl Drop for Config {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceFormat {
+    pub rt: u32,
+    pub fourcc: u32,
+    pub bits_per_pixel: u32,
+    pub bytes_per_sample: usize,
+    pub pixel: PixelFormat,
+}
+
+pub const NV12: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV420,
+    fourcc: FOURCC_NV12,
+    bits_per_pixel: 12,
+    bytes_per_sample: 1,
+    pixel: PixelFormat::Nv12,
+};
+
+pub const P010: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV420_10,
+    fourcc: FOURCC_P010,
+    bits_per_pixel: 24,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::P010,
+};
+
+impl SurfaceFormat {
+    pub fn of_depth(depth: u8) -> Result<SurfaceFormat> {
+        match depth {
+            8 => Ok(NV12),
+            10 => Ok(P010),
+            _ => Err(Error::unsupported(
+                crate::Layer::Capability,
+                format!("{depth} bit streams are not decoded through VA-API"),
+            )),
+        }
+    }
+}
+
 pub struct SurfacePool {
     pub dev: Arc<Device>,
+    pub format: SurfaceFormat,
     pub width: u32,
     pub height: u32,
     ids: Vec<VaSurfaceId>,
@@ -68,25 +108,31 @@ pub struct SurfacePool {
 }
 
 impl SurfacePool {
-    pub fn new(dev: &Arc<Device>, width: u32, height: u32, count: usize) -> Result<Arc<Self>> {
+    pub fn new(
+        dev: &Arc<Device>,
+        format: SurfaceFormat,
+        width: u32,
+        height: u32,
+        count: usize,
+    ) -> Result<Arc<Self>> {
         let mut ids = vec![0 as VaSurfaceId; count];
-        let mut format = SurfaceAttrib {
+        let mut attrib = SurfaceAttrib {
             kind: SURFACE_ATTRIB_PIXEL_FORMAT,
             flags: 2,
             value: GenericValue {
                 kind: GENERIC_INTEGER,
-                value: u64::from(FOURCC_NV12),
+                value: u64::from(format.fourcc),
             },
         };
         let status = unsafe {
             (dev.va.create_surfaces)(
                 dev.display,
-                1,
+                format.rt,
                 width,
                 height,
                 ids.as_mut_ptr(),
                 count as u32,
-                &mut format,
+                &mut attrib,
                 1,
             )
         };
@@ -94,6 +140,7 @@ impl SurfacePool {
         let free = ids.iter().rev().copied().collect();
         Ok(Arc::new(SurfacePool {
             dev: dev.clone(),
+            format,
             width,
             height,
             ids,
@@ -310,11 +357,11 @@ pub struct MappedImage<'a> {
     pub data: *mut u8,
 }
 
-pub fn nv12_format() -> ImageFormat {
+fn image_format(format: SurfaceFormat) -> ImageFormat {
     ImageFormat {
-        fourcc: FOURCC_NV12,
+        fourcc: format.fourcc,
         byte_order: 1,
-        bits_per_pixel: 12,
+        bits_per_pixel: format.bits_per_pixel,
         depth: 0,
         red_mask: 0,
         green_mask: 0,
@@ -325,8 +372,8 @@ pub fn nv12_format() -> ImageFormat {
 }
 
 impl<'a> MappedImage<'a> {
-    pub fn create(dev: &'a Device, width: u32, height: u32) -> Result<Self> {
-        let mut format = nv12_format();
+    pub fn create(dev: &'a Device, format: SurfaceFormat, width: u32, height: u32) -> Result<Self> {
+        let mut format = image_format(format);
         let mut image: Image = unsafe { std::mem::zeroed() };
         let status = unsafe {
             (dev.va.create_image)(
