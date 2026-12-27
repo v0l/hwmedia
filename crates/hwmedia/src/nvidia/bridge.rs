@@ -21,7 +21,7 @@ pub struct BridgeStats {
 }
 
 pub(crate) trait Path<S>: Send + Sync {
-    fn create(&self, width: u32, height: u32) -> Result<S, Error>;
+    fn create(&self, format: PixelFormat, width: u32, height: u32) -> Result<S, Error>;
     fn fill(&self, slot: &mut S, frame: &CudaDeviceFrame) -> Result<(), Error>;
 }
 
@@ -112,6 +112,7 @@ struct SizePools<S> {
 pub(crate) struct Routed<S> {
     pub lease: Lease<S>,
     pub route: BridgeRoute,
+    pub format: PixelFormat,
     pub width: u32,
     pub height: u32,
     pub pts_us: i64,
@@ -120,7 +121,7 @@ pub(crate) struct Routed<S> {
     pub hdr: Option<HdrMetadata>,
 }
 
-type SizeMap<S> = HashMap<(u32, u32), Arc<SizePools<S>>>;
+type SizeMap<S> = HashMap<(PixelFormat, u32, u32), Arc<SizePools<S>>>;
 
 pub(crate) struct Router<S> {
     opaque: Box<dyn Path<S>>,
@@ -145,11 +146,11 @@ impl<S> Router<S> {
         self.stats.lock().unwrap().clone()
     }
 
-    fn pools(&self, width: u32, height: u32) -> Arc<SizePools<S>> {
+    fn pools(&self, format: PixelFormat, width: u32, height: u32) -> Arc<SizePools<S>> {
         self.sizes
             .lock()
             .unwrap()
-            .entry((width, height))
+            .entry((format, width, height))
             .or_insert_with(|| {
                 Arc::new(SizePools {
                     opaque: Pool::new(self.capacity),
@@ -185,18 +186,20 @@ impl<S> Router<S> {
                 format!("{:?} frames are not CUDA device frames", native.kind),
             )
         })?;
-        if cuda.format != PixelFormat::Nv12 || cuda.planes.len() != 2 {
+        let format = cuda.format;
+        if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) || cuda.planes.len() != 2 {
             return Err(Error::unsupported(
                 Layer::Backend,
-                format!("{:?} CUDA frames are not bridged, only NV12", cuda.format),
+                format!("{format:?} CUDA frames are not bridged, only NV12 and P010"),
             ));
         }
         let (width, height) = (frame.width, frame.height);
-        let pools = self.pools(width, height);
+        let pools = self.pools(format, width, height);
         let (lease, route) = self.fill(&pools, cuda, width, height)?;
         let routed = Routed {
             lease,
             route,
+            format,
             width,
             height,
             pts_us: frame.pts_us,
@@ -221,7 +224,10 @@ impl<S> Router<S> {
         height: u32,
     ) -> Result<(Lease<S>, BridgeRoute), Error> {
         if !pools.opaque_refused.load(Ordering::Relaxed) {
-            match pools.opaque.take(|| self.opaque.create(width, height)) {
+            match pools
+                .opaque
+                .take(|| self.opaque.create(cuda.format, width, height))
+            {
                 Ok(mut lease) => match self.opaque.fill(lease.slot_mut(), cuda) {
                     Ok(()) => return Ok((lease, BridgeRoute::OpaqueFd)),
                     Err(e) => self.refused(&e),
@@ -235,7 +241,10 @@ impl<S> Router<S> {
                 }
             }
         }
-        let mut lease = match pools.pinned.take(|| self.pinned.create(width, height)) {
+        let mut lease = match pools
+            .pinned
+            .take(|| self.pinned.create(cuda.format, width, height))
+        {
             Ok(lease) => lease,
             Err(Taken::Exhausted) => {
                 return Err(Self::exhausted("pinned CPU route", pools.pinned.capacity()))
@@ -262,6 +271,15 @@ mod tests {
     }
 
     fn frame(width: u32, height: u32, unmaps: &Arc<AtomicUsize>) -> VideoFrame {
+        frame_of(PixelFormat::Nv12, width, height, unmaps)
+    }
+
+    fn frame_of(
+        format: PixelFormat,
+        width: u32,
+        height: u32,
+        unmaps: &Arc<AtomicUsize>,
+    ) -> VideoFrame {
         let planes = vec![
             CudaPlane {
                 offset: 0,
@@ -274,13 +292,8 @@ mod tests {
                 rows: height as usize / 2,
             },
         ];
-        let device = CudaDeviceFrame::new(
-            0x1000,
-            512,
-            PixelFormat::Nv12,
-            planes,
-            Box::new(Unmap(unmaps.clone())),
-        );
+        let device =
+            CudaDeviceFrame::new(0x1000, 512, format, planes, Box::new(Unmap(unmaps.clone())));
         VideoFrame {
             width,
             height,
@@ -308,7 +321,7 @@ mod tests {
     }
 
     impl Path<usize> for Fake {
-        fn create(&self, _: u32, _: u32) -> Result<usize, Error> {
+        fn create(&self, _: PixelFormat, _: u32, _: u32) -> Result<usize, Error> {
             if self.script.refuse_create.load(Ordering::SeqCst) {
                 return Err(Error::unsupported(
                     Layer::Os,
@@ -519,6 +532,43 @@ mod tests {
         let stats = router.stats();
         assert_eq!((stats.opaque_frames, stats.pinned_cpu_frames), (0, 0));
         assert_eq!(unmaps.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn every_decoder_pixel_format_is_bridged_or_refused_by_name() {
+        use crate::nvidia::layout::pixel_for;
+        use crate::ChromaFormat;
+        for chroma in [ChromaFormat::Yuv420, ChromaFormat::Yuv444] {
+            for deep in [false, true] {
+                let format = pixel_for(chroma, deep).unwrap();
+                let (router, _, _) = router(1);
+                let unmaps = Arc::new(AtomicUsize::new(0));
+                let routed = router.convert(frame_of(format, 64, 32, &unmaps));
+                if chroma == ChromaFormat::Yuv420 {
+                    let routed = routed.unwrap_or_else(|e| panic!("{format:?}: {e}"));
+                    assert_eq!(routed.format, format);
+                    assert_eq!(routed.route, BridgeRoute::OpaqueFd);
+                } else {
+                    let error = routed.err().unwrap();
+                    assert_eq!(error.kind, crate::ErrorKind::Unsupported);
+                    assert!(error.message.contains(&format!("{format:?}")), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_depth_has_its_own_pool() {
+        let (router, opaque, _) = router(1);
+        let unmaps = Arc::new(AtomicUsize::new(0));
+        let eight = router
+            .convert(frame_of(PixelFormat::Nv12, 64, 32, &unmaps))
+            .unwrap();
+        let ten = router
+            .convert(frame_of(PixelFormat::P010, 64, 32, &unmaps))
+            .unwrap();
+        assert_eq!(opaque.creates.load(Ordering::SeqCst), 2);
+        drop((eight, ten));
     }
 
     #[test]

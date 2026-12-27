@@ -11,21 +11,21 @@ const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
 const DRM_FORMAT_P010: u32 = u32::from_le_bytes(*b"P010");
 
 #[derive(Debug)]
-struct PlaneFormat {
-    vk: vk::Format,
-    wgpu: wgpu::TextureFormat,
-    shrink: u32,
+pub(crate) struct PlaneFormat {
+    pub(crate) vk: vk::Format,
+    pub(crate) wgpu: wgpu::TextureFormat,
+    pub(crate) shrink: u32,
 }
 
 #[derive(Debug)]
-struct Route {
-    pixel: PixelFormat,
-    luma: PlaneFormat,
-    chroma: PlaneFormat,
-    feature: wgpu::Features,
+pub(crate) struct Planes {
+    pub(crate) pixel: PixelFormat,
+    pub(crate) luma: PlaneFormat,
+    pub(crate) chroma: PlaneFormat,
+    pub(crate) feature: wgpu::Features,
 }
 
-const NV12: Route = Route {
+pub(crate) const NV12: Planes = Planes {
     pixel: PixelFormat::Nv12,
     luma: PlaneFormat {
         vk: vk::Format::R8_UNORM,
@@ -40,7 +40,7 @@ const NV12: Route = Route {
     feature: wgpu::Features::empty(),
 };
 
-const P010: Route = Route {
+pub(crate) const P010: Planes = Planes {
     pixel: PixelFormat::P010,
     luma: PlaneFormat {
         vk: vk::Format::R16_UNORM,
@@ -55,7 +55,14 @@ const P010: Route = Route {
     feature: wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
 };
 
-fn route(fourcc: u32) -> Result<&'static Route> {
+#[cfg(all(target_pointer_width = "64", feature = "nvidia"))]
+pub(crate) fn planes_of(pixel: PixelFormat) -> Option<&'static Planes> {
+    [&NV12, &P010]
+        .into_iter()
+        .find(|route| route.pixel == pixel)
+}
+
+fn route(fourcc: u32) -> Result<&'static Planes> {
     match fourcc {
         DRM_FORMAT_NV12 => Ok(&NV12),
         DRM_FORMAT_P010 => Ok(&P010),
