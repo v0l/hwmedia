@@ -1,7 +1,7 @@
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use crate::{normalize_pci_bus_id, DeviceIdentity};
 
@@ -27,12 +27,19 @@ pub struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
-static SHARED: Mutex<Vec<(String, Weak<Device>)>> = Mutex::new(Vec::new());
+static SHARED: Mutex<Vec<(String, Arc<Device>)>> = Mutex::new(Vec::new());
 
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe { (self.va.terminate)(self.display) };
     }
+}
+
+pub fn cache_key(node: &str) -> String {
+    fs::canonicalize(node)
+        .unwrap_or_else(|_| node.into())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn node_identity(node: &str) -> DeviceIdentity {
@@ -75,17 +82,13 @@ impl Device {
     }
 
     pub fn shared(va: &Arc<Va>, node: &str) -> Result<Arc<Device>, String> {
+        let key = cache_key(node);
         let mut shared = SHARED.lock().map_err(|e| e.to_string())?;
-        shared.retain(|(_, d)| d.strong_count() > 0);
-        if let Some(device) = shared
-            .iter()
-            .find(|(n, _)| n == node)
-            .and_then(|(_, d)| d.upgrade())
-        {
-            return Ok(device);
+        if let Some((_, device)) = shared.iter().find(|(n, _)| *n == key) {
+            return Ok(device.clone());
         }
         let device = Arc::new(Device::open(va, node)?);
-        shared.push((node.to_string(), Arc::downgrade(&device)));
+        shared.push((key, device.clone()));
         Ok(device)
     }
 
@@ -298,5 +301,43 @@ impl Device {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_key_keeps_missing_nodes_verbatim() {
+        assert_eq!(cache_key("/no/such/node"), "/no/such/node");
+    }
+
+    #[test]
+    fn aliases_of_one_node_share_one_cache_key() {
+        let Some(direct) = fs::canonicalize("/dev/dri/renderD128").ok() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir("/dev/dri/by-path") else {
+            return;
+        };
+        let mut checked = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(bus) = name.strip_suffix("-render") else {
+                continue;
+            };
+            let alias = format!("/dev/dri/by-path/{bus}-render");
+            if fs::canonicalize(&alias).ok().as_deref() != Some(direct.as_path()) {
+                continue;
+            }
+            checked += 1;
+            assert_eq!(
+                cache_key(&alias),
+                cache_key("/dev/dri/renderD128"),
+                "{alias}"
+            );
+        }
+        assert!(checked > 0);
     }
 }

@@ -392,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_probe_still_leaves_one_display_per_node() {
+        let first = VaapiBackend::probe();
+        let Some(device) = &first.device else {
+            return;
+        };
+        let va = Arc::downgrade(&device.va);
+        let address = device.display as usize;
+        drop(first);
+        let again = VaapiBackend::probe();
+        match &again.device {
+            Some(device) => {
+                assert!(va.upgrade().is_some(), "the shared display was terminated");
+                assert_eq!(device.display as usize, address);
+            }
+            None => panic!(
+                "a probe after a dropped probe found no device: {}",
+                again.status()
+            ),
+        }
+    }
+
+    #[test]
     fn empty_probe_gives_no_codec() {
         assert!(build_entries(&[]).is_empty());
     }
