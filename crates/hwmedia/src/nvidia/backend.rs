@@ -15,6 +15,54 @@ const DEFAULT_BRIDGE_FRAMES: usize = 8;
 
 static SLOTS: OnceLock<Arc<crate::slots::Slots>> = OnceLock::new();
 
+fn ordinal_named(
+    target: &DeviceTarget,
+    count: usize,
+    mut identify: impl FnMut(usize) -> Result<DeviceIdentity, String>,
+) -> Result<usize, Error> {
+    let mut failures = String::new();
+    for ordinal in 0..count {
+        match identify(ordinal) {
+            Ok(identity) if target.names(&identity) => return Ok(ordinal),
+            Ok(_) => {}
+            Err(why) => {
+                log::warn!("CUDA ordinal {ordinal} could not be opened: {why}");
+                failures.push_str(&format!("; CUDA ordinal {ordinal}: {why}"));
+            }
+        }
+    }
+    Err(Error::unsupported(
+        Layer::Backend,
+        format!("no NVIDIA device matches {target}{failures}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_cuda_cannot_open_is_named_with_cudas_error_in_the_refusal() {
+        let target = DeviceTarget::from_pci_bus_id("0000:21:00.0");
+        let other = DeviceIdentity {
+            uuid: None,
+            pci_bus_id: Some("0000:01:00.0".into()),
+            luid: None,
+            registry_id: None,
+        };
+        let refused = ordinal_named(&target, 2, |ordinal| match ordinal {
+            0 => Ok(other.clone()),
+            _ => Err("CUDA_ERROR_OUT_OF_MEMORY".to_string()),
+        })
+        .map_err(|e| e.to_string());
+        assert!(
+            matches!(&refused, Err(why) if why.contains("0000:21:00.0")
+                && why.contains("CUDA ordinal 1: CUDA_ERROR_OUT_OF_MEMORY")),
+            "{refused:?}"
+        );
+    }
+}
+
 pub struct NvidiaBackend {
     pub(crate) nvidia: Nvidia,
     slots: Arc<crate::slots::Slots>,
@@ -107,18 +155,12 @@ impl NvidiaBackend {
     pub fn probe_device(target: &DeviceTarget) -> Result<Self, Error> {
         let count = CudaContext::device_count()
             .map_err(|e| Error::no_hardware(format!("no CUDA devices: {e:?}")))?;
-        for ordinal in 0..count as usize {
-            let Ok(context) = CudaContext::new(ordinal) else {
-                continue;
-            };
-            if target.names(&super::identity::identity_of(&context)) {
-                return Self::probe_ordinal(ordinal);
-            }
-        }
-        Err(Error::unsupported(
-            Layer::Backend,
-            format!("no NVIDIA device matches {target}"),
-        ))
+        let ordinal = ordinal_named(target, count as usize, |ordinal| {
+            CudaContext::new(ordinal)
+                .map(|context| super::identity::identity_of(&context))
+                .map_err(|e| format!("{e:?}"))
+        })?;
+        Self::probe_ordinal(ordinal)
     }
 
     pub fn identity(&self) -> DeviceIdentity {
