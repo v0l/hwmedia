@@ -55,6 +55,7 @@ pub(crate) const P010: Planes = Planes {
     feature: wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
 };
 
+#[cfg(all(target_pointer_width = "64", feature = "nvidia"))]
 pub(crate) fn planes_of(pixel: PixelFormat) -> Option<&'static Planes> {
     [&NV12, &P010]
         .into_iter()
