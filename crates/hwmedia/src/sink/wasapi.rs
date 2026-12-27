@@ -339,7 +339,7 @@ pub fn record(api: &dyn WasapiApi) -> String {
         "default {}",
         result_word(&default, |d| d
             .as_deref()
-            .map_or_else(|| "none".into(), &placeholder))
+            .map_or_else(|| "none".into(), placeholder))
     );
     let shown: Vec<String> = ids.iter().map(|id| placeholder(id)).collect();
     let _ = writeln!(out, "endpoints {}", shown.join(" "));

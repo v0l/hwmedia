@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use crate::webos::pipeline::Pipeline;
 use crate::webos::starfish::{self, FeedReply, LoadSetup, Stream, StreamAudio};
@@ -100,13 +99,6 @@ impl Session {
         }
         self.pipeline
             .feed(data, starfish::pts_ns(pts_us, base), stream)
-    }
-
-    pub fn audio_before_base(&self) -> (u32, Duration) {
-        (
-            self.early_audio.0,
-            Duration::from_micros(self.early_audio.1.max(0) as u64),
-        )
     }
 
     pub fn base_pts_us(&self) -> Option<i64> {
@@ -317,10 +309,6 @@ mod tests {
             log.lock().unwrap().fed,
             vec![(Stream::Video, 8, 0), (Stream::Audio, 8, 10_000_000)],
             "audio from before the first picture would play late by its own length"
-        );
-        assert_eq!(
-            lock(&session).audio_before_base(),
-            (3, Duration::from_micros(1_200_000))
         );
     }
 
