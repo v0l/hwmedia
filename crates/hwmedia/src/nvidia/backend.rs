@@ -37,32 +37,6 @@ fn ordinal_named(
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_device_cuda_cannot_open_is_named_with_cudas_error_in_the_refusal() {
-        let target = DeviceTarget::from_pci_bus_id("0000:21:00.0");
-        let other = DeviceIdentity {
-            uuid: None,
-            pci_bus_id: Some("0000:01:00.0".into()),
-            luid: None,
-            registry_id: None,
-        };
-        let refused = ordinal_named(&target, 2, |ordinal| match ordinal {
-            0 => Ok(other.clone()),
-            _ => Err("CUDA_ERROR_OUT_OF_MEMORY".to_string()),
-        })
-        .map_err(|e| e.to_string());
-        assert!(
-            matches!(&refused, Err(why) if why.contains("0000:21:00.0")
-                && why.contains("CUDA ordinal 1: CUDA_ERROR_OUT_OF_MEMORY")),
-            "{refused:?}"
-        );
-    }
-}
-
 pub struct NvidiaBackend {
     pub(crate) nvidia: Nvidia,
     slots: Arc<crate::slots::Slots>,
@@ -232,5 +206,31 @@ impl Backend for NvidiaBackend {
         let slot = self.take_slot(Direction::Encode, &config.codec)?;
         let encoder = *super::encoder::open(api, self.nvidia.context.clone(), config)?;
         Ok(Box::new(crate::slots::Slotted::new(encoder, slot)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_cuda_cannot_open_is_named_with_cudas_error_in_the_refusal() {
+        let target = DeviceTarget::from_pci_bus_id("0000:21:00.0");
+        let other = DeviceIdentity {
+            uuid: None,
+            pci_bus_id: Some("0000:01:00.0".into()),
+            luid: None,
+            registry_id: None,
+        };
+        let refused = ordinal_named(&target, 2, |ordinal| match ordinal {
+            0 => Ok(other.clone()),
+            _ => Err("CUDA_ERROR_OUT_OF_MEMORY".to_string()),
+        })
+        .map_err(|e| e.to_string());
+        assert!(
+            matches!(&refused, Err(why) if why.contains("0000:21:00.0")
+                && why.contains("CUDA ordinal 1: CUDA_ERROR_OUT_OF_MEMORY")),
+            "{refused:?}"
+        );
     }
 }
