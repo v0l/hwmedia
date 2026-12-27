@@ -1,5 +1,6 @@
 use crate::{
-    ChromaFormat, Codec, CodecCaps, Direction, Implementation, Media, ProfileCaps, RateControl,
+    ChromaFormat, Codec, CodecCaps, Direction, Implementation, Media, NativeKind, ProfileCaps,
+    RateControl,
 };
 
 pub const PROFILE_H264_BASELINE: i32 = 5;
@@ -50,6 +51,7 @@ pub struct ProbedConfig {
     pub rate_control: u32,
     pub max_width: u32,
     pub max_height: u32,
+    pub dmabuf_formats: u32,
 }
 
 pub fn codec_of(va_profile: i32) -> Option<Codec> {
@@ -157,26 +159,40 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
     }
 }
 
+fn by_delivery(config: &ProbedConfig, direction: Direction) -> [(u32, Vec<NativeKind>); 2] {
+    let exported = match direction {
+        Direction::Decode => config.rt_formats & config.dmabuf_formats,
+        _ => 0,
+    };
+    [
+        (exported, vec![NativeKind::DmaBuf]),
+        (config.rt_formats & !exported, Vec::new()),
+    ]
+}
+
 pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
     let mut entries: Vec<CodecCaps> = Vec::new();
-    for config in configs {
-        let (Some(codec), Some(direction)) =
-            (codec_of(config.va_profile), direction_of(config.entrypoint))
-        else {
-            continue;
-        };
+    let split = configs.iter().filter_map(|config| {
+        let codec = codec_of(config.va_profile)?;
+        let direction = direction_of(config.entrypoint)?;
+        Some(
+            by_delivery(config, direction)
+                .into_iter()
+                .filter(|(rt, _)| *rt != 0)
+                .map(move |(rt, native)| (config, codec.clone(), direction, rt, native)),
+        )
+    });
+    for (config, codec, direction, rt_formats, native) in split.flatten() {
         let position = entries
             .iter()
-            .position(|e| e.codec == codec && e.direction == direction);
+            .position(|e| e.codec == codec && e.direction == direction && e.native == native);
         let entry = match position {
             Some(i) => &mut entries[i],
             None => {
-                entries.push(CodecCaps::new(
-                    Media::Video,
-                    direction,
-                    codec,
-                    Implementation::Hardware,
-                ));
+                let mut entry =
+                    CodecCaps::new(Media::Video, direction, codec, Implementation::Hardware);
+                entry.native = native;
+                entries.push(entry);
                 entries.last_mut().expect("just pushed")
             }
         };
@@ -190,10 +206,10 @@ pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
                 });
             }
         }
-        for depth in bit_depths(config.rt_formats) {
+        for depth in bit_depths(rt_formats) {
             push_unique(&mut entry.bit_depths, depth);
         }
-        for chroma in chroma_formats(config.rt_formats) {
+        for chroma in chroma_formats(rt_formats) {
             push_unique(&mut entry.chroma_formats, chroma);
         }
         if direction == Direction::Encode {

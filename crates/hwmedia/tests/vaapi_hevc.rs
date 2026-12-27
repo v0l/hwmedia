@@ -2,8 +2,8 @@
 
 use hwmedia::VaapiBackend;
 use hwmedia::{
-    Backend, Chunk, Codec, Direction, Event, FrameData, Media, OutputPreference, PixelFormat,
-    SubmitError, VideoDecoderConfig, VideoFrame,
+    Backend, Chunk, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference,
+    PixelFormat, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 const STREAM: &[u8] = include_bytes!("fixtures/hevc_b.h265");
@@ -315,6 +315,31 @@ fn hevc_main10_matches_the_reference_decode_in_p010() {
             reference,
             OutputPreference::Cpu(PixelFormat::P010),
         );
+    }
+}
+
+#[test]
+fn every_decode_entry_that_exports_says_it_delivers_dmabuf() {
+    let Some(b) = backend() else { return };
+    let decoders: Vec<_> = b
+        .capabilities()
+        .entries
+        .into_iter()
+        .filter(|e| e.direction == Direction::Decode)
+        .collect();
+    for depth in [8, 10] {
+        for codec in [Codec::H264, Codec::Hevc, Codec::Vp9, Codec::Av1] {
+            for entry in decoders
+                .iter()
+                .filter(|e| e.codec == codec && e.bit_depths.contains(&depth))
+            {
+                assert!(
+                    entry.native.contains(&NativeKind::DmaBuf),
+                    "{codec} {depth} bit: {:?}",
+                    entry.native
+                );
+            }
+        }
     }
 }
 
