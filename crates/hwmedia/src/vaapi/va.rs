@@ -12,10 +12,22 @@ pub fn check(dev: &Device, status: VaStatus, what: &str) -> Result<()> {
     if status == VA_STATUS_SUCCESS {
         Ok(())
     } else {
-        Err(Error::platform(
-            i64::from(status),
+        Err(status_error(
+            status,
             format!("{what}: {}", dev.va.describe(status)),
         ))
+    }
+}
+
+fn status_error(status: VaStatus, message: String) -> Error {
+    match status {
+        VA_STATUS_ERROR_UNSUPPORTED_PROFILE
+        | VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT
+        | VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT
+        | VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED => {
+            Error::unsupported(crate::Layer::Backend, message)
+        }
+        _ => Error::platform(i64::from(status), message),
     }
 }
 
@@ -92,7 +104,7 @@ impl SurfaceFormat {
             10 => Ok(P010),
             _ => Err(Error::unsupported(
                 crate::Layer::Capability,
-                format!("{depth} bit streams are not decoded through VA-API"),
+                format!("{depth} bit video is not handled through VA-API"),
             )),
         }
     }
@@ -468,6 +480,16 @@ mod poll_tests {
         })
         .unwrap_err();
         assert!(err.message.contains("wedged"));
+    }
+
+    #[test]
+    fn what_the_hardware_lacks_is_unsupported_and_a_failure_stays_platform() {
+        for status in [0x0c, 0x0d, 0x0e, 0x13] {
+            let err = status_error(status, "x".into());
+            assert_eq!(err.kind, crate::ErrorKind::Unsupported, "{status}");
+        }
+        let err = status_error(1, "x".into());
+        assert_eq!(err.kind, crate::ErrorKind::Platform(1));
     }
 
     #[test]

@@ -12,6 +12,10 @@ pub type VaBufferId = c_uint;
 pub type VaImageId = c_uint;
 
 pub const VA_STATUS_SUCCESS: VaStatus = 0;
+pub const VA_STATUS_ERROR_UNSUPPORTED_PROFILE: VaStatus = 0x0c;
+pub const VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT: VaStatus = 0x0d;
+pub const VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT: VaStatus = 0x0e;
+pub const VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED: VaStatus = 0x13;
 pub const VA_ATTRIB_NOT_SUPPORTED: u32 = 0x8000_0000;
 pub const VA_INVALID_ID: c_uint = 0xffff_ffff;
 

@@ -163,6 +163,18 @@ pub fn synthetic_frame(config: &VideoEncoderConfig, index: u32) -> VideoFrame {
         .map(|i| ((i % w) as u8).wrapping_add(shade))
         .collect();
     let chroma = vec![128u8; w * h.div_ceil(2)];
+    let (format, sample) = if config.bit_depth > 8 {
+        (PixelFormat::P010, 2)
+    } else {
+        (PixelFormat::Nv12, 1)
+    };
+    let widen = |plane: Vec<u8>| -> Vec<u8> {
+        if sample == 1 {
+            plane
+        } else {
+            plane.into_iter().flat_map(|value| [0, value]).collect()
+        }
+    };
     let frame_us =
         i64::from(config.frame_rate_den) * 1_000_000 / i64::from(config.frame_rate_num.max(1));
     VideoFrame {
@@ -173,15 +185,15 @@ pub fn synthetic_frame(config: &VideoEncoderConfig, index: u32) -> VideoFrame {
         color: config.color,
         hdr: None,
         data: FrameData::Cpu {
-            format: PixelFormat::Nv12,
+            format,
             planes: vec![
                 Plane {
-                    data: luma,
-                    stride: w,
+                    data: widen(luma),
+                    stride: w * sample,
                 },
                 Plane {
-                    data: chroma,
-                    stride: w,
+                    data: widen(chroma),
+                    stride: w * sample,
                 },
             ],
         },
@@ -350,4 +362,37 @@ fn probe_entry<B: Backend + ?Sized>(
         }
     }
     candidate
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn a_ten_bit_config_gets_p010_frames() {
+        for (bit_depth, format, row) in [
+            (0, PixelFormat::Nv12, 64),
+            (8, PixelFormat::Nv12, 64),
+            (10, PixelFormat::P010, 128),
+        ] {
+            let config = VideoEncoderConfig {
+                width: 64,
+                height: 32,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                bit_depth,
+                ..Default::default()
+            };
+            let FrameData::Cpu {
+                format: got,
+                planes,
+            } = synthetic_frame(&config, 1).data
+            else {
+                panic!("not a cpu frame");
+            };
+            assert_eq!(got, format, "{bit_depth} bit");
+            assert_eq!((planes[0].stride, planes[0].data.len()), (row, row * 32));
+            assert_eq!((planes[1].stride, planes[1].data.len()), (row, row * 16));
+        }
+    }
 }

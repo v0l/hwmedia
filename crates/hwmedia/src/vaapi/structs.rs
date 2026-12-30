@@ -459,6 +459,49 @@ pub struct IqMatrixHevc {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct EncSequenceVp9 {
+    pub max_frame_width: u32,
+    pub max_frame_height: u32,
+    pub kf_auto: u32,
+    pub kf_min_dist: u32,
+    pub kf_max_dist: u32,
+    pub bits_per_second: u32,
+    pub intra_period: u32,
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncPictureVp9 {
+    pub frame_width_src: u32,
+    pub frame_height_src: u32,
+    pub frame_width_dst: u32,
+    pub frame_height_dst: u32,
+    pub reconstructed_frame: u32,
+    pub reference_frames: [u32; 8],
+    pub coded_buf: u32,
+    pub ref_flags: u32,
+    pub pic_flags: u32,
+    pub refresh_frame_flags: u8,
+    pub luma_ac_qindex: u8,
+    pub luma_dc_qindex_delta: i8,
+    pub chroma_ac_qindex_delta: i8,
+    pub chroma_dc_qindex_delta: i8,
+    pub filter_level: u8,
+    pub sharpness_level: u8,
+    pub ref_lf_delta: [i8; 4],
+    pub mode_lf_delta: [i8; 2],
+    pub bit_offsets: [u16; 7],
+    pub log2_tile_rows: u8,
+    pub log2_tile_columns: u8,
+    pub skip_frame_flag: u8,
+    pub number_skip_frames: u8,
+    pub skip_frames_size: u32,
+    pub reserved: [u32; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct EncSequenceHevc {
     pub general_profile_idc: u8,
     pub general_level_idc: u8,
@@ -707,6 +750,8 @@ mod tests {
         assert_eq!(size_of::<EncSequenceH264>(), 1132);
         assert_eq!(size_of::<EncPictureH264>(), 648);
         assert_eq!(size_of::<EncSliceH264>(), 3140);
+        assert_eq!(size_of::<EncSequenceVp9>(), 44);
+        assert_eq!(size_of::<EncPictureVp9>(), 132);
         assert_eq!(size_of::<PackedHeaderParameter>(), 28);
         assert_eq!(size_of::<crate::vaapi::ffi::Image>(), 120);
         assert_eq!(size_of::<crate::vaapi::ffi::CodedSegment>(), 48);
@@ -715,7 +760,7 @@ mod tests {
         assert_eq!(size_of::<MiscFrameRate>(), 24);
         assert_eq!(size_of::<MiscHrd>(), 24);
         assert_eq!(size_of::<PictureHevc>(), 28);
-        assert_eq!(size_of::<PictureParameterJpeg>(), 1056);
+        assert_eq!(size_of::<PictureParameterJpeg>(), 1060);
         assert_eq!(size_of::<IqMatrixJpeg>(), 276);
         assert_eq!(size_of::<HuffmanTableJpeg>(), 436);
         assert_eq!(size_of::<SliceParameterJpeg>(), 56);

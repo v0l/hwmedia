@@ -1,21 +1,17 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::{
-    Chunk, Error, Event, FlushId, Instance, Layer, RateControl, Result, SubmitError,
-    VideoEncoderConfig, VideoEncoderInput,
-};
+use crate::{Chunk, Error, Layer, RateControl, Result, VideoEncoderConfig, VideoEncoderInput};
 
 use super::bits::{escape, BitWriter};
 use super::caps::*;
-use super::encoder::{push_rate_control, read_coded, upload_nv12};
+use super::encoder::{push_rate_control, read_coded, upload_frame, QP_RANGE};
 use super::ffi::*;
 use super::hevc::{SLICE_B, SLICE_I};
 use super::probe::Device;
+use super::queue::VaEncode;
 use super::structs::*;
-use super::va::{Config, Context, Surface, SurfacePool, NV12};
+use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 
-const OUTPUT_CAP: usize = 8;
 const CODED_BUFFER_MARGIN: usize = 1 << 16;
 const PACKED_SEQUENCE: u32 = 1;
 const PACKED_PICTURE: u32 = 2;
@@ -44,11 +40,7 @@ pub struct HevcEncoder {
     pps: Vec<u8>,
     frames_since_idr: u32,
     intra_period: u32,
-    events: VecDeque<Event<Chunk>>,
-    queued: usize,
-    next_flush: u64,
-    failed: Option<Error>,
-    closed: bool,
+    format: SurfaceFormat,
     qp: u32,
     sent_rate: bool,
 }
@@ -79,11 +71,19 @@ pub fn level_for(width: u32, height: u32, fps: f64) -> u8 {
     186
 }
 
-fn profile_tier_level(w: &mut BitWriter, level_idc: u8) {
+fn profile_idc(depth: u8) -> u8 {
+    if depth > 8 {
+        2
+    } else {
+        1
+    }
+}
+
+fn profile_tier_level(w: &mut BitWriter, level_idc: u8, depth: u8) {
     w.bits(0, 2);
     w.bit(false);
-    w.bits(1, 5);
-    w.bits(0x6000_0000, 32);
+    w.bits(u32::from(profile_idc(depth)), 5);
+    w.bits(if depth > 8 { 0x2000_0000 } else { 0x6000_0000 }, 32);
     w.bit(true);
     w.bit(false);
     w.bit(false);
@@ -99,7 +99,7 @@ fn nal(kind: u8, writer: BitWriter) -> Vec<u8> {
     out
 }
 
-pub fn build_vps(level_idc: u8) -> Vec<u8> {
+pub fn build_vps(level_idc: u8, depth: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.bits(0, 4);
     w.bit(true);
@@ -108,7 +108,7 @@ pub fn build_vps(level_idc: u8) -> Vec<u8> {
     w.bits(0, 3);
     w.bit(true);
     w.bits(0xffff, 16);
-    profile_tier_level(&mut w, level_idc);
+    profile_tier_level(&mut w, level_idc, depth);
     w.bit(false);
     w.ue(1);
     w.ue(0);
@@ -126,13 +126,13 @@ fn align_ctb(value: u32) -> u32 {
     value.div_ceil(ctb) * ctb
 }
 
-pub fn build_sps(level_idc: u8, width: u32, height: u32) -> Vec<u8> {
+pub fn build_sps(level_idc: u8, width: u32, height: u32, depth: u8) -> Vec<u8> {
     let (cw, ch) = (align_ctb(width), align_ctb(height));
     let mut w = BitWriter::new();
     w.bits(0, 4);
     w.bits(0, 3);
     w.bit(true);
-    profile_tier_level(&mut w, level_idc);
+    profile_tier_level(&mut w, level_idc, depth);
     w.ue(0);
     w.ue(1);
     w.ue(cw);
@@ -146,8 +146,8 @@ pub fn build_sps(level_idc: u8, width: u32, height: u32) -> Vec<u8> {
     } else {
         w.bit(false);
     }
-    w.ue(0);
-    w.ue(0);
+    w.ue(u32::from(depth - 8));
+    w.ue(u32::from(depth - 8));
     w.ue(LOG2_POC_LSB - 4);
     w.bit(false);
     w.ue(1);
@@ -240,14 +240,24 @@ pub fn slice_header(idr: bool, poc: i32) -> (Vec<u8>, u32) {
 
 impl HevcEncoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoEncoderConfig) -> Result<Self> {
-        if matches!(cfg.profile, Some(p) if p != 1) {
+        let depth = cfg.bit_depth.max(8);
+        let format = SurfaceFormat::of_depth(depth)?;
+        if cfg
+            .profile
+            .is_some_and(|p| p != u32::from(profile_idc(depth)))
+        {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only HEVC Main is encoded through VA-API",
+                "VA-API encodes HEVC Main at 8 bit and Main10 at 10 bit",
             ));
         }
+        let va_profile = if depth > 8 {
+            PROFILE_HEVC_MAIN10
+        } else {
+            PROFILE_HEVC_MAIN
+        };
         let entrypoint = if dev
-            .entrypoints(PROFILE_HEVC_MAIN)
+            .entrypoints(va_profile)
             .contains(&ENTRYPOINT_ENC_SLICE_LP)
         {
             ENTRYPOINT_ENC_SLICE_LP
@@ -259,7 +269,7 @@ impl HevcEncoder {
             RateControl::Vbr => RC_VBR,
             RateControl::ConstantQuality => RC_CQP,
         };
-        let packed = dev.config_attribute(PROFILE_HEVC_MAIN, entrypoint, ATTRIB_ENC_PACKED_HEADERS);
+        let packed = dev.config_attribute(va_profile, entrypoint, ATTRIB_ENC_PACKED_HEADERS);
         if packed & PACKED_NEEDED != PACKED_NEEDED {
             return Err(Error::unsupported(
                 Layer::Capability,
@@ -269,7 +279,7 @@ impl HevcEncoder {
         let mut attribs = [
             ConfigAttrib {
                 kind: ATTRIB_RT_FORMAT,
-                value: RT_YUV420,
+                value: format.rt,
             },
             ConfigAttrib {
                 kind: ATTRIB_RATE_CONTROL,
@@ -280,9 +290,9 @@ impl HevcEncoder {
                 value: PACKED_NEEDED,
             },
         ];
-        let config = Config::new(dev, PROFILE_HEVC_MAIN, entrypoint, &mut attribs)?;
+        let config = Config::new(dev, va_profile, entrypoint, &mut attribs)?;
         let coded = (align_ctb(cfg.width), align_ctb(cfg.height));
-        let pool = SurfacePool::new(dev, NV12, coded.0, coded.1, 4)?;
+        let pool = SurfacePool::new(dev, format, coded.0, coded.1, 4)?;
         let mut ids = pool.ids();
         let ctx = Context::new(dev, &config, coded.0, coded.1, &mut ids)?;
         let input = pool.take().expect("fresh pool");
@@ -292,8 +302,8 @@ impl HevcEncoder {
             .map(|l| l as u8)
             .unwrap_or_else(|| level_for(cfg.width, cfg.height, fps));
         let qp = 26;
-        let mut headers = build_vps(level_idc);
-        headers.extend_from_slice(&build_sps(level_idc, cfg.width, cfg.height));
+        let mut headers = build_vps(level_idc, depth);
+        headers.extend_from_slice(&build_sps(level_idc, cfg.width, cfg.height, depth));
         Ok(HevcEncoder {
             dev: dev.clone(),
             intra_period: cfg.key_interval.unwrap_or(0),
@@ -308,11 +318,7 @@ impl HevcEncoder {
             headers,
             pps: build_pps(qp),
             frames_since_idr: 0,
-            events: VecDeque::new(),
-            queued: 0,
-            next_flush: 1,
-            failed: None,
-            closed: false,
+            format,
             qp,
             sent_rate: false,
         })
@@ -323,12 +329,12 @@ impl HevcEncoder {
         self.coded.0.div_ceil(ctb) * self.coded.1.div_ceil(ctb)
     }
 
-    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
-        upload_nv12(
+    fn encode_frame(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
+        upload_frame(
             &self.dev,
             self.input.id,
-            self.cfg.width,
-            self.cfg.height,
+            self.format,
+            (self.cfg.width, self.cfg.height),
             self.coded,
             &input.frame,
         )?;
@@ -343,7 +349,9 @@ impl HevcEncoder {
             .take()
             .ok_or_else(|| Error::resource_limit("no free reconstruction surface"))?;
         let previous = if idr { None } else { self.reference.clone() };
-        let coded_size = (self.coded.0 * self.coded.1 * 3 / 2) as usize + CODED_BUFFER_MARGIN;
+        let coded_size = (self.coded.0 * self.coded.1 * 3 / 2) as usize
+            * self.format.bytes_per_sample
+            + CODED_BUFFER_MARGIN;
         let coded = self.ctx.empty_buffer(BUFFER_ENC_CODED, coded_size)?;
         let mut buffers: Vec<VaBufferId> = Vec::new();
         let mut result = self.render(idr, &recon, previous.as_ref(), poc, coded, &mut buffers);
@@ -377,7 +385,8 @@ impl HevcEncoder {
     ) -> Result<()> {
         if idr || !self.sent_rate {
             let mut seq: EncSequenceHevc = zeroed();
-            seq.general_profile_idc = 1;
+            let depth = self.cfg.bit_depth.max(8);
+            seq.general_profile_idc = profile_idc(depth);
             seq.general_level_idc = self.level_idc;
             seq.intra_period = self.intra_period;
             seq.intra_idr_period = self.intra_period;
@@ -385,7 +394,8 @@ impl HevcEncoder {
             seq.bits_per_second = self.cfg.bitrate_bps;
             seq.pic_width_in_luma_samples = self.coded.0 as u16;
             seq.pic_height_in_luma_samples = self.coded.1 as u16;
-            seq.seq_fields = 1 | (1 << 11) | (1 << 16);
+            let depth_minus8 = u32::from(depth - 8);
+            seq.seq_fields = 1 | (depth_minus8 << 3) | (depth_minus8 << 6) | (1 << 11) | (1 << 16);
             seq.log2_min_luma_coding_block_size_minus3 = (LOG2_MIN_CB - 3) as u8;
             seq.log2_diff_max_min_luma_coding_block_size = (LOG2_CTB - LOG2_MIN_CB) as u8;
             seq.log2_min_transform_block_size_minus2 = (LOG2_MIN_TB - 2) as u8;
@@ -393,7 +403,7 @@ impl HevcEncoder {
             seq.max_transform_hierarchy_depth_inter = TH_DEPTH as u8;
             seq.max_transform_hierarchy_depth_intra = TH_DEPTH as u8;
             buffers.push(self.ctx.buffer(BUFFER_ENC_SEQUENCE, &seq)?);
-            push_rate_control(&self.ctx, &self.cfg, self.qp, buffers)?;
+            push_rate_control(&self.ctx, &self.cfg, self.qp, QP_RANGE, buffers)?;
             self.sent_rate = true;
         }
         let mut pic: EncPictureHevc = zeroed();
@@ -464,92 +474,18 @@ impl HevcEncoder {
     }
 }
 
-impl Instance for HevcEncoder {
-    type Input = VideoEncoderInput;
-    type Output = Chunk;
-
-    fn submit(
-        &mut self,
-        input: VideoEncoderInput,
-    ) -> std::result::Result<(), SubmitError<VideoEncoderInput>> {
-        if self.closed {
-            return Err(SubmitError::Failed(
-                Error::invalid_state("the encoder is closed"),
-                input,
-            ));
-        }
-        if let Some(e) = &self.failed {
-            return Err(SubmitError::Failed(e.clone(), input));
-        }
-        if self.queued >= OUTPUT_CAP {
-            return Err(SubmitError::Full(input));
-        }
-        match self.encode(&input) {
-            Ok(chunk) => {
-                self.events.push_back(Event::Output(chunk));
-                self.queued += 1;
-                Ok(())
-            }
-            Err(e) if e.layer == Layer::Api || e.layer == Layer::Backend => {
-                Err(SubmitError::Failed(e, input))
-            }
-            Err(e) => {
-                self.failed = Some(e.clone());
-                self.events.push_back(Event::Error(e));
-                Ok(())
-            }
-        }
+impl VaEncode for HevcEncoder {
+    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
+        self.encode_frame(input)
     }
 
-    fn poll(&mut self) -> Option<Event<Chunk>> {
-        if self.closed {
-            return None;
-        }
-        let event = self.events.pop_front()?;
-        if matches!(event, Event::Output(_)) {
-            self.queued = self.queued.saturating_sub(1);
-        }
-        Some(event)
-    }
-
-    fn flush(&mut self) -> Result<FlushId> {
-        if self.closed {
-            return Err(Error::invalid_state("the encoder is closed"));
-        }
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        let id = FlushId(self.next_flush);
-        self.next_flush += 1;
-        self.events.push_back(Event::Flushed(id));
-        Ok(id)
-    }
-
-    fn reset(&mut self) -> Result<()> {
-        if self.closed {
-            return Err(Error::invalid_state("the encoder is closed"));
-        }
-        self.events.clear();
-        self.queued = 0;
-        self.failed = None;
+    fn reset(&mut self) {
         self.reference = None;
         self.frames_since_idr = 0;
-        Ok(())
     }
 
-    fn close(&mut self) {
-        if self.closed {
-            return;
-        }
-        self.closed = true;
-        self.events.clear();
+    fn release(&mut self) {
         self.reference = None;
-    }
-}
-
-impl Drop for HevcEncoder {
-    fn drop(&mut self) {
-        self.close();
     }
 }
 
@@ -569,7 +505,7 @@ mod tests {
             (1920, 1080),
             (1280, 720),
         ] {
-            let sps_nal = build_sps(93, width, height);
+            let sps_nal = build_sps(93, width, height, 8);
             let sps = parse_sps(&sps_nal[4..]).unwrap();
             assert_eq!(
                 sps.display_size(),
@@ -592,7 +528,7 @@ mod tests {
 
     #[test]
     fn written_headers_parse_back() {
-        let sps_nal = build_sps(93, 330, 250);
+        let sps_nal = build_sps(93, 330, 250, 8);
         let pps_nal = build_pps(30);
         let sps = parse_sps(&sps_nal[4..]).unwrap();
         let pps = parse_pps(&pps_nal[4..]).unwrap();
@@ -617,6 +553,6 @@ mod tests {
             assert_eq!(sh.poc_lsb, if idr { 0 } else { 3 });
             assert_eq!(sh.num_pic_total_curr(), u32::from(!idr));
         }
-        assert_eq!(nal_type(&build_vps(93)[4..]), 32);
+        assert_eq!(nal_type(&build_vps(93, 8)[4..]), 32);
     }
 }
