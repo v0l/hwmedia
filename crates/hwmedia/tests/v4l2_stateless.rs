@@ -48,6 +48,27 @@ fn access_units() -> Vec<Chunk> {
 }
 
 #[test]
+fn a_board_with_a_stateless_hevc_node_offers_it_with_a_size_limit() {
+    if std::env::var("HWMEDIA_V4L2_STATELESS_DEVICE").is_err() {
+        eprintln!("skipped: set HWMEDIA_V4L2_STATELESS_DEVICE=/dev/videoN on a machine with a stateless HEVC decoder");
+        return;
+    }
+    let caps = V4l2Backend::probe()
+        .expect("probe every node")
+        .capabilities();
+    let hevc = caps
+        .entries
+        .iter()
+        .find(|e| e.codec == Codec::Hevc)
+        .expect("HEVC offered");
+    assert!(
+        hevc.max_width > 0 && hevc.max_height > 0,
+        "{}",
+        caps.table()
+    );
+}
+
+#[test]
 fn the_stateless_hevc_decoder_matches_the_reference_decode_bit_for_bit() {
     let Ok(device) = std::env::var("HWMEDIA_V4L2_STATELESS_DEVICE") else {
         eprintln!("skipped: set HWMEDIA_V4L2_STATELESS_DEVICE=/dev/videoN on a machine with a stateless HEVC decoder");

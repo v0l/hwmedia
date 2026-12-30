@@ -343,6 +343,7 @@ pub const VIDIOC_QUERYCAP: c_ulong = ioc(IOC_READ, 0, size_of::<Capability>());
 pub const VIDIOC_ENUM_FMT: c_ulong = ioc(IOC_READ | IOC_WRITE, 2, size_of::<FmtDesc>());
 pub const VIDIOC_G_FMT: c_ulong = ioc(IOC_READ | IOC_WRITE, 4, size_of::<Format>());
 pub const VIDIOC_S_FMT: c_ulong = ioc(IOC_READ | IOC_WRITE, 5, size_of::<Format>());
+pub const VIDIOC_TRY_FMT: c_ulong = ioc(IOC_READ | IOC_WRITE, 64, size_of::<Format>());
 pub const VIDIOC_REQBUFS: c_ulong = ioc(IOC_READ | IOC_WRITE, 8, size_of::<RequestBuffers>());
 pub const VIDIOC_QUERYBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 9, size_of::<Buffer>());
 pub const VIDIOC_QBUF: c_ulong = ioc(IOC_READ | IOC_WRITE, 15, size_of::<Buffer>());
