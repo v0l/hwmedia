@@ -496,7 +496,8 @@ fn android_webp_fixture_decodes() {
 
 #[test]
 fn android_encoder_chunks_start_with_the_bitstream_not_the_codec_config() {
-    let subjects: [(Codec, fn(&[u8]) -> bool); 3] = [
+    type StartsRight = fn(&[u8]) -> bool;
+    let subjects: [(Codec, StartsRight); 3] = [
         (Codec::Vp8, |d| d[3..6] == [0x9d, 0x01, 0x2a]),
         (Codec::Vp9, |d| d[0] & 0xc0 == 0x80),
         (Codec::Av1, |d| d[..2] == [0x12, 0x00]),
