@@ -4,8 +4,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- VA-API encodes HEVC Main10 and VP9 profiles 0 and 2. 10 bit encoders take P010 frames.
+
 ### Fixed
 
+- `probe_video_encoder` feeds a 10 bit config P010 frames instead of NV12.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 
 ## [0.3.0] - 2026-12-30

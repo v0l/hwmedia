@@ -5,6 +5,7 @@ mod encoder;
 mod ffi;
 mod hevc_decoder;
 mod hevc_encoder;
+mod vp9_encoder;
 mod nvd;
 mod probe;
 mod queue;
@@ -97,11 +98,12 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         | PROFILE_H264_MAIN
         | PROFILE_H264_HIGH
         | PROFILE_H264_CONSTRAINED_BASELINE
-        | PROFILE_HEVC_MAIN => RT_YUV420,
+        | PROFILE_HEVC_MAIN
+        | PROFILE_VP9_0 => RT_YUV420,
         PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_HEVC_MAIN10 => RT_YUV420_10,
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
-        PROFILE_VP9_2 if decode => RT_YUV420_10,
-        PROFILE_VP9_0 if decode => RT_YUV420,
+        PROFILE_VP9_2 => RT_YUV420_10,
         _ => 0,
     }
 }
@@ -257,16 +259,26 @@ impl Backend for VaapiBackend {
         let slot = Slot::take(&self.live)?;
         match config.codec {
             Codec::H264 => Ok(Box::new(Slotted {
-                inner: encoder::H264Encoder::open(self.device()?, config)?,
+                inner: queue::VaEncoder::new(encoder::H264Encoder::open(self.device()?, config)?),
                 _slot: slot,
             })),
             Codec::Hevc => Ok(Box::new(Slotted {
-                inner: hevc_encoder::HevcEncoder::open(self.device()?, config)?,
+                inner: queue::VaEncoder::new(hevc_encoder::HevcEncoder::open(
+                    self.device()?,
+                    config,
+                )?),
+                _slot: slot,
+            })),
+            Codec::Vp9 => Ok(Box::new(Slotted {
+                inner: queue::VaEncoder::new(vp9_encoder::Vp9Encoder::open(
+                    self.device()?,
+                    config,
+                )?),
                 _slot: slot,
             })),
             _ => Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API encoder is built for H.264 and HEVC only so far",
+                "the VA-API encoder is built for H.264, HEVC and VP9 only",
             )),
         }
     }

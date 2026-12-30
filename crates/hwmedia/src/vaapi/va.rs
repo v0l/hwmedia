@@ -92,7 +92,7 @@ impl SurfaceFormat {
             10 => Ok(P010),
             _ => Err(Error::unsupported(
                 crate::Layer::Capability,
-                format!("{depth} bit streams are not decoded through VA-API"),
+                format!("{depth} bit video is not handled through VA-API"),
             )),
         }
     }
