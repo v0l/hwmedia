@@ -194,6 +194,14 @@ fn vaapi_jpeg_image_conformance() {
         println!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
         return;
     }
+    if VaapiBackend::probe()
+        .capabilities()
+        .find(Media::Image, Direction::Decode, &Codec::Jpeg)
+        .is_empty()
+    {
+        println!("skipped, the VA-API driver has no JPEG");
+        return;
+    }
     let report = run_images(&ImageSubject {
         name: "vaapi jpeg".into(),
         factory: Box::new(hwmedia::vaapi::backend),

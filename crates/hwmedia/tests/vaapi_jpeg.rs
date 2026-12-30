@@ -15,9 +15,18 @@ fn backend() -> Option<Arc<dyn Backend>> {
         println!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
         return None;
     }
-    Some(Arc::new(LinuxBackend::from_parts(vec![Arc::new(
+    let backend = Arc::new(LinuxBackend::from_parts(vec![Arc::new(
         VaapiBackend::probe(),
-    )])))
+    )]));
+    if backend
+        .capabilities()
+        .find(Media::Image, Direction::Decode, &Codec::Jpeg)
+        .is_empty()
+    {
+        println!("skipped, the VA-API driver has no JPEG");
+        return None;
+    }
+    Some(backend)
 }
 
 fn fixture(name: &str) -> Vec<u8> {
