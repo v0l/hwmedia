@@ -4,6 +4,33 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- VA-API decodes AV1, HEVC Main10 and VP9 profile 2. 10 bit streams come out as P010.
+- P010 DMABufs import into wgpu on Vulkan, and `NvidiaBackend::wgpu_bridge` takes P010 CUDA frames as well as NV12.
+- `picture_size` reads the frame size from an H.264 or HEVC parameter set.
+- webOS reads the sound output over the luna bus, with `luna-send` as the fallback. `SoundReading::route` says which one answered.
+- A release creates the GitHub release from this file once the tag checks pass.
+
+### Changed
+
+- Breaking: `vaapi::ProbedConfig` has a new `dmabuf_formats` field and `webos::device::SoundReading` has a new `route` field, so code that builds either with a struct literal must set it.
+- VA-API decode capabilities list only the formats the driver can export as DMABuf.
+- VA-API and V4L2 decoders answer `Unsupported` when the requested CPU pixel format does not match the bit depth of the stream.
+- The encoder probe no longer counts the time spent making test frames against its budget or its measured frames per second.
+- One VA display is opened per render node and kept for the life of the process.
+- When no CUDA device matches the target, the error names each device that would not open and why.
+
+### Fixed
+
+- VA-API HEVC encode gives the right visible size on radeonsi: the coded size is aligned to the coding tree unit.
+- webOS no longer pushes audio late when some of it starts before the first video timestamp.
+- webOS audio decoders open without holding the Starfish session lock.
+- webOS finds the luna service library on TVs that only ship `libluna-service2.so.3`.
+- WASAPI sink recordings replace endpoint ids with placeholders.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
