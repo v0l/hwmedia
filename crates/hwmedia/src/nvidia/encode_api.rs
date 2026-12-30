@@ -11,6 +11,9 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
     NV_ENC_PIC_PARAMS, NV_ENC_PRESET_CONFIG, NV_ENC_REGISTER_RESOURCE, NV_ENC_TUNING_INFO,
 };
 
+use crate::Error;
+use kodecs_nvenc::sys::nvEncodeAPI::_NVENCSTATUS as NVENCSTATUS;
+
 type Status = u32;
 
 type OpenSessionEx =
@@ -174,6 +177,17 @@ impl EncodeApi {
     }
 }
 
+fn session_refusal(status: Status) -> Error {
+    let message = format!("nvEncOpenEncodeSessionEx returned {status}");
+    if status == NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY as Status
+        || status == NVENCSTATUS::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY as Status
+    {
+        Error::resource_limit(message)
+    } else {
+        Error::platform(i64::from(status), message)
+    }
+}
+
 pub struct Session {
     pub api: &'static EncodeApi,
     pub handle: *mut c_void,
@@ -186,7 +200,7 @@ impl Session {
     pub fn open(
         api: &'static EncodeApi,
         context: std::sync::Arc<cudarc::driver::CudaContext>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Error> {
         let mut params = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
             version: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
             deviceType: NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
@@ -200,7 +214,7 @@ impl Session {
             if !handle.is_null() {
                 unsafe { (api.destroy)(handle) };
             }
-            return Err(format!("nvEncOpenEncodeSessionEx returned {status}"));
+            return Err(session_refusal(status));
         }
         Ok(Self {
             api,
@@ -286,5 +300,27 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.context.bind_to_thread();
         unsafe { (self.api.destroy)(self.handle) };
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_session_past_the_driver_limit_is_a_resource_limit() {
+        let kind = |status: NVENCSTATUS| session_refusal(status as Status).kind;
+        assert_eq!(
+            kind(NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY),
+            crate::ErrorKind::ResourceLimit
+        );
+        assert_eq!(
+            kind(NVENCSTATUS::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY),
+            crate::ErrorKind::ResourceLimit
+        );
+        assert_eq!(
+            kind(NVENCSTATUS::NV_ENC_ERR_GENERIC),
+            crate::ErrorKind::Platform(NVENCSTATUS::NV_ENC_ERR_GENERIC as i64)
+        );
     }
 }

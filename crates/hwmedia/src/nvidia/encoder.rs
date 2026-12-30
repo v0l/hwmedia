@@ -294,7 +294,7 @@ impl Engine {
         context
             .bind_to_thread()
             .map_err(|e| Error::platform(0, format!("binding the CUDA context: {e:?}")))?;
-        let session = Session::open(api, context).map_err(|e| Error::platform(0, e))?;
+        let session = Session::open(api, context)?;
         let ten_bit = config.bit_depth > 8;
         let pixel = pixel_for(config.chroma, ten_bit).ok_or_else(|| {
             Error::unsupported(crate::Layer::Backend, "NVENC takes 4:2:0 or 4:4:4 input")

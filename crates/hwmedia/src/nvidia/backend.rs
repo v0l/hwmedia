@@ -1,5 +1,3 @@
-use std::sync::{Arc, OnceLock};
-
 use crate::{
     Backend, Capabilities, Codec, DeviceIdentity, DeviceTarget, Direction, Error, Layer, Media,
     VideoDecoder, VideoDecoderConfig, VideoEncoder, VideoEncoderConfig, VideoFrame,
@@ -12,8 +10,6 @@ use cudarc::driver::CudaContext;
 pub const DEFAULT_ORDINAL: usize = 0;
 #[cfg(feature = "wgpu")]
 const DEFAULT_BRIDGE_FRAMES: usize = 8;
-
-static SLOTS: OnceLock<Arc<crate::slots::Slots>> = OnceLock::new();
 
 fn ordinal_named(
     target: &DeviceTarget,
@@ -39,7 +35,6 @@ fn ordinal_named(
 
 pub struct NvidiaBackend {
     pub(crate) nvidia: Nvidia,
-    slots: Arc<crate::slots::Slots>,
 }
 
 impl NvidiaBackend {
@@ -63,9 +58,6 @@ impl NvidiaBackend {
                     encode,
                 },
             )?,
-            slots: SLOTS
-                .get_or_init(|| Arc::new(crate::slots::Slots::default()))
-                .clone(),
         })
     }
 
@@ -120,9 +112,6 @@ impl NvidiaBackend {
     pub fn probe_ordinal(ordinal: usize) -> Result<Self, Error> {
         Ok(Self {
             nvidia: Nvidia::probe(ordinal)?,
-            slots: SLOTS
-                .get_or_init(|| Arc::new(crate::slots::Slots::default()))
-                .clone(),
         })
     }
 
@@ -142,27 +131,13 @@ impl NvidiaBackend {
     }
 
     pub fn limits(&self, direction: Direction, codec: &Codec) -> u32 {
-        self.limit(direction, codec)
-    }
-
-    fn limit(&self, direction: Direction, codec: &Codec) -> u32 {
-        let limits = limits::global();
-        let key = (direction, codec.clone());
-        if let Some(limit) = limits.get(&key) {
-            return limit;
-        }
-        let api = match direction {
-            Direction::Decode => self.nvidia.decode.map(AnyApi::Cuvid),
-            Direction::Encode => self.nvidia.encode.map(AnyApi::Encode),
-        };
-        let limit = limits::measure(direction, codec, api.as_ref(), &self.nvidia.context);
-        limits.insert(key, limit);
-        limit
-    }
-
-    fn take_slot(&self, direction: Direction, codec: &Codec) -> Result<crate::slots::Slot, Error> {
-        self.slots
-            .take(direction, codec, self.limit(direction, codec))
+        limits::global().get_or_measure((direction, codec.clone()), || {
+            let api = match direction {
+                Direction::Decode => self.nvidia.decode.map(AnyApi::Cuvid),
+                Direction::Encode => self.nvidia.encode.map(AnyApi::Encode),
+            };
+            limits::measure(direction, codec, api.as_ref(), &self.nvidia.context)
+        })
     }
 }
 
@@ -190,9 +165,8 @@ impl Backend for NvidiaBackend {
             .nvidia
             .decode
             .ok_or_else(|| Error::no_hardware("NVDEC is not available"))?;
-        let slot = self.take_slot(Direction::Decode, &config.codec)?;
-        let decoder = *super::decoder::open(api, self.nvidia.context.clone(), config)?;
-        Ok(Box::new(crate::slots::Slotted::new(decoder, slot)))
+        let decoder = super::decoder::open(api, self.nvidia.context.clone(), config)?;
+        Ok(decoder)
     }
 
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>, Error> {
@@ -203,9 +177,8 @@ impl Backend for NvidiaBackend {
             .nvidia
             .encode
             .ok_or_else(|| Error::no_hardware("NVENC is not available"))?;
-        let slot = self.take_slot(Direction::Encode, &config.codec)?;
-        let encoder = *super::encoder::open(api, self.nvidia.context.clone(), config)?;
-        Ok(Box::new(crate::slots::Slotted::new(encoder, slot)))
+        let encoder = super::encoder::open(api, self.nvidia.context.clone(), config)?;
+        Ok(encoder)
     }
 }
 

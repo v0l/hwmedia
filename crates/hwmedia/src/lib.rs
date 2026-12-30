@@ -15,12 +15,13 @@ mod parse;
 pub mod picture_size;
 mod present;
 #[cfg(any(
-    all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"),
+    test,
     target_os = "android",
     target_os = "windows",
     target_os = "macos",
     target_os = "ios"
 ))]
+#[cfg_attr(test, allow(dead_code))]
 mod slots;
 
 pub use backend::*;

@@ -241,6 +241,16 @@ impl Ctx {
     }
 }
 
+fn create_refusal(status: u32) -> Error {
+    if status == CUresult::CUDA_ERROR_NOT_SUPPORTED as u32 {
+        Error::unsupported(Layer::Os, "NVDEC refused the stream format")
+    } else if status == CUresult::CUDA_ERROR_OUT_OF_MEMORY as u32 {
+        Error::resource_limit("NVDEC has no room for another decoder")
+    } else {
+        Error::platform(i64::from(status), "cuvidCreateDecoder failed")
+    }
+}
+
 unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) -> i32 {
     let ctx = unsafe { &mut *user.cast::<Ctx>() };
     let format = unsafe { &*format };
@@ -299,12 +309,7 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, &mut info) };
     if status.0 != 0 {
         ctx.decoder = std::ptr::null_mut();
-        let kind = if status.0 == CUresult::CUDA_ERROR_NOT_SUPPORTED as u32 {
-            Error::unsupported(Layer::Os, "NVDEC refused the stream format")
-        } else {
-            Error::platform(i64::from(status.0), "cuvidCreateDecoder failed")
-        };
-        ctx.fail(kind);
+        ctx.fail(create_refusal(status.0));
         return 0;
     }
     ctx.handle = Some(Arc::new(DecoderHandle {
@@ -680,4 +685,22 @@ fn run(
     }
     drop(pipeline);
     drop(context);
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_decoder_is_a_resource_limit() {
+        let kind = |status: CUresult| create_refusal(status as u32).kind;
+        assert_eq!(
+            kind(CUresult::CUDA_ERROR_OUT_OF_MEMORY),
+            crate::ErrorKind::ResourceLimit
+        );
+        assert_eq!(
+            kind(CUresult::CUDA_ERROR_NOT_SUPPORTED),
+            crate::ErrorKind::Unsupported
+        );
+    }
 }

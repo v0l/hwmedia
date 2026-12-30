@@ -22,19 +22,13 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(crate) fn get(&self, key: &Key) -> Option<u32> {
-        self.map
+    pub(crate) fn get_or_measure(&self, key: Key, measure: impl FnOnce() -> u32) -> u32 {
+        *self
+            .map
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(key)
-            .copied()
-    }
-
-    pub(crate) fn insert(&self, key: Key, limit: u32) {
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, limit);
+            .entry(key)
+            .or_insert_with(measure)
     }
 }
 
@@ -135,8 +129,7 @@ mod tests {
     fn a_measured_limit_is_stored_once_and_read_back() {
         let limits = Limits::default();
         let key = (Direction::Encode, Codec::H264);
-        assert_eq!(limits.get(&key), None);
-        limits.insert((Direction::Encode, Codec::H264), 7);
-        assert_eq!(limits.get(&key), Some(7));
+        assert_eq!(limits.get_or_measure(key.clone(), || 7), 7);
+        assert_eq!(limits.get_or_measure(key, || panic!("measured twice")), 7);
     }
 }

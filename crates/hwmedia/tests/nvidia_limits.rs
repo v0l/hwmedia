@@ -78,6 +78,42 @@ fn hold_encoders(backend: &NvidiaBackend, codec: hwmedia::Codec, count: usize) -
 }
 
 #[test]
+fn concurrent_decoder_opens_finish() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let backend = std::sync::Arc::new(backend);
+    let started = std::time::Instant::now();
+    let (done, results) = std::sync::mpsc::channel();
+    for thread in 0..8 {
+        let backend = backend.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let opened = backend.open_video_decoder(hwmedia::VideoDecoderConfig {
+                codec: hwmedia::Codec::H264,
+                width: 320,
+                height: 240,
+                ..Default::default()
+            });
+            done.send((thread, opened.map(|_| ()).map_err(|e| e.to_string())))
+                .ok();
+        });
+    }
+    for _ in 0..8 {
+        let (thread, opened) = results
+            .recv_timeout(DEADLINE)
+            .expect("an open did not return");
+        println!("thread {thread} {opened:?} after {:?}", started.elapsed());
+        opened.expect("a decoder opened");
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < PROBE_BUDGET,
+        "concurrent opens took {elapsed:?}, an open must not fill the hardware with probe instances"
+    );
+}
+
+#[test]
 fn measured_limits_refuse_and_release() {
     let Some(backend) = backend() else {
         return;
