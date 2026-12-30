@@ -8,6 +8,7 @@ use crate::{
 };
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::sys::nvEncodeAPI::{
+    NV_ENC_CAPS,
     NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE,
     NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER,
     NV_ENC_CREATE_BITSTREAM_BUFFER_VER, NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER,
@@ -309,6 +310,18 @@ impl Engine {
         let chroma_idc = if wide { 3 } else { 1 };
         let codec_guid = codec_guid(&config.codec)
             .ok_or_else(|| Error::unsupported(crate::Layer::Backend, "codec has no NVENC id"))?;
+        let minimum = |cap| session.cap(codec_guid, cap).unwrap_or(0).max(0) as u32;
+        let min_width = minimum(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MIN);
+        let min_height = minimum(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MIN);
+        if config.width < min_width || config.height < min_height {
+            return Err(Error::unsupported(
+                crate::Layer::Os,
+                format!(
+                    "NVENC encodes {} from {min_width}x{min_height} up, not {}x{}",
+                    config.codec, config.width, config.height
+                ),
+            ));
+        }
         let tuning = NV_ENC_TUNING_INFO::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         let mut preset = NV_ENC_PRESET_CONFIG {
             version: NV_ENC_PRESET_CONFIG_VER,

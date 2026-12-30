@@ -339,8 +339,162 @@ fn encode(backend: &NvidiaBackend, config: VideoEncoderConfig, format: &Format) 
     chunks
 }
 
+fn lavfi_stream(codec: &Codec, width: u32, height: u32, pix_fmt: &str) -> Vec<Chunk> {
+    let (encoder, muxer, extra) = match codec {
+        Codec::H264 => ("libx264", "h264", ["-bsf:v", "h264_metadata=aud=insert"]),
+        Codec::Hevc => ("libx265", "hevc", ["-x265-params", "log-level=none:aud=1"]),
+        other => panic!("no software encoder for {other}"),
+    };
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=size={width}x{height}:rate=30"))
+        .args(["-frames:v", "8", "-pix_fmt", pix_fmt, "-c:v", encoder])
+        .args(["-preset", "ultrafast"])
+        .args(extra)
+        .args(["-f", muxer, "-"])
+        .output()
+        .expect("ffmpeg on the host");
+    assert!(out.status.success());
+    match codec {
+        Codec::H264 => streams::annex_b_units(&out.stdout, |h| h & 0x1f == 9, 1),
+        _ => streams::annex_b_units(&out.stdout, |h| (h >> 1) & 0x3f == 35, 2),
+    }
+}
+
+fn tight_bytes(frame: &VideoFrame) -> Vec<u8> {
+    let FrameData::Cpu { planes, .. } = &frame.data else {
+        panic!("cpu frame expected");
+    };
+    planes.iter().flat_map(|p| p.data.clone()).collect()
+}
+
+fn decode_result(
+    backend: &NvidiaBackend,
+    config: VideoDecoderConfig,
+    chunks: &[Chunk],
+) -> Result<Vec<VideoFrame>, hwmedia::Error> {
+    let mut decoder = backend.open_video_decoder(config)?;
+    let deadline = Instant::now() + DEADLINE;
+    let mut frames = Vec::new();
+    let mut pending = chunks.iter().cloned();
+    let mut held = None;
+    let mut flushed = None;
+    while Instant::now() < deadline {
+        match held.take().or_else(|| pending.next()) {
+            Some(input) => match decoder.submit(input) {
+                Ok(()) => {}
+                Err(SubmitError::Full(back)) => held = Some(back),
+                Err(SubmitError::Failed(e, _)) => return Err(e),
+            },
+            None if flushed.is_none() => flushed = Some(decoder.flush()?),
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+        while let Some(event) = decoder.poll() {
+            match event {
+                Event::Output(f) => frames.push(f),
+                Event::Flushed(id) if Some(id) == flushed => return Ok(frames),
+                Event::Error(e) => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    panic!("decode timed out");
+}
+
+fn cpu_config(codec: &Codec, width: u32, height: u32, pixel: PixelFormat) -> VideoDecoderConfig {
+    VideoDecoderConfig {
+        codec: codec.clone(),
+        width,
+        height,
+        output: OutputPreference::Cpu(pixel),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn cropped_streams_decode_without_scaling() {
+    let Some(backend) = backend() else { return };
+    for codec in [Codec::H264, Codec::Hevc] {
+        for (w, h) in [(322, 242), (1920, 1080), (854, 480)] {
+            let chunks = lavfi_stream(&codec, w, h, "yuv420p");
+            let config = cpu_config(&codec, w, h, PixelFormat::Nv12);
+            let frames = decode_result(&backend, config, &chunks).expect("decode");
+            let size = (w * h * 3 / 2) as usize;
+            let want = software_frames(&codec, &chunks, "nv12", size);
+            assert_eq!(frames.len(), want.len(), "{codec} {w}x{h}");
+            for (n, (got, want)) in frames.iter().zip(&want).enumerate() {
+                assert!(
+                    tight_bytes(got) == *want,
+                    "{codec} {w}x{h} frame {n} differs from the software decode"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stream_of_another_depth_than_the_output_is_unsupported() {
+    let Some(backend) = backend() else { return };
+    for (codec, stream, asked) in [
+        (Codec::H264, "yuv420p10le", PixelFormat::Nv12),
+        (Codec::Hevc, "yuv420p10le", PixelFormat::Nv12),
+        (Codec::Hevc, "yuv420p", PixelFormat::P010),
+    ] {
+        let chunks = lavfi_stream(&codec, 320, 240, stream);
+        let mut config = cpu_config(&codec, 320, 240, asked);
+        config.bit_depth = if asked == PixelFormat::P010 { 10 } else { 8 };
+
+        let got = decode_result(&backend, config, &chunks).map(|f| f.len());
+        assert_eq!(
+            got.as_ref().map_err(|e| e.kind).err(),
+            Some(ErrorKind::Unsupported),
+            "{codec} {stream} as {asked:?}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn sizes_below_the_hardware_minimum_are_unsupported() {
+    let Some(backend) = backend() else { return };
+    for codec in [Codec::H264, Codec::Hevc] {
+        let chunks = lavfi_stream(&codec, 32, 32, "yuv420p");
+        let config = cpu_config(&codec, 32, 32, PixelFormat::Nv12);
+        match decode_result(&backend, config, &chunks) {
+            Ok(frames) => assert_eq!(frames.len(), chunks.len(), "{codec}"),
+            Err(e) => assert_eq!(e.kind, ErrorKind::Unsupported, "{codec}: {e}"),
+        }
+    }
+    for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+        for (w, h) in [(16, 16), (64, 64)] {
+            let config = encoder_config(&codec, &Format::new(ChromaFormat::Yuv420, 8));
+            let config = VideoEncoderConfig {
+                width: w,
+                height: h,
+                ..config
+            };
+            if let Err(e) = backend.open_video_encoder(config) {
+                assert_eq!(e.kind, ErrorKind::Unsupported, "{codec} {w}x{h}: {e}");
+            }
+        }
+    }
+}
+
 fn software_decode(codec: &Codec, chunks: &[Chunk], pix_fmt: &str) -> Vec<Vec<u8>> {
-    let dir = std::env::temp_dir().join(format!("hwmedia-nvidia-formats-{}", std::process::id()));
+    let size = match pix_fmt {
+        "yuv444p" => (W * H * 3) as usize,
+        "yuv444p10le" => (W * H * 6) as usize,
+        "yuv420p10le" => (W * H * 3) as usize,
+        _ => (W * H * 3 / 2) as usize,
+    };
+    software_frames(codec, chunks, pix_fmt, size)
+}
+
+fn software_frames(codec: &Codec, chunks: &[Chunk], pix_fmt: &str, size: usize) -> Vec<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!(
+        "hwmedia-nvidia-formats-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let (extension, muxer) = match codec {
         Codec::H264 => ("h264", "h264"),
@@ -362,12 +516,6 @@ fn software_decode(codec: &Codec, chunks: &[Chunk], pix_fmt: &str) -> Vec<Vec<u8
     assert!(status.success());
     let raw = std::fs::read(&output).unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    let size = match pix_fmt {
-        "yuv444p" => (W * H * 3) as usize,
-        "yuv444p10le" => (W * H * 6) as usize,
-        "yuv420p10le" => (W * H * 3) as usize,
-        _ => (W * H * 3 / 2) as usize,
-    };
     raw.chunks_exact(size).map(<[u8]>::to_vec).collect()
 }
 
