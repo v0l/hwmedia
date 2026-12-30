@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- VA-API encodes HEVC Main10 and VP9 profiles 0 and 2. 10 bit encoders take P010 frames.
+- JPEG image decode and encode through VA-API. Decode covers baseline 4:2:0, 4:2:2, 4:4:0, 4:4:4, 4:1:1 and greyscale to Rgba8 or Nv12; progressive is `Unsupported`. Encode writes baseline 4:2:0 from Rgba8 or Nv12. Nv12 output is BT.601 full range.
+
 ### Changed
 
 - The `linux_probe` example is now `codec_probe`. It decodes and encodes files through VA-API on Linux and the platform backend elsewhere. It lives in the repository only.
@@ -14,7 +19,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - VideoToolbox offers the square and portrait sizes the hardware takes (H.264 to 4096x4096, HEVC to 8192x8192 on M1), not only 16:9 ones.
 - VideoToolbox answers `Unsupported`, not a platform error, for a stream or size it has no hardware decoder session for.
 - Importing a P010 frame into a Metal device without `TEXTURE_FORMAT_16BIT_NORM` answers `Unsupported` instead of panicking.
+- On Firefox a `prefer-hardware` video codec is `Unverified`, not `Hardware`, because Firefox answers yes without looking at the hardware.
+- Firefox imports a browser `VideoFrame` into wgpu through an `OffscreenCanvas`, since its WebGPU does not take a `VideoFrame`.
+- Android AV1 and VP9 key chunks no longer start with the codec config record, which made AV1 streams undecodable.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
+- `V4l2Backend::probe` offers every decoder node, so a Raspberry Pi 4 lists both H.264 and HEVC, with the HEVC size limit read from the driver.
+- The Raspberry Pi 4 H.264 decoder is listed as hardware.
+- The stateful V4L2 decoder answers `Unsupported` for 10 bit and 4:4:4 streams instead of returning wrong pixels or stalling.
+- `probe_video_encoder` feeds a 10 bit config P010 frames instead of NV12.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 
 ## [0.3.0] - 2026-12-30

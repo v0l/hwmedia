@@ -8,18 +8,20 @@ mod cli {
     use std::time::{Duration, Instant};
 
     use hwmedia::{
-        Backend, Chunk, Codec, Error, ErrorKind, Event, FrameData, Instance, OutputPreference,
-        PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
-        VideoFrame,
+        Backend, Chunk, Codec, Error, ErrorKind, Event, FrameData, ImageData, ImageDecoderConfig,
+        ImageEncoderConfig, Instance, OutputPreference, PixelFormat, Plane, SubmitError,
+        VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
     };
 
     use super::streams;
 
     const USAGE: &str = "usage: codec_probe
        codec_probe decode h264|hevc|vp9|av1|prores WIDTH HEIGHT nv12|p010|native INPUT [OUTPUT.yuv]
-       codec_probe encode h264|hevc|prores WIDTH HEIGHT nv12|p010 INPUT.yuv OUTPUT
-h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is IVF,
-prores input is frames back to back. p010 implies 10 bit.";
+       codec_probe encode h264|hevc|vp9|prores WIDTH HEIGHT nv12|p010 INPUT.yuv OUTPUT
+       codec_probe decode jpeg INPUT OUTPUT.rgba
+       codec_probe encode jpeg WIDTH HEIGHT QUALITY INPUT.rgba OUTPUT.jpg
+h264 input is Annex B with access unit delimiters, hevc is Annex B, vp9 and av1 input is IVF,
+prores input is frames back to back. p010 implies 10 bit. vp9 encode output is IVF.";
 
     #[cfg(all(target_os = "linux", feature = "vaapi"))]
     fn backend() -> std::sync::Arc<dyn Backend> {
@@ -85,6 +87,17 @@ prores input is frames back to back. p010 implies 10 bit.";
                 probe(&*backend);
                 Ok(())
             }
+            ["decode", "jpeg", input, output] => decode_jpeg(&*backend, input, output),
+            ["encode", "jpeg", width, height, quality, input, output] => {
+                let config = ImageEncoderConfig {
+                    codec: Codec::Jpeg,
+                    width: number(width)?,
+                    height: number(height)?,
+                    quality: u8::try_from(number(quality)?).map_err(|_| Failure::Usage)?,
+                    allow_not_hardware: false,
+                };
+                encode_jpeg(&*backend, config, input, output)
+            }
             ["decode", codec, width, height, delivery, input, output @ ..] if output.len() <= 1 => {
                 let config = VideoDecoderConfig {
                     codec: parse_codec(codec)?,
@@ -100,8 +113,12 @@ prores input is frames back to back. p010 implies 10 bit.";
                 decode(&*backend, config, input, output.first().copied())
             }
             ["encode", codec, width, height, format, input, output] => {
-                let format = pixel_format(format)?;
                 let config = VideoEncoderConfig {
+                    bit_depth: match *format {
+                        "nv12" => 8,
+                        "p010" => 10,
+                        _ => return Err(Failure::Usage),
+                    },
                     codec: parse_codec(codec)?,
                     width: number(width)?,
                     height: number(height)?,
@@ -110,10 +127,9 @@ prores input is frames back to back. p010 implies 10 bit.";
                     bitrate_bps: number(width)?
                         .saturating_mul(number(height)?)
                         .saturating_mul(6),
-                    bit_depth: if format == PixelFormat::P010 { 10 } else { 8 },
                     ..Default::default()
                 };
-                encode(&*backend, config, format, input, output)
+                encode(&*backend, config, input, output)
             }
             _ => Err(Failure::Usage),
         }
@@ -277,21 +293,81 @@ prores input is frames back to back. p010 implies 10 bit.";
         Ok(())
     }
 
+    fn decode_jpeg(backend: &dyn Backend, input: &str, output: &str) -> Result<(), Failure> {
+        let mut decoder = backend.open_image_decoder(ImageDecoderConfig {
+            codec: Codec::Jpeg,
+            output: OutputPreference::Cpu(PixelFormat::Rgba8),
+            allow_not_hardware: false,
+        })?;
+        let chunk = Chunk::new(std::fs::read(input)?, 0, true);
+        pump(&mut *decoder, std::iter::once(Ok(chunk)), |image| {
+            if let FrameData::Cpu { planes, .. } = &image.data {
+                std::fs::write(output, &planes[0].data)?;
+            }
+            println!("decoded {}x{} rgba8", image.width, image.height);
+            Ok(())
+        })
+    }
+
+    fn encode_jpeg(
+        backend: &dyn Backend,
+        config: ImageEncoderConfig,
+        input: &str,
+        output: &str,
+    ) -> Result<(), Failure> {
+        let image = ImageData {
+            width: config.width,
+            height: config.height,
+            color: Default::default(),
+            data: FrameData::Cpu {
+                format: PixelFormat::Rgba8,
+                planes: vec![Plane {
+                    data: std::fs::read(input)?,
+                    stride: config.width as usize * 4,
+                }],
+            },
+        };
+        let mut encoder = backend.open_image_encoder(config)?;
+        pump(&mut *encoder, std::iter::once(Ok(image)), |chunk: Chunk| {
+            std::fs::write(output, &chunk.data)?;
+            println!("encoded {} bytes", chunk.data.len());
+            Ok(())
+        })
+    }
+
+    fn ivf_header(width: u32, height: u32, rate: u32, scale: u32) -> Vec<u8> {
+        let mut header = b"DKIF\0\0\x20\0VP90".to_vec();
+        header.extend_from_slice(&(width as u16).to_le_bytes());
+        header.extend_from_slice(&(height as u16).to_le_bytes());
+        header.extend_from_slice(&rate.to_le_bytes());
+        header.extend_from_slice(&scale.to_le_bytes());
+        header.resize(32, 0);
+        header
+    }
+
     fn encode(
         backend: &dyn Backend,
         config: VideoEncoderConfig,
-        format: PixelFormat,
         input: &str,
         output: &str,
     ) -> Result<(), Failure> {
         let (width, height) = (config.width, config.height);
         let raw = std::fs::read(input)?;
-        let sample = if format == PixelFormat::P010 { 2 } else { 1 };
-        let stride = width as usize * sample;
-        let luma = stride * height as usize;
-        let size = luma + width.div_ceil(2) as usize * 2 * sample * height.div_ceil(2) as usize;
+        let (format, sample) = if config.bit_depth > 8 {
+            (PixelFormat::P010, 2)
+        } else {
+            (PixelFormat::Nv12, 1)
+        };
+        let luma = width as usize * height as usize * sample;
+        let chroma = width.div_ceil(2) as usize * 2 * height.div_ceil(2) as usize * sample;
+        let size = luma + chroma;
+        let ivf = config.codec == Codec::Vp9;
+        let (rate, scale) = (config.frame_rate_num, config.frame_rate_den);
         let mut encoder = backend.open_video_encoder(config)?;
         let mut file = std::fs::File::create(output)?;
+        if ivf {
+            file.write_all(&ivf_header(width, height, rate, scale))?;
+        }
         let (mut chunks, mut bytes) = (0, 0);
         let started = Instant::now();
         let frames = raw.chunks_exact(size.max(1)).enumerate().map(|(n, data)| {
@@ -307,7 +383,7 @@ prores input is frames back to back. p010 implies 10 bit.";
                         format,
                         planes: vec![Plane {
                             data: data.to_vec(),
-                            stride,
+                            stride: width as usize * sample,
                         }],
                     },
                 },
@@ -317,6 +393,10 @@ prores input is frames back to back. p010 implies 10 bit.";
         pump(&mut *encoder, frames, |chunk: Chunk| {
             chunks += 1;
             bytes += chunk.data.len();
+            if ivf {
+                file.write_all(&(chunk.data.len() as u32).to_le_bytes())?;
+                file.write_all(&(chunks as u64 - 1).to_le_bytes())?;
+            }
             file.write_all(&chunk.data)?;
             Ok(())
         })?;

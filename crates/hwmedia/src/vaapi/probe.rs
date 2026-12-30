@@ -10,9 +10,10 @@ use super::decoder::export_dma;
 use super::ffi::{
     ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
     ATTRIB_MAX_PICTURE_WIDTH, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, SURFACE_ATTRIB_MAX_HEIGHT,
-    SURFACE_ATTRIB_MAX_WIDTH, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
+    SURFACE_ATTRIB_MAX_WIDTH, SURFACE_ATTRIB_PIXEL_FORMAT, VA_ATTRIB_NOT_SUPPORTED,
+    VA_STATUS_SUCCESS,
 };
-use super::va::{SurfaceFormat, SurfacePool, NV12, P010};
+use super::va::{Config, SurfaceFormat, SurfacePool, NV12, P010};
 
 const LARGEST_CODING_BLOCK: u32 = 64;
 
@@ -205,38 +206,50 @@ impl Device {
         if status != VA_STATUS_SUCCESS {
             return None;
         }
+        let (mut width, mut height) = (0u32, 0u32);
+        for item in self.surface_attributes(config) {
+            let value = item.value.value as u32;
+            if item.kind == SURFACE_ATTRIB_MAX_WIDTH {
+                width = value;
+            } else if item.kind == SURFACE_ATTRIB_MAX_HEIGHT {
+                height = value;
+            }
+        }
+        let result = (width != 0 && height != 0).then_some((width, height));
+        unsafe { (self.va.destroy_config)(self.display, config) };
+        result
+    }
+
+    fn surface_attributes(&self, config: VaConfigId) -> Vec<SurfaceAttrib> {
         let mut count: u32 = 0;
         let first = unsafe {
             (self.va.query_surface_attribs)(self.display, config, std::ptr::null_mut(), &mut count)
         };
-        let mut result = None;
-        if first == VA_STATUS_SUCCESS && count > 0 {
-            let blank = SurfaceAttrib {
-                kind: 0,
-                flags: 0,
-                value: super::ffi::GenericValue { kind: 0, value: 0 },
-            };
-            let mut list = vec![blank; count as usize];
-            let second = unsafe {
-                (self.va.query_surface_attribs)(self.display, config, list.as_mut_ptr(), &mut count)
-            };
-            if second == VA_STATUS_SUCCESS {
-                let (mut width, mut height) = (0u32, 0u32);
-                for item in list.iter().take(count as usize) {
-                    let value = item.value.value as u32;
-                    if item.kind == SURFACE_ATTRIB_MAX_WIDTH {
-                        width = value;
-                    } else if item.kind == SURFACE_ATTRIB_MAX_HEIGHT {
-                        height = value;
-                    }
-                }
-                if width != 0 && height != 0 {
-                    result = Some((width, height));
-                }
-            }
+        if first != VA_STATUS_SUCCESS || count == 0 {
+            return Vec::new();
         }
-        unsafe { (self.va.destroy_config)(self.display, config) };
-        result
+        let blank = SurfaceAttrib {
+            kind: 0,
+            flags: 0,
+            value: super::ffi::GenericValue { kind: 0, value: 0 },
+        };
+        let mut list = vec![blank; count as usize];
+        let second = unsafe {
+            (self.va.query_surface_attribs)(self.display, config, list.as_mut_ptr(), &mut count)
+        };
+        if second != VA_STATUS_SUCCESS {
+            return Vec::new();
+        }
+        list.truncate(count as usize);
+        list
+    }
+
+    pub fn pixel_formats(&self, config: &Config) -> Vec<u32> {
+        self.surface_attributes(config.id)
+            .into_iter()
+            .filter(|item| item.kind == SURFACE_ATTRIB_PIXEL_FORMAT)
+            .map(|item| item.value.value as u32)
+            .collect()
     }
 
     fn exports(self: &Arc<Self>, format: SurfaceFormat) -> bool {

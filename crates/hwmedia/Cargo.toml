@@ -19,7 +19,7 @@ rustc-args = ["--cfg", "web_sys_unstable_apis"]
 [features]
 default = ["nvidia", "vaapi", "v4l2", "webos", "pipewire"]
 nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
-vaapi = ["dep:libloading"]
+vaapi = ["dep:libloading", "dep:jfifdump", "dep:yuv"]
 v4l2 = []
 webos = ["dep:libloading", "dep:serde_json"]
 pipewire = ["dep:serde_json"]
@@ -140,6 +140,8 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = { version = "0.38", optional = true }
 libc = { version = "0.2", optional = true }
+jfifdump = { version = "0.6", optional = true }
+yuv = { version = "0.8", optional = true }
 kodecs-nvenc = { version = "0.3", optional = true }
 libloading = { version = "0.9", optional = true }
 cudarc = { version = "0.19", optional = true, default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
@@ -166,6 +168,7 @@ features = [
   "VideoColorSpace", "VideoColorSpaceInit", "VideoColorPrimaries", "VideoTransferCharacteristics",
   "VideoMatrixCoefficients", "VideoEncoderBitrateMode", "DomRectReadOnly", "DomRectInit",
   "ImageDecodeOptions", "VideoFrameMetadata",
+  "OffscreenCanvas", "OffscreenCanvasRenderingContext2d",
 ]
 
 [dev-dependencies]
@@ -263,6 +266,10 @@ required-features = ["vaapi"]
 [[test]]
 name = "vaapi_round_trip"
 required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_jpeg"
+required-features = ["vaapi", "conformance"]
 
 [[test]]
 name = "vaapi_ivf"

@@ -1,7 +1,31 @@
 use crate::{NativeFrame, PixelFormat, VideoFrame};
 use wgpu::web_sys;
+use wgpu::web_sys::wasm_bindgen::JsCast;
 
 use super::{plane_view, unsupported, ImportedPlane, Result};
+
+fn copy_source(
+    video: &web_sys::VideoFrame,
+    width: u32,
+    height: u32,
+) -> Result<wgpu::ExternalImageSource> {
+    if !crate::web::is_firefox() {
+        return Ok(wgpu::ExternalImageSource::VideoFrame(
+            <web_sys::VideoFrame as Clone>::clone(video),
+        ));
+    }
+    let failed = |_| unsupported("the browser could not draw the VideoFrame to a canvas");
+    let canvas = web_sys::OffscreenCanvas::new(width, height).map_err(failed)?;
+    let context = canvas
+        .get_context("2d")
+        .map_err(failed)?
+        .ok_or_else(|| unsupported("the browser has no 2d OffscreenCanvas"))?
+        .unchecked_into::<web_sys::OffscreenCanvasRenderingContext2d>();
+    context
+        .draw_image_with_video_frame(video, 0.0, 0.0)
+        .map_err(failed)?;
+    Ok(wgpu::ExternalImageSource::OffscreenCanvas(canvas))
+}
 
 pub(crate) fn import(
     device: &wgpu::Device,
@@ -40,11 +64,10 @@ pub(crate) fn import(
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
+    let source = copy_source(&video, width, height).inspect_err(|_| video.close())?;
     queue.copy_external_image_to_texture(
         &wgpu::CopyExternalImageSourceInfo {
-            source: wgpu::ExternalImageSource::VideoFrame(<web_sys::VideoFrame as Clone>::clone(
-                &video,
-            )),
+            source,
             origin: wgpu::Origin2d::ZERO,
             flip_y: false,
         },

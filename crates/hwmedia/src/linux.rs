@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Backend, Capabilities, ConfigInfo, Direction, EncodeProbe, EncoderCandidate, Error, Media,
+    Backend, Capabilities, ConfigInfo, Direction, EncodeProbe, EncoderCandidate, Error,
+    ImageDecoder, ImageDecoderConfig, ImageEncoder, ImageEncoderConfig, Media,
     PresentedAudioDecoder, PresentedAudioDecoderConfig, PresentedVideoDecoder,
     PresentedVideoDecoderConfig, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder,
     VideoEncoderConfig,
@@ -171,6 +172,16 @@ impl Backend for LinuxBackend {
     fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
         self.pick(Media::Video, Direction::Encode, &config)?
             .open_video_encoder(config)
+    }
+
+    fn open_image_decoder(&self, config: ImageDecoderConfig) -> Result<Box<ImageDecoder>> {
+        self.pick(Media::Image, Direction::Decode, &config)?
+            .open_image_decoder(config)
+    }
+
+    fn open_image_encoder(&self, config: ImageEncoderConfig) -> Result<Box<ImageEncoder>> {
+        self.pick(Media::Image, Direction::Encode, &config)?
+            .open_image_encoder(config)
     }
 
     fn open_presented_video_decoder(

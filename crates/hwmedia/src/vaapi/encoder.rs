@@ -1,19 +1,28 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::{
-    Chunk, Error, Event, FlushId, FrameData, Instance, Layer, PixelFormat, RateControl, Result,
-    SubmitError, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+    Chunk, Error, FrameData, Layer, RateControl, Result, VideoEncoderConfig, VideoEncoderInput,
+    VideoFrame,
 };
 
 use super::bits::{escape, BitWriter};
 use super::caps::*;
 use super::ffi::*;
 use super::probe::Device;
+use super::queue::VaEncode;
 use super::structs::*;
-use super::va::{align16, check, Config, Context, MappedImage, Surface, SurfacePool, NV12};
+use super::va::{
+    align16, check, Config, Context, MappedImage, Surface, SurfaceFormat, SurfacePool, NV12,
+};
 
-const OUTPUT_CAP: usize = 8;
+pub const QP_RANGE: QpRange = QpRange { min: 10, max: 51 };
+
+#[derive(Clone, Copy)]
+pub struct QpRange {
+    pub min: u32,
+    pub max: u32,
+}
+
 const CODED_BUFFER_MARGIN: usize = 1 << 16;
 
 const SLICE_TYPE_P: u8 = 0;
@@ -39,11 +48,6 @@ pub struct H264Encoder {
     frames_since_idr: u32,
     intra_period: u32,
     has_reference: bool,
-    events: VecDeque<Event<Chunk>>,
-    queued: usize,
-    next_flush: u64,
-    failed: Option<Error>,
-    closed: bool,
     packed_headers: bool,
     qp: u32,
     sent_rate: bool,
@@ -255,11 +259,6 @@ impl H264Encoder {
             idr_count: 0,
             frames_since_idr: 0,
             has_reference: false,
-            events: VecDeque::new(),
-            queued: 0,
-            next_flush: 1,
-            failed: None,
-            closed: false,
             packed_headers: true,
             qp,
             sent_rate: false,
@@ -267,22 +266,22 @@ impl H264Encoder {
     }
 
     fn upload(&self, frame: &VideoFrame) -> Result<()> {
-        upload_nv12(
+        upload_frame(
             &self.dev,
             self.input.id,
-            self.cfg.width,
-            self.cfg.height,
+            NV12,
+            (self.cfg.width, self.cfg.height),
             (align16(self.cfg.width), align16(self.cfg.height)),
             frame,
         )
     }
 }
 
-pub fn upload_nv12(
+pub fn upload_frame(
     dev: &Arc<Device>,
     target: VaSurfaceId,
-    width: u32,
-    height: u32,
+    surface: SurfaceFormat,
+    (width, height): (u32, u32),
     coded: (u32, u32),
     frame: &VideoFrame,
 ) -> Result<()> {
@@ -290,13 +289,16 @@ pub fn upload_nv12(
         let FrameData::Cpu { format, planes } = &frame.data else {
             return Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API encoder takes CPU NV12 frames only",
+                "the VA-API encoder takes CPU NV12 or P010 frames only",
             ));
         };
-        if *format != PixelFormat::Nv12 {
+        if *format != surface.pixel {
             return Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API encoder takes NV12 frames only",
+                format!(
+                    "this VA-API encoder takes {:?} frames, not {format:?}",
+                    surface.pixel
+                ),
             ));
         }
         if frame.width != width || frame.height != height {
@@ -305,26 +307,27 @@ pub fn upload_nv12(
                 frame.width, frame.height, width, height
             )));
         }
-        let (w, h) = (frame.width as usize, frame.height as usize);
-        let chroma_w = w.div_ceil(2) * 2;
+        let sample = surface.bytes_per_sample;
+        let (w, h) = (frame.width as usize * sample, frame.height as usize);
+        let chroma_w = (frame.width as usize).div_ceil(2) * 2 * sample;
         let chroma_h = h.div_ceil(2);
         let (luma, luma_stride, chroma, chroma_stride) = match planes.as_slice() {
             [one] => {
                 let stride = one.stride;
                 let split = stride * h;
                 if one.data.len() < split + stride * chroma_h {
-                    return Err(Error::invalid_config("NV12 plane is too small"));
+                    return Err(Error::invalid_config("a frame plane is too small"));
                 }
                 (&one.data[..split], stride, &one.data[split..], stride)
             }
             [y, uv] => (&y.data[..], y.stride, &uv.data[..], uv.stride),
-            _ => return Err(Error::invalid_config("NV12 needs one or two planes")),
+            _ => return Err(Error::invalid_config("the frame needs one or two planes")),
         };
         if luma.len() < luma_stride * h || chroma.len() < chroma_stride * chroma_h {
-            return Err(Error::invalid_config("NV12 plane is too small"));
+            return Err(Error::invalid_config("a frame plane is too small"));
         }
-        let (coded_w, coded_h) = (coded.0 as usize, coded.1 as usize);
-        let mut image = MappedImage::create(dev, NV12, coded_w as u32, coded_h as u32)?;
+        let (coded_w, coded_h) = (coded.0 as usize * sample, coded.1 as usize);
+        let mut image = MappedImage::create(dev, surface, coded.0, coded.1)?;
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
         let uv_offset = image.image.offsets[1] as usize;
@@ -335,8 +338,8 @@ pub fn upload_nv12(
                 let src = &luma[src_row * luma_stride..src_row * luma_stride + w];
                 let dst = &mut out[row * pitch..row * pitch + coded_w];
                 dst[..w].copy_from_slice(src);
-                for px in dst[w..].iter_mut() {
-                    *px = src[w - 1];
+                for px in dst[w..].chunks_mut(sample) {
+                    px.copy_from_slice(&src[w - sample..]);
                 }
             }
             for row in 0..coded_h / 2 {
@@ -346,9 +349,8 @@ pub fn upload_nv12(
                     &mut out[uv_offset + row * uv_pitch..uv_offset + row * uv_pitch + coded_w];
                 let copy = chroma_w.min(coded_w);
                 dst[..copy].copy_from_slice(&src[..copy]);
-                for pair in 0..(coded_w - copy) / 2 {
-                    dst[copy + pair * 2] = src[chroma_w - 2];
-                    dst[copy + pair * 2 + 1] = src[chroma_w - 1];
+                for pair in dst[copy..].chunks_mut(2 * sample) {
+                    pair.copy_from_slice(&src[chroma_w - 2 * sample..]);
                 }
             }
         }
@@ -359,12 +361,12 @@ pub fn upload_nv12(
                 image.image.image_id,
                 0,
                 0,
-                coded_w as u32,
-                coded_h as u32,
+                coded.0,
+                coded.1,
                 0,
                 0,
-                coded_w as u32,
-                coded_h as u32,
+                coded.0,
+                coded.1,
             )
         };
         check(dev, status, "vaPutImage")
@@ -372,7 +374,7 @@ pub fn upload_nv12(
 }
 
 impl H264Encoder {
-    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
+    fn encode_frame(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
         self.upload(&input.frame)?;
         let force_key = input.key_frame || !self.has_reference;
         let periodic = self.intra_period != 0 && self.frames_since_idr >= self.intra_period;
@@ -532,7 +534,7 @@ impl H264Encoder {
     }
 
     fn push_rate_control(&self, buffers: &mut Vec<VaBufferId>) -> Result<()> {
-        push_rate_control(&self.ctx, &self.cfg, self.qp, buffers)
+        push_rate_control(&self.ctx, &self.cfg, self.qp, QP_RANGE, buffers)
     }
 
     fn push_packed(
@@ -597,6 +599,7 @@ pub fn push_rate_control(
     ctx: &Context,
     cfg: &VideoEncoderConfig,
     qp: u32,
+    range: QpRange,
     buffers: &mut Vec<VaBufferId>,
 ) -> Result<()> {
     let mut rc: MiscRateControl = zeroed();
@@ -607,8 +610,8 @@ pub fn push_rate_control(
     };
     rc.window_size = 1000;
     rc.initial_qp = qp;
-    rc.min_qp = 10;
-    rc.max_qp = 51;
+    rc.min_qp = range.min;
+    rc.max_qp = range.max;
     let bytes = misc_buffer(MISC_RATE_CONTROL, &rc);
     buffers.push(ctx.buffer_slice(BUFFER_ENC_MISC, &bytes)?);
     let fr = MiscFrameRate {
@@ -647,93 +650,19 @@ pub fn read_coded(dev: &Device, coded: VaBufferId, out: &mut Vec<u8>) -> Result<
 
 const PACKED_ALL_NEEDED: u32 = 0x1 | 0x2 | 0x4;
 
-impl Instance for H264Encoder {
-    type Input = VideoEncoderInput;
-    type Output = Chunk;
-
-    fn submit(
-        &mut self,
-        input: VideoEncoderInput,
-    ) -> std::result::Result<(), SubmitError<VideoEncoderInput>> {
-        if self.closed {
-            return Err(SubmitError::Failed(
-                Error::invalid_state("the encoder is closed"),
-                input,
-            ));
-        }
-        if let Some(e) = &self.failed {
-            return Err(SubmitError::Failed(e.clone(), input));
-        }
-        if self.queued >= OUTPUT_CAP {
-            return Err(SubmitError::Full(input));
-        }
-        match self.encode(&input) {
-            Ok(chunk) => {
-                self.events.push_back(Event::Output(chunk));
-                self.queued += 1;
-                Ok(())
-            }
-            Err(e) if e.layer == Layer::Api || e.layer == Layer::Backend => {
-                Err(SubmitError::Failed(e, input))
-            }
-            Err(e) => {
-                self.failed = Some(e.clone());
-                self.events.push_back(Event::Error(e));
-                Ok(())
-            }
-        }
+impl VaEncode for H264Encoder {
+    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk> {
+        self.encode_frame(input)
     }
 
-    fn poll(&mut self) -> Option<Event<Chunk>> {
-        if self.closed {
-            return None;
-        }
-        let event = self.events.pop_front()?;
-        if matches!(event, Event::Output(_)) {
-            self.queued = self.queued.saturating_sub(1);
-        }
-        Some(event)
-    }
-
-    fn flush(&mut self) -> Result<FlushId> {
-        if self.closed {
-            return Err(Error::invalid_state("the encoder is closed"));
-        }
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        let id = FlushId(self.next_flush);
-        self.next_flush += 1;
-        self.events.push_back(Event::Flushed(id));
-        Ok(id)
-    }
-
-    fn reset(&mut self) -> Result<()> {
-        if self.closed {
-            return Err(Error::invalid_state("the encoder is closed"));
-        }
-        self.events.clear();
-        self.queued = 0;
-        self.failed = None;
+    fn reset(&mut self) {
         self.has_reference = false;
         self.recon = [None, None];
         self.frame_num = 0;
         self.frames_since_idr = 0;
-        Ok(())
     }
 
-    fn close(&mut self) {
-        if self.closed {
-            return;
-        }
-        self.closed = true;
-        self.events.clear();
+    fn release(&mut self) {
         self.recon = [None, None];
-    }
-}
-
-impl Drop for H264Encoder {
-    fn drop(&mut self) {
-        self.close();
     }
 }
