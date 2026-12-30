@@ -461,6 +461,67 @@ fn android_aac_fixture_decodes() {
 }
 
 #[test]
+fn android_vp8_encoder_conformance() {
+    check_video(Codec::Vp8);
+}
+
+#[test]
+fn android_av1_encoder_conformance() {
+    check_video(Codec::Av1);
+}
+
+#[test]
+fn android_webp_fixture_decodes() {
+    let decoder = hwmedia::android::backend()
+        .open_image_decoder(hwmedia::ImageDecoderConfig {
+            codec: Codec::Webp,
+            output: hwmedia::OutputPreference::Cpu(PixelFormat::Rgba8),
+            allow_not_hardware: true,
+        })
+        .expect("open image decoder");
+    let data = include_bytes!("fixtures/red.webp").to_vec();
+    let images = decode_all(decoder, vec![Chunk::new(data, 0, true)]);
+    assert_eq!(images.len(), 1);
+    assert_eq!((images[0].width, images[0].height), (64, 48));
+    let FrameData::Cpu { planes, .. } = &images[0].data else {
+        panic!("not a CPU image");
+    };
+    let pixel = &planes[0].data[..4];
+    println!("webp: first pixel {pixel:?}");
+    assert!(
+        pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60,
+        "{pixel:?}"
+    );
+}
+
+#[test]
+fn android_encoder_chunks_start_with_the_bitstream_not_the_codec_config() {
+    let subjects: [(Codec, fn(&[u8]) -> bool); 3] = [
+        (Codec::Vp8, |d| d[3..6] == [0x9d, 0x01, 0x2a]),
+        (Codec::Vp9, |d| d[0] & 0xc0 == 0x80),
+        (Codec::Av1, |d| d[..2] == [0x12, 0x00]),
+    ];
+    for (codec, starts_right) in subjects {
+        let mut encoder = hwmedia::android::backend()
+            .open_video_encoder(encoder_config(codec.clone()))
+            .unwrap();
+        let (w, h) = dims(&codec);
+        let mut input = VideoEncoderInput {
+            frame: frame_sized(w, h, 0),
+            key_frame: true,
+        };
+        while let Err(hwmedia::SubmitError::Full(back)) = encoder.submit(input) {
+            input = back;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let id = encoder.flush().unwrap();
+        let chunks = drain_until_flushed(encoder.as_mut(), id);
+        let head = &chunks[0].data[..8];
+        assert!(chunks[0].key && starts_right(head), "{codec}: {head:02x?}");
+    }
+}
+
+#[test]
 fn android_opus_conformance() {
     check_audio(Codec::Opus);
 }
