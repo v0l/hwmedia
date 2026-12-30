@@ -313,6 +313,15 @@ impl Engine {
         let minimum = |cap| session.cap(codec_guid, cap).unwrap_or(0).max(0) as u32;
         let min_width = minimum(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MIN);
         let min_height = minimum(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MIN);
+        if !wide && (config.width % 2 != 0 || config.height % 2 != 0) {
+            return Err(Error::unsupported(
+                crate::Layer::Backend,
+                format!(
+                    "NVENC encodes 4:2:0 in even sizes only, not {}x{}",
+                    config.width, config.height
+                ),
+            ));
+        }
         if config.width < min_width || config.height < min_height {
             return Err(Error::unsupported(
                 crate::Layer::Os,

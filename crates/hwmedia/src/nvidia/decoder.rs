@@ -22,7 +22,7 @@ use kodecs_nvenc::sys::nvcuvid::{
 };
 
 use super::download::{Download, Landed, Request};
-use super::layout::{bytes_per_sample, chroma_plane_rows, chroma_planes, pixel_for, total_rows};
+use super::layout::{chroma_plane_rows, chroma_planes, pixel_for, row_bytes, total_rows};
 use super::probe::{cuvid_chroma, cuvid_codec};
 use super::queue::{Command, Link, Taken, Worker};
 
@@ -332,8 +332,8 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.ChromaFormat = format.chroma_format;
     info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
     info.bitDepthMinus8 = u64::from(format.bit_depth_luma_minus8);
-    info.ulMaxWidth = u64::from(format.coded_width);
-    info.ulMaxHeight = u64::from(format.coded_height);
+    info.ulMaxWidth = info.ulWidth;
+    info.ulMaxHeight = info.ulHeight;
     info.display_area.left = format.display_area.left as i16;
     info.display_area.top = format.display_area.top as i16;
     info.display_area.right = (format.display_area.left + target_width as i32) as i16;
@@ -370,7 +370,7 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         pixel,
     });
     if !ctx.native {
-        let row_bytes = width as usize * bytes_per_sample(pixel);
+        let row_bytes = row_bytes(pixel, width);
         let rows = total_rows(pixel, height as usize);
         match Download::new(&ctx.context, row_bytes * rows) {
             Ok(download) => ctx.download = Some(download),
@@ -456,7 +456,7 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoF
             "cuvidMapVideoFrame64 failed",
         ));
     }
-    let row_bytes = width as usize * bytes_per_sample(pixel);
+    let row_bytes = row_bytes(pixel, width);
     if ctx.native {
         let handle = ctx
             .handle
@@ -639,6 +639,23 @@ fn config_headers(config: &VideoDecoderConfig) -> Vec<Vec<u8>> {
     out
 }
 
+fn odd_vp8_size(codec: cudaVideoCodec, frame: &[u8]) -> Option<Error> {
+    let &[tag, _, _, 0x9d, 0x01, 0x2a, w0, w1, h0, h1, ..] = frame else {
+        return None;
+    };
+    if codec != cudaVideoCodec::cudaVideoCodec_VP8 || tag & 1 != 0 {
+        return None;
+    }
+    let width = u16::from_le_bytes([w0, w1]) & 0x3fff;
+    let height = u16::from_le_bytes([h0, h1]) & 0x3fff;
+    (width % 2 != 0 || height % 2 != 0).then(|| {
+        Error::unsupported(
+            Layer::Os,
+            format!("NVDEC decodes VP8 in even sizes only, the stream is {width}x{height}"),
+        )
+    })
+}
+
 fn run(
     api: &'static Api,
     context: Arc<CudaContext>,
@@ -707,6 +724,11 @@ fn run(
                 }
                 let p = pipeline.as_mut().expect("pipeline was just made");
                 p.ctx.generation = generation;
+                if let Some(e) = odd_vp8_size(codec, &chunk.data) {
+                    failed = true;
+                    link.emit(generation, Event::Error(e));
+                    continue;
+                }
                 submitted += 1;
                 let flags = CUvideopacketflags::CUVID_PKT_TIMESTAMP as u32;
                 if let Err(e) = p.feed(&chunk.data, chunk.pts_us, flags) {

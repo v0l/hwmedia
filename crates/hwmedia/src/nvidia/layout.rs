@@ -17,6 +17,14 @@ pub(crate) fn bytes_per_sample(pixel: PixelFormat) -> usize {
     }
 }
 
+pub(crate) fn row_bytes(pixel: PixelFormat, width: u32) -> usize {
+    let width = match pixel {
+        PixelFormat::I444 | PixelFormat::I444P16 => width as usize,
+        _ => (width as usize).next_multiple_of(2),
+    };
+    width * bytes_per_sample(pixel)
+}
+
 pub(crate) fn chroma_planes(pixel: PixelFormat) -> usize {
     match pixel {
         PixelFormat::I444 | PixelFormat::I444P16 => 2,
