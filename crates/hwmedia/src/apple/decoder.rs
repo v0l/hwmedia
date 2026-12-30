@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    Chunk, Codec, ColorSpace, Error, Event, FlushId, Instance, OutputFormat, OutputPreference,
-    Packaging, PixelFormat, Result, SideData, SubmitError, VideoDecoderConfig, VideoFrame,
+    Chunk, Codec, ColorSpace, Error, ErrorKind, Event, FlushId, Instance, Layer, OutputFormat,
+    OutputPreference, Packaging, PixelFormat, Result, SideData, SubmitError, VideoDecoderConfig,
+    VideoFrame,
 };
 use objc2_core_foundation::{CFBoolean, CFData, CFRetained, CFString, CFType};
 use objc2_core_media::{
@@ -278,6 +279,19 @@ fn describe_plain_video(
     Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
+fn refused_at_create(mut error: Error) -> Error {
+    const UNSUPPORTED_DATA_FORMAT: i64 = -12910;
+    const DECODER_MALFUNCTION: i64 = -12911;
+    if matches!(
+        error.kind,
+        ErrorKind::Platform(UNSUPPORTED_DATA_FORMAT | DECODER_MALFUNCTION)
+    ) {
+        error.kind = ErrorKind::Unsupported;
+        error.layer = Layer::Capability;
+    }
+    error
+}
+
 pub(crate) fn create_session(
     description: &CMFormatDescription,
     context: *mut c_void,
@@ -328,7 +342,7 @@ pub(crate) fn create_session(
             out_ptr(&mut raw),
         )
     };
-    check("VTDecompressionSessionCreate", status)?;
+    check("VTDecompressionSessionCreate", status).map_err(refused_at_create)?;
     let raw =
         NonNull::new(raw).ok_or_else(|| Error::invalid_state("decompression session was null"))?;
     let session: CFRetained<VTDecompressionSession> = unsafe { CFRetained::from_raw(raw) };

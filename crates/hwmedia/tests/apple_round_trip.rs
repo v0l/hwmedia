@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use std::time::{Duration, Instant};
 
@@ -14,11 +14,15 @@ const H: u32 = 240;
 const STEP_US: i64 = 33_333;
 
 fn frame(index: i64, format: PixelFormat) -> VideoFrame {
+    sized_frame(W, H, index, format)
+}
+
+fn sized_frame(width: u32, height: u32, index: i64, format: PixelFormat) -> VideoFrame {
     let bytes = if format == PixelFormat::P010 { 2 } else { 1 };
-    let stride = W as usize * bytes;
-    let mut luma = vec![0u8; stride * H as usize];
-    for y in 0..H as usize {
-        for x in 0..W as usize {
+    let stride = width as usize * bytes;
+    let mut luma = vec![0u8; stride * height as usize];
+    for y in 0..height as usize {
+        for x in 0..width as usize {
             let v = ((x as i64 * 3 + y as i64 + index * 7) % 200 + 20) as u16;
             if bytes == 2 {
                 let sample = v << 6;
@@ -29,7 +33,7 @@ fn frame(index: i64, format: PixelFormat) -> VideoFrame {
             }
         }
     }
-    let chroma = vec![128u8; stride * H as usize / 2];
+    let chroma = vec![128u8; stride * height as usize / 2];
     let chroma = if bytes == 2 {
         chroma.chunks(2).flat_map(|_| [0x00, 0x80]).collect()
     } else {
@@ -38,8 +42,8 @@ fn frame(index: i64, format: PixelFormat) -> VideoFrame {
     let mut data = luma;
     data.extend(chroma);
     VideoFrame {
-        width: W,
-        height: H,
+        width,
+        height,
         pts_us: index * STEP_US,
         duration_us: Some(STEP_US),
         color: Default::default(),
@@ -224,6 +228,10 @@ fn hevc_b_frames_come_out_in_presentation_order() {
 
 #[test]
 fn length_prefixed_packaging_round_trips() {
+    if !available(&Codec::H264) {
+        println!("skipped h264");
+        return;
+    }
     let chunks = encode(Codec::H264, 8, Packaging::LengthPrefixed, false, 12);
     let frames = decode(
         Codec::H264,
@@ -237,6 +245,10 @@ fn length_prefixed_packaging_round_trips() {
 
 #[test]
 fn native_frames_are_io_surface_backed_and_outlive_the_decoder() {
+    if !available(&Codec::H264) {
+        println!("skipped h264");
+        return;
+    }
     let chunks = encode(Codec::H264, 8, Packaging::AnnexB, false, 6);
     let frames = decode(
         Codec::H264,
@@ -262,6 +274,10 @@ fn native_frames_are_io_surface_backed_and_outlive_the_decoder() {
 
 #[test]
 fn native_frame_can_feed_the_encoder_without_a_copy() {
+    if !available(&Codec::H264) {
+        println!("skipped h264");
+        return;
+    }
     let chunks = encode(Codec::H264, 8, Packaging::AnnexB, false, 4);
     let frames = decode(
         Codec::H264,
@@ -537,6 +553,10 @@ fn av1_is_refused_when_the_probe_lists_nothing() {
 
 #[test]
 fn reset_then_new_key_chunk_decodes_again() {
+    if !available(&Codec::H264) {
+        println!("skipped h264");
+        return;
+    }
     let chunks = encode(Codec::H264, 8, Packaging::AnnexB, false, 8);
     let b = backend();
     let mut dec = b
@@ -566,4 +586,72 @@ fn reset_then_new_key_chunk_decodes_again() {
     let id = dec.flush().unwrap();
     let out = drain(dec.as_mut(), id);
     assert!(out.len() >= 8);
+}
+
+#[test]
+fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
+    let shapes = [
+        (Codec::H264, 8, [(4096, 4096), (2160, 3840), (2304, 4096)]),
+        (Codec::Hevc, 10, [(8192, 8192), (4320, 7680), (4096, 4112)]),
+        (Codec::Hevc, 8, [(8192, 8192), (4320, 7680), (4096, 4112)]),
+    ];
+    for (codec, depth, sizes) in shapes {
+        if !available(&codec) {
+            println!("skipped {codec}");
+            continue;
+        }
+        let format = if depth == 10 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        };
+        for (width, height) in sizes {
+            let mut enc = backend()
+                .open_video_encoder(VideoEncoderConfig {
+                    width,
+                    height,
+                    ..encoder_config(codec.clone(), depth, Packaging::AnnexB)
+                })
+                .unwrap_or_else(|e| panic!("{codec} encode {width}x{height}: {e}"));
+            enc.submit(VideoEncoderInput {
+                frame: sized_frame(width, height, 0, format),
+                key_frame: true,
+            })
+            .map_err(|_| "refused")
+            .unwrap();
+            let id = enc.flush().unwrap();
+            let chunks = drain(enc.as_mut(), id);
+            let mut dec = backend()
+                .open_video_decoder(VideoDecoderConfig {
+                    codec: codec.clone(),
+                    width,
+                    height,
+                    bit_depth: depth,
+                    ..Default::default()
+                })
+                .unwrap_or_else(|e| panic!("{codec} decode {width}x{height}: {e}"));
+            for chunk in chunks {
+                dec.submit(chunk).map_err(|_| "refused").unwrap();
+            }
+            let id = dec.flush().unwrap();
+            let frames = drain(dec.as_mut(), id);
+            assert_eq!(frames.len(), 1, "{codec} {width}x{height}");
+            assert_eq!((frames[0].width, frames[0].height), (width, height));
+        }
+    }
+}
+
+#[test]
+fn a_size_videotoolbox_has_no_hardware_session_for_is_unsupported() {
+    let opened = backend().open_video_decoder(VideoDecoderConfig {
+        codec: Codec::ProRes,
+        width: 64,
+        height: 64,
+        ..Default::default()
+    });
+    let error = match opened {
+        Err(e) => e,
+        Ok(_) => panic!("a 64x64 ProRes session opened"),
+    };
+    assert_eq!(error.kind, hwmedia::ErrorKind::Unsupported, "{error}");
 }

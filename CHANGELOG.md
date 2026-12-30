@@ -6,10 +6,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
-- The `linux_probe` example also decodes and encodes files through VA-API. It lives in the repository only.
+- The `linux_probe` example is now `codec_probe`. It decodes and encodes files through VA-API on Linux and the platform backend elsewhere. It lives in the repository only.
 
 ### Fixed
 
+- VideoToolbox offers the square and portrait sizes the hardware takes (H.264 to 4096x4096, HEVC to 8192x8192 on M1), not only 16:9 ones.
+- VideoToolbox answers `Unsupported`, not a platform error, for a stream or size it has no hardware decoder session for.
+- Importing a P010 frame into a Metal device without `TEXTURE_FORMAT_16BIT_NORM` answers `Unsupported` instead of panicking.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 

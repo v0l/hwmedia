@@ -132,6 +132,94 @@ fn png_round_trip(image: hwmedia::ImageData) -> hwmedia::ImageData {
     pump(decoder.as_mut())
 }
 
+#[test]
+fn every_picture_size_round_trips_in_every_codec_that_encodes() {
+    let backend = hwmedia::apple::backend();
+    let sizes = [
+        (1, 1),
+        (3, 5),
+        (321, 243),
+        (4032, 3024),
+        (8192, 8192),
+        (16_384, 64),
+    ];
+    let mut failures = Vec::new();
+    for codec in [Codec::Jpeg, Codec::Png, Codec::Heic, Codec::Avif] {
+        if backend
+            .capabilities()
+            .find(Media::Image, Direction::Encode, &codec)
+            .is_empty()
+        {
+            println!("{codec}: no encoder");
+            continue;
+        }
+        for (width, height) in sizes {
+            let case = format!("{codec} {width}x{height}");
+            let mut encoder = backend
+                .open_image_encoder(hwmedia::ImageEncoderConfig {
+                    codec: codec.clone(),
+                    width,
+                    height,
+                    quality: 90,
+                    allow_not_hardware: true,
+                })
+                .unwrap();
+            if let Err(e) = encoder.submit(hwmedia::conformance::gradient_rgba(width, height)) {
+                failures.push(format!("{case}: submit {}", refusal(e)));
+                continue;
+            }
+            let chunk = match settle(encoder.as_mut()) {
+                Ok(c) => c,
+                Err(e) => {
+                    println!("{case}: encode {:?} {e}", e.kind);
+                    if e.kind != hwmedia::ErrorKind::Unsupported {
+                        failures.push(format!("{case}: encode {e}"));
+                    }
+                    continue;
+                }
+            };
+            let mut decoder = backend
+                .open_image_decoder(hwmedia::ImageDecoderConfig {
+                    codec: codec.clone(),
+                    output: hwmedia::OutputPreference::Cpu(hwmedia::PixelFormat::Rgba8),
+                    allow_not_hardware: true,
+                })
+                .unwrap();
+            if let Err(e) = decoder.submit(chunk) {
+                failures.push(format!("{case}: submit {}", refusal(e)));
+                continue;
+            }
+            match settle(decoder.as_mut()) {
+                Ok(out) if (out.width, out.height) == (width, height) => println!("{case}: ok"),
+                Ok(out) => failures.push(format!("{case}: got {}x{}", out.width, out.height)),
+                Err(e) => failures.push(format!("{case}: decode {e}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn refusal<I>(error: hwmedia::SubmitError<I>) -> String {
+    match error {
+        hwmedia::SubmitError::Full(_) => "full".into(),
+        hwmedia::SubmitError::Failed(e, _) => e.to_string(),
+    }
+}
+
+fn settle<I, O>(
+    inst: &mut dyn hwmedia::Instance<Input = I, Output = O>,
+) -> Result<O, hwmedia::Error> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        match inst.poll() {
+            Some(hwmedia::Event::Output(o)) => return Ok(o),
+            Some(hwmedia::Event::Error(e)) => return Err(e),
+            _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    panic!("no output");
+}
+
 fn pixels(image: &hwmedia::ImageData) -> Vec<u8> {
     match &image.data {
         hwmedia::FrameData::Cpu { planes, .. } => planes[0].data.clone(),

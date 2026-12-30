@@ -1,24 +1,37 @@
-#[cfg(target_os = "linux")]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../tests/support/streams.rs"]
 mod streams;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_arch = "wasm32"))]
 mod cli {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
     use hwmedia::{
         Backend, Chunk, Codec, Error, ErrorKind, Event, FrameData, Instance, OutputPreference,
-        PixelFormat, Plane, SubmitError, VaapiBackend, VideoDecoderConfig, VideoEncoderConfig,
-        VideoEncoderInput, VideoFrame,
+        PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
+        VideoFrame,
     };
 
     use super::streams;
 
-    const USAGE: &str = "usage: linux_probe
-       linux_probe decode h264|hevc|vp9|av1 WIDTH HEIGHT nv12|p010|native INPUT [OUTPUT.yuv]
-       linux_probe encode h264|hevc WIDTH HEIGHT INPUT.nv12 OUTPUT
-h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is IVF";
+    const USAGE: &str = "usage: codec_probe
+       codec_probe decode h264|hevc|vp9|av1|prores WIDTH HEIGHT nv12|p010|native INPUT [OUTPUT.yuv]
+       codec_probe encode h264|hevc|prores WIDTH HEIGHT nv12|p010 INPUT.yuv OUTPUT
+h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is IVF,
+prores input is frames back to back. p010 implies 10 bit.";
+
+    #[cfg(all(target_os = "linux", feature = "vaapi"))]
+    fn backend() -> std::sync::Arc<dyn Backend> {
+        let backend = hwmedia::VaapiBackend::probe();
+        println!("{}", backend.status());
+        std::sync::Arc::new(backend)
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "vaapi")))]
+    fn backend() -> std::sync::Arc<dyn Backend> {
+        hwmedia::backend()
+    }
 
     const STALL: Duration = Duration::from_secs(10);
 
@@ -66,11 +79,10 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
     }
 
     fn run(args: &[&str]) -> Result<(), Failure> {
-        let backend = VaapiBackend::probe();
-        println!("{}", backend.status());
+        let backend = backend();
         match args {
             [] => {
-                probe(&backend);
+                probe(&*backend);
                 Ok(())
             }
             ["decode", codec, width, height, delivery, input, output @ ..] if output.len() <= 1 => {
@@ -78,17 +90,17 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
                     codec: parse_codec(codec)?,
                     width: number(width)?,
                     height: number(height)?,
+                    bit_depth: if *delivery == "p010" { 10 } else { 8 },
                     output: match *delivery {
-                        "nv12" => OutputPreference::Cpu(PixelFormat::Nv12),
-                        "p010" => OutputPreference::Cpu(PixelFormat::P010),
                         "native" => OutputPreference::Native,
-                        _ => return Err(Failure::Usage),
+                        other => OutputPreference::Cpu(pixel_format(other)?),
                     },
                     ..Default::default()
                 };
-                decode(&backend, config, input, output.first().copied())
+                decode(&*backend, config, input, output.first().copied())
             }
-            ["encode", codec, width, height, input, output] => {
+            ["encode", codec, width, height, format, input, output] => {
+                let format = pixel_format(format)?;
                 let config = VideoEncoderConfig {
                     codec: parse_codec(codec)?,
                     width: number(width)?,
@@ -98,9 +110,10 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
                     bitrate_bps: number(width)?
                         .saturating_mul(number(height)?)
                         .saturating_mul(6),
+                    bit_depth: if format == PixelFormat::P010 { 10 } else { 8 },
                     ..Default::default()
                 };
-                encode(&backend, config, input, output)
+                encode(&*backend, config, format, input, output)
             }
             _ => Err(Failure::Usage),
         }
@@ -110,17 +123,26 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
         text.parse().map_err(|_| Failure::Usage)
     }
 
+    fn pixel_format(text: &str) -> Result<PixelFormat, Failure> {
+        match text {
+            "nv12" => Ok(PixelFormat::Nv12),
+            "p010" => Ok(PixelFormat::P010),
+            _ => Err(Failure::Usage),
+        }
+    }
+
     fn parse_codec(text: &str) -> Result<Codec, Failure> {
         match text {
             "h264" => Ok(Codec::H264),
             "hevc" => Ok(Codec::Hevc),
             "vp9" => Ok(Codec::Vp9),
             "av1" => Ok(Codec::Av1),
+            "prores" => Ok(Codec::ProRes),
             _ => Err(Failure::Usage),
         }
     }
 
-    fn probe(backend: &VaapiBackend) {
+    fn probe(backend: &dyn Backend) {
         let capabilities = backend.capabilities();
         print!("{}", capabilities.table());
         for e in capabilities.entries {
@@ -183,12 +205,24 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
         match codec {
             Codec::H264 => streams::annex_b_units(data, |h| h & 0x1f == 9, 1),
             Codec::Hevc => streams::annex_b_units(data, |h| (h >> 1) & 0x3f == 35, 2),
+            Codec::ProRes => prores_frames(data),
             _ => streams::ivf_units(data),
         }
     }
 
+    fn prores_frames(mut data: &[u8]) -> Vec<Chunk> {
+        let mut out = Vec::new();
+        while let Some(size) = data.first_chunk::<4>() {
+            let size = (u32::from_be_bytes(*size) as usize).clamp(4, data.len());
+            let pts = out.len() as i64 * streams::FRAME_US;
+            out.push(Chunk::new(data[..size].to_vec(), pts, true));
+            data = &data[size..];
+        }
+        out
+    }
+
     fn decode(
-        backend: &VaapiBackend,
+        backend: &dyn Backend,
         config: VideoDecoderConfig,
         input: &str,
         path: Option<&str>,
@@ -207,8 +241,17 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
                 FrameData::Cpu { format, planes } => {
                     shape += &format!("{format:?}");
                     if let Some(file) = &mut file {
-                        for plane in planes {
-                            file.write_all(&plane.data)?;
+                        let sample = if *format == PixelFormat::P010 { 2 } else { 1 };
+                        let (width, height) = (frame.width as usize, frame.height as usize);
+                        for (n, plane) in planes.iter().enumerate() {
+                            let (row, rows) = if n == 0 {
+                                (width * sample, height)
+                            } else {
+                                (width.div_ceil(2) * 2 * sample, height.div_ceil(2))
+                            };
+                            for line in plane.data.chunks(plane.stride).take(rows) {
+                                file.write_all(&line[..row])?;
+                            }
                         }
                     }
                 }
@@ -232,15 +275,18 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
     }
 
     fn encode(
-        backend: &VaapiBackend,
+        backend: &dyn Backend,
         config: VideoEncoderConfig,
+        format: PixelFormat,
         input: &str,
         output: &str,
     ) -> Result<(), Failure> {
         let (width, height) = (config.width, config.height);
         let raw = std::fs::read(input)?;
-        let luma = width as usize * height as usize;
-        let size = luma + width.div_ceil(2) as usize * 2 * height.div_ceil(2) as usize;
+        let sample = if format == PixelFormat::P010 { 2 } else { 1 };
+        let stride = width as usize * sample;
+        let luma = stride * height as usize;
+        let size = luma + width.div_ceil(2) as usize * 2 * sample * height.div_ceil(2) as usize;
         let mut encoder = backend.open_video_encoder(config)?;
         let mut file = std::fs::File::create(output)?;
         let (mut chunks, mut bytes) = (0, 0);
@@ -255,10 +301,10 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
                     color: Default::default(),
                     hdr: None,
                     data: FrameData::Cpu {
-                        format: PixelFormat::Nv12,
+                        format,
                         planes: vec![Plane {
                             data: data.to_vec(),
-                            stride: width as usize,
+                            stride,
                         }],
                     },
                 },
@@ -279,10 +325,10 @@ h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     cli::main();
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_arch = "wasm32")]
 fn main() {}

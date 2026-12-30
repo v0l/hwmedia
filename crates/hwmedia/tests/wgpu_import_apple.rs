@@ -1,8 +1,14 @@
 #![cfg(all(feature = "wgpu", any(target_os = "macos", target_os = "ios")))]
 
+#[path = "support/streams.rs"]
+mod streams;
+
+use std::time::{Duration, Instant};
+
 use hwmedia::wgpu_import::read_frame;
 use hwmedia::{
-    import_to_wgpu, ErrorKind, FrameData, NativeFrame, NativeKind, PixelFormat, Plane, VideoFrame,
+    import_to_wgpu, Codec, Direction, ErrorKind, Event, FrameData, Media, NativeFrame, NativeKind,
+    OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 const W: usize = 320;
@@ -54,6 +60,10 @@ fn frame_of(native: NativeFrame) -> VideoFrame {
 }
 
 fn metal_device() -> (wgpu::Device, wgpu::Queue) {
+    metal_device_with(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+}
+
+fn metal_device_with(required_features: wgpu::Features) -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -62,7 +72,12 @@ fn metal_device() -> (wgpu::Device, wgpu::Queue) {
     .expect("Metal adapter");
     assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
     println!("adapter {}", adapter.get_info().name);
-    pollster::block_on(adapter.request_device(&Default::default())).expect("device")
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features,
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .expect("device")
 }
 
 fn assert_planes_match(planes: &[Plane]) {
@@ -92,6 +107,121 @@ fn io_surface_backed_frame_imports_into_metal_and_reads_back_the_pattern() {
     assert_eq!(imported.format, PixelFormat::Nv12);
     let planes = read_frame(&device, &queue, &imported).expect("read back");
     assert_planes_match(&planes);
+}
+
+fn hardware_decodes(codec: &Codec) -> bool {
+    let found = !hwmedia::apple::backend()
+        .capabilities()
+        .find(Media::Video, Direction::Decode, codec)
+        .is_empty();
+    if !found {
+        println!("skipped: no hardware {codec} decode");
+    }
+    found
+}
+
+fn decoded(codec: Codec, depth: u8, output: OutputPreference) -> Vec<VideoFrame> {
+    let mut decoder = hwmedia::apple::backend()
+        .open_video_decoder(VideoDecoderConfig {
+            codec: codec.clone(),
+            width: streams::WIDTH,
+            height: streams::HEIGHT,
+            bit_depth: depth,
+            output,
+            ..Default::default()
+        })
+        .expect("open decoder");
+    let mut chunks = if depth == 10 {
+        streams::hevc_units(include_bytes!("fixtures/hevc_10.h265"), streams::FRAME_US)
+    } else {
+        streams::chunks(&codec)
+    };
+    chunks.reverse();
+    let mut frames = Vec::new();
+    let mut flushed = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "flush never arrived");
+        match chunks.pop() {
+            Some(chunk) => {
+                if let Err(refused) = decoder.submit(chunk) {
+                    assert!(matches!(refused, SubmitError::Full(_)), "{codec} refused");
+                    chunks.push(refused.into_input());
+                }
+            }
+            None if flushed.is_none() => flushed = Some(decoder.flush().expect("flush")),
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+        match decoder.poll() {
+            Some(Event::Output(frame)) => frames.push(frame),
+            Some(Event::Flushed(id)) if Some(id) == flushed => return frames,
+            Some(Event::Error(e)) => panic!("{e}"),
+            _ => {}
+        }
+    }
+}
+
+fn tight(planes: &[Plane], width: usize, height: usize, sample: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (n, plane) in planes.iter().enumerate() {
+        let (row, rows) = if n == 0 {
+            (width * sample, height)
+        } else {
+            (width.div_ceil(2) * 2 * sample, height.div_ceil(2))
+        };
+        for line in plane.data.chunks(plane.stride).take(rows) {
+            out.extend_from_slice(&line[..row]);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_decoded_codec_and_depth_imports_into_metal_with_the_decoders_pixels() {
+    if !hardware_decodes(&Codec::Hevc) {
+        return;
+    }
+    let (device, queue) = metal_device();
+    let cases = [
+        (Codec::H264, 8, PixelFormat::Nv12),
+        (Codec::Hevc, 8, PixelFormat::Nv12),
+        (Codec::Hevc, 10, PixelFormat::P010),
+    ];
+    for (codec, depth, format) in cases {
+        let sample = if format == PixelFormat::P010 { 2 } else { 1 };
+        let cpu = decoded(codec.clone(), depth, OutputPreference::Cpu(format));
+        let native = decoded(codec.clone(), depth, OutputPreference::Native);
+        assert!(!cpu.is_empty(), "{codec} {depth}");
+        assert_eq!(cpu.len(), native.len(), "{codec} {depth}");
+        for (want, got) in cpu.iter().zip(&native) {
+            let (width, height) = (want.width as usize, want.height as usize);
+            let FrameData::Cpu { planes, .. } = &want.data else {
+                panic!("wanted a CPU frame");
+            };
+            let imported = import_to_wgpu(&device, got).expect("import");
+            assert_eq!(imported.format, format, "{codec} {depth}");
+            let read = read_frame(&device, &queue, &imported).expect("read back");
+            assert!(
+                tight(&read, width, height, sample) == tight(planes, width, height, sample),
+                "{codec} {depth} pixels differ at pts {}",
+                want.pts_us
+            );
+        }
+    }
+}
+
+#[test]
+fn a_p010_frame_on_a_device_without_16_bit_textures_is_refused() {
+    if !hardware_decodes(&Codec::Hevc) {
+        return;
+    }
+    let (device, _queue) = metal_device_with(wgpu::Features::empty());
+    let native = decoded(Codec::Hevc, 10, OutputPreference::Native);
+    let error = match import_to_wgpu(&device, &native[0]) {
+        Err(e) => e,
+        Ok(_) => panic!("a P010 frame imported"),
+    };
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
 }
 
 #[test]
