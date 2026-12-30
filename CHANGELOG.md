@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- JPEG image decode and encode through VA-API. Decode covers baseline 4:2:0, 4:2:2, 4:4:0, 4:4:4, 4:1:1 and greyscale to Rgba8 or Nv12; progressive is `Unsupported`. Encode writes baseline 4:2:0 from Rgba8 or Nv12. Nv12 output is BT.601 full range.
+
 ### Fixed
 
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.

@@ -44,6 +44,19 @@ pub const MISC_HRD: u32 = 5;
 
 pub const FOURCC_NV12: u32 = 0x3231_564E;
 pub const FOURCC_P010: u32 = 0x3031_3050;
+pub const FOURCC_I420: u32 = 0x3032_3449;
+pub const FOURCC_IMC3: u32 = 0x3343_4D49;
+pub const FOURCC_Y800: u32 = 0x3030_3859;
+pub const FOURCC_400P: u32 = 0x5030_3034;
+pub const FOURCC_YUY2: u32 = 0x3259_5559;
+pub const FOURCC_422H: u32 = 0x4832_3234;
+pub const FOURCC_422V: u32 = 0x5632_3234;
+pub const FOURCC_444P: u32 = 0x5034_3434;
+pub const FOURCC_411P: u32 = 0x5031_3134;
+pub const BUFFER_Q_MATRIX: u32 = 11;
+pub const BUFFER_HUFFMAN_TABLE: u32 = 12;
+pub const PACKED_RAW_DATA: u32 = 4;
+pub const PACKED_RAW_DATA_ATTRIB: u32 = 0x10;
 pub const EXPORT_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 pub const EXPORT_READ_ONLY: u32 = 0x0001;
 pub const EXPORT_COMPOSED_LAYERS: u32 = 0x0008;
@@ -209,6 +222,7 @@ type RenderPicture =
     unsafe extern "C" fn(VaDisplay, VaContextId, *mut VaBufferId, c_int) -> VaStatus;
 type EndPicture = unsafe extern "C" fn(VaDisplay, VaContextId) -> VaStatus;
 type SyncSurface = unsafe extern "C" fn(VaDisplay, VaSurfaceId) -> VaStatus;
+type DeriveImage = unsafe extern "C" fn(VaDisplay, VaSurfaceId, *mut Image) -> VaStatus;
 type CreateImage =
     unsafe extern "C" fn(VaDisplay, *mut ImageFormat, c_int, c_int, *mut Image) -> VaStatus;
 type DestroyImage = unsafe extern "C" fn(VaDisplay, VaImageId) -> VaStatus;
@@ -264,6 +278,7 @@ pub struct Va {
     pub end_picture: EndPicture,
     pub sync_surface: SyncSurface,
     pub create_image: CreateImage,
+    pub derive_image: DeriveImage,
     pub destroy_image: DestroyImage,
     pub get_image: GetImage,
     pub put_image: PutImage,
@@ -318,6 +333,7 @@ impl Va {
             end_picture: sym!(va, b"vaEndPicture\0"),
             sync_surface: sym!(va, b"vaSyncSurface\0"),
             create_image: sym!(va, b"vaCreateImage\0"),
+            derive_image: sym!(va, b"vaDeriveImage\0"),
             destroy_image: sym!(va, b"vaDestroyImage\0"),
             get_image: sym!(va, b"vaGetImage\0"),
             put_image: sym!(va, b"vaPutImage\0"),

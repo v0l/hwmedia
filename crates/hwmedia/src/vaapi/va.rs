@@ -417,6 +417,26 @@ impl<'a> MappedImage<'a> {
         })
     }
 
+    pub fn of_surface(dev: &'a Device, format: SurfaceFormat, surface: &Surface) -> Result<Self> {
+        let mut image: Image = unsafe { std::mem::zeroed() };
+        let status = unsafe { (dev.va.derive_image)(dev.display, surface.id, &mut image) };
+        check(dev, status, "vaDeriveImage")?;
+        let mut data: *mut c_void = std::ptr::null_mut();
+        let status = unsafe { (dev.va.map_buffer)(dev.display, image.buf, &mut data) };
+        if let Err(e) = check(dev, status, "vaMapBuffer") {
+            unsafe { (dev.va.destroy_image)(dev.display, image.image_id) };
+            return Err(e);
+        }
+        if image.format.fourcc == 0 {
+            image.format.fourcc = format.fourcc;
+        }
+        Ok(MappedImage {
+            dev,
+            image,
+            data: data as *mut u8,
+        })
+    }
+
     pub fn bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.data, self.image.data_size as usize) }
     }

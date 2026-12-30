@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hwmedia::conformance::{run_skipping, RealStreams, Subject};
+use hwmedia::conformance::{run_images, run_skipping, ImageSubject, RealStreams, Subject};
 use hwmedia::VaapiBackend;
 use hwmedia::{
     Backend, Chunk, Codec, Direction, Event, FrameData, Media, PixelFormat, Plane, RateControl,
@@ -186,6 +186,26 @@ fn check(codec: Codec) {
         println!("{line}");
     }
     assert!(report.passed());
+}
+
+#[test]
+fn vaapi_jpeg_image_conformance() {
+    if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
+        println!("skipped: set HWMEDIA_VAAPI_TESTS=1 on a machine with a VA-API device");
+        return;
+    }
+    let report = run_images(&ImageSubject {
+        name: "vaapi jpeg".into(),
+        factory: Box::new(hwmedia::vaapi::backend),
+        codec: Codec::Jpeg,
+        allow_not_hardware: false,
+        verify_pixels: true,
+        unsupported_codec: Codec::Heic,
+    });
+    for line in report.lines() {
+        println!("{line}");
+    }
+    assert!(report.passed(), "{:?}", report.lines());
 }
 
 #[test]

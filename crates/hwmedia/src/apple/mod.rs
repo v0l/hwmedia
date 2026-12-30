@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::Backend;
 
-pub mod convert;
+pub use crate::convert;
 pub mod image_probe;
 pub mod pipeline;
 

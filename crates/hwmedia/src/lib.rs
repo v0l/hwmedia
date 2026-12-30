@@ -2,6 +2,8 @@ mod backend;
 mod caps;
 mod codec;
 mod config;
+#[doc(hidden)]
+pub mod convert;
 mod device;
 mod encoder_probe;
 mod error;

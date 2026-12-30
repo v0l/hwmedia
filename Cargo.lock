@@ -354,6 +354,7 @@ dependencies = [
  "ash",
  "cudarc",
  "env_logger",
+ "jfifdump",
  "jni",
  "js-sys",
  "kodecs-nvenc",
@@ -380,6 +381,7 @@ dependencies = [
  "web-sys",
  "wgpu",
  "windows",
+ "yuv",
 ]
 
 [[package]]
@@ -397,6 +399,12 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jfifdump"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68cf72bc7b75b6615ffd06bfe6840f3c57e7e4ea615558a2a452f458ebf5551e"
 
 [[package]]
 name = "jni"
@@ -1668,6 +1676,15 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "yuv"
+version = "0.8.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e26498f3b7af1165e444bc9e96dd1878218e8803852c845d9db6ece517efcdd"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "zerocopy"

@@ -240,6 +240,98 @@ pub struct PackedHeaderParameter {
     pub reserved: [u32; PADDING_LOW],
 }
 
+pub const ENC_JPEG_HUFFMAN: u32 = 1 << 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureParameterJpeg {
+    pub picture_width: u16,
+    pub picture_height: u16,
+    pub components: [[u8; 4]; 255],
+    pub num_components: u8,
+    pub color_space: u8,
+    pub rotation: u32,
+    pub crop_rectangle: [u16; 4],
+    pub reserved: [u32; PADDING_MEDIUM - 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IqMatrixJpeg {
+    pub load_quantiser_table: [u8; 4],
+    pub quantiser_table: [[u8; 64]; 4],
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HuffmanJpeg {
+    pub num_dc_codes: [u8; 16],
+    pub dc_values: [u8; 12],
+    pub num_ac_codes: [u8; 16],
+    pub ac_values: [u8; 162],
+    pub pad: [u8; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HuffmanTableJpeg {
+    pub load_huffman_table: [u8; 2],
+    pub huffman_table: [HuffmanJpeg; 2],
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SliceParameterJpeg {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub slice_horizontal_position: u32,
+    pub slice_vertical_position: u32,
+    pub components: [[u8; 3]; 4],
+    pub num_components: u8,
+    pub restart_interval: u16,
+    pub num_mcus: u32,
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncPictureJpeg {
+    pub reconstructed_picture: u32,
+    pub picture_width: u16,
+    pub picture_height: u16,
+    pub coded_buf: u32,
+    pub pic_flags: u32,
+    pub sample_bit_depth: u8,
+    pub num_scan: u8,
+    pub num_components: u16,
+    pub component_id: [u8; 4],
+    pub quantiser_table_selector: [u8; 4],
+    pub quality: u8,
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EncSliceJpeg {
+    pub restart_interval: u16,
+    pub num_components: u16,
+    pub components: [[u8; 3]; 4],
+    pub reserved: [u32; PADDING_LOW],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct QMatrixJpeg {
+    pub load_lum_quantiser_matrix: i32,
+    pub load_chroma_quantiser_matrix: i32,
+    pub lum_quantiser_matrix: [u8; 64],
+    pub chroma_quantiser_matrix: [u8; 64],
+    pub reserved: [u32; PADDING_LOW],
+}
+
 pub const PICTURE_HEVC_INVALID: u32 = 0x01;
 pub const PICTURE_HEVC_LONG_TERM: u32 = 0x08;
 pub const PICTURE_HEVC_ST_CURR_BEFORE: u32 = 0x10;
@@ -623,6 +715,13 @@ mod tests {
         assert_eq!(size_of::<MiscFrameRate>(), 24);
         assert_eq!(size_of::<MiscHrd>(), 24);
         assert_eq!(size_of::<PictureHevc>(), 28);
+        assert_eq!(size_of::<PictureParameterJpeg>(), 1056);
+        assert_eq!(size_of::<IqMatrixJpeg>(), 276);
+        assert_eq!(size_of::<HuffmanTableJpeg>(), 436);
+        assert_eq!(size_of::<SliceParameterJpeg>(), 56);
+        assert_eq!(size_of::<EncPictureJpeg>(), 48);
+        assert_eq!(size_of::<EncSliceJpeg>(), 32);
+        assert_eq!(size_of::<QMatrixJpeg>(), 152);
         assert_eq!(size_of::<PictureParameterHevc>(), 604);
         assert_eq!(
             std::mem::offset_of!(PictureParameterHevc, slice_parsing_fields),

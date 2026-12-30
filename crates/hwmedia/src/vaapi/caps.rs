@@ -4,6 +4,7 @@ use crate::{
 };
 
 pub const PROFILE_H264_BASELINE: i32 = 5;
+pub const PROFILE_JPEG_BASELINE: i32 = 12;
 pub const PROFILE_H264_MAIN: i32 = 6;
 pub const PROFILE_H264_HIGH: i32 = 7;
 pub const PROFILE_H264_CONSTRAINED_BASELINE: i32 = 13;
@@ -24,11 +25,13 @@ pub const PROFILE_AV1_1: i32 = 33;
 
 pub const ENTRYPOINT_VLD: i32 = 1;
 pub const ENTRYPOINT_ENC_SLICE: i32 = 6;
+pub const ENTRYPOINT_ENC_PICTURE: i32 = 7;
 pub const ENTRYPOINT_ENC_SLICE_LP: i32 = 8;
 
 pub const RT_YUV420: u32 = 0x1;
 pub const RT_YUV422: u32 = 0x2;
 pub const RT_YUV444: u32 = 0x4;
+pub const RT_YUV411: u32 = 0x8;
 pub const RT_YUV400: u32 = 0x10;
 pub const RT_YUV420_10: u32 = 0x100;
 pub const RT_YUV422_10: u32 = 0x200;
@@ -70,6 +73,7 @@ pub fn codec_of(va_profile: i32) -> Option<Codec> {
         | PROFILE_HEVC_MAIN444_12 => Some(Codec::Hevc),
         PROFILE_VP9_0 | PROFILE_VP9_1 | PROFILE_VP9_2 | PROFILE_VP9_3 => Some(Codec::Vp9),
         PROFILE_AV1_0 | PROFILE_AV1_1 => Some(Codec::Av1),
+        PROFILE_JPEG_BASELINE => Some(Codec::Jpeg),
         _ => None,
     }
 }
@@ -103,14 +107,16 @@ pub fn native_profile(va_profile: i32) -> Option<u32> {
 pub fn direction_of(entrypoint: i32) -> Option<Direction> {
     match entrypoint {
         ENTRYPOINT_VLD => Some(Direction::Decode),
-        ENTRYPOINT_ENC_SLICE | ENTRYPOINT_ENC_SLICE_LP => Some(Direction::Encode),
+        ENTRYPOINT_ENC_SLICE | ENTRYPOINT_ENC_SLICE_LP | ENTRYPOINT_ENC_PICTURE => {
+            Some(Direction::Encode)
+        }
         _ => None,
     }
 }
 
 pub fn bit_depths(rt: u32) -> Vec<u8> {
     let mut out = Vec::new();
-    if rt & (RT_YUV420 | RT_YUV422 | RT_YUV444 | RT_YUV400) != 0 {
+    if rt & (RT_YUV420 | RT_YUV422 | RT_YUV444 | RT_YUV411 | RT_YUV400) != 0 {
         out.push(8);
     }
     if rt & (RT_YUV420_10 | RT_YUV422_10 | RT_YUV444_10) != 0 {
@@ -189,8 +195,8 @@ pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
         let entry = match position {
             Some(i) => &mut entries[i],
             None => {
-                let mut entry =
-                    CodecCaps::new(Media::Video, direction, codec, Implementation::Hardware);
+                let media = codec.media().unwrap_or(Media::Video);
+                let mut entry = CodecCaps::new(media, direction, codec, Implementation::Hardware);
                 entry.native = native;
                 entries.push(entry);
                 entries.last_mut().expect("just pushed")
