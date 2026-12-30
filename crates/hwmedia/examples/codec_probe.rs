@@ -204,7 +204,7 @@ prores input is frames back to back. p010 implies 10 bit.";
     fn access_units(codec: &Codec, data: &[u8]) -> Vec<Chunk> {
         match codec {
             Codec::H264 => streams::annex_b_units(data, |h| h & 0x1f == 9, 1),
-            Codec::Hevc => streams::annex_b_units(data, |h| (h >> 1) & 0x3f == 35, 2),
+            Codec::Hevc => streams::hevc_units(data, streams::FRAME_US),
             Codec::ProRes => prores_frames(data),
             _ => streams::ivf_units(data),
         }
@@ -229,6 +229,9 @@ prores input is frames back to back. p010 implies 10 bit.";
     ) -> Result<(), Failure> {
         let chunks = access_units(&config.codec, &std::fs::read(input)?);
         let submitted = chunks.len();
+        if chunks.is_empty() {
+            return Err(std::io::Error::other("no access units found in the input").into());
+        }
         let mut decoder = backend.open_video_decoder(config)?;
         let mut file = path.map(std::fs::File::create).transpose()?;
         let mut frames = 0;
