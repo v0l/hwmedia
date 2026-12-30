@@ -1,5 +1,8 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 
+#[path = "support/streams.rs"]
+mod streams;
+
 use std::time::{Duration, Instant};
 
 use hwmedia::apple::{backend, io_surface_handle, open_encoder_with_options, EncoderOptions};
@@ -639,6 +642,53 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             assert_eq!((frames[0].width, frames[0].height), (width, height));
         }
     }
+}
+
+#[test]
+fn h264_ten_bit_is_probed_and_decodes_to_the_reference_p010() {
+    let listed = backend()
+        .capabilities()
+        .find(Media::Video, Direction::Decode, &Codec::H264)
+        .iter()
+        .any(|e| e.bit_depths.contains(&10));
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) && !listed {
+        println!("skipped: no hardware H.264 10 bit decode");
+        return;
+    }
+    let mut decoder = backend()
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::H264,
+            width: 64,
+            height: 64,
+            bit_depth: 10,
+            profile: Some(110),
+            output: OutputPreference::Cpu(PixelFormat::P010),
+            ..Default::default()
+        })
+        .expect("open decoder");
+    for chunk in streams::annex_b_units(
+        include_bytes!("fixtures/h264_10.h264"),
+        |header| header & 0x1f == 9,
+        1,
+    ) {
+        decoder.submit(chunk).map_err(|_| "refused").unwrap();
+    }
+    let id = decoder.flush().unwrap();
+    let mut decoded = Vec::new();
+    for frame in drain(decoder.as_mut(), id) {
+        let FrameData::Cpu { planes, .. } = frame.data else {
+            panic!("wanted CPU frame");
+        };
+        for (plane, rows) in planes.iter().zip([64, 32]) {
+            for row in plane.data.chunks(plane.stride).take(rows) {
+                decoded.extend_from_slice(&row[..128]);
+            }
+        }
+    }
+    assert!(
+        decoded == include_bytes!("fixtures/h264_10.p010"),
+        "pixels differ"
+    );
 }
 
 #[test]

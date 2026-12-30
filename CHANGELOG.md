@@ -10,6 +10,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- VideoToolbox lists H.264 High 10 decode where the hardware has it.
 - VideoToolbox offers the square and portrait sizes the hardware takes (H.264 to 4096x4096, HEVC to 8192x8192 on M1), not only 16:9 ones.
 - VideoToolbox answers `Unsupported`, not a platform error, for a stream or size it has no hardware decoder session for.
 - Importing a P010 frame into a Metal device without `TEXTURE_FORMAT_16BIT_NORM` answers `Unsupported` instead of panicking.

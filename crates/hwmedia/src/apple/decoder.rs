@@ -365,6 +365,12 @@ unsafe extern "C-unwind" fn ignore(
 ) {
 }
 
+const H264_HIGH_10_SPS: [u8; 26] = [
+    0x67, 0x6e, 0x00, 0x1e, 0xa6, 0xcd, 0x94, 0x0a, 0x02, 0xfb, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00,
+    0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x62, 0xd9, 0x60,
+];
+const H264_HIGH_10_PPS: [u8; 6] = [0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0];
+
 fn trial_stream(
     codec: &Codec,
     width: u32,
@@ -430,6 +436,10 @@ pub(crate) fn trial_description(
 ) -> Option<CFRetained<CMFormatDescription>> {
     match family_of(codec) {
         None => describe_plain_video(codec, width, height, None).ok(),
+        Some(family) if codec == &Codec::H264 && bit_depth > 8 => {
+            let sets = [H264_HIGH_10_SPS.to_vec(), H264_HIGH_10_PPS.to_vec()];
+            describe_nal_video(family, &sets).ok()
+        }
         Some(family) => trial_stream(codec, width, height, profile, level, bit_depth)
             .and_then(|sets| describe_nal_video(family, &sets).ok()),
     }
