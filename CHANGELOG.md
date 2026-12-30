@@ -15,6 +15,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- On Firefox a `prefer-hardware` video codec is `Unverified`, not `Hardware`, because Firefox answers yes without looking at the hardware.
+- Firefox imports a browser `VideoFrame` into wgpu through an `OffscreenCanvas`, since its WebGPU does not take a `VideoFrame`.
+- Android AV1 and VP9 key chunks no longer start with the codec config record, which made AV1 streams undecodable.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
 - `probe_video_encoder` feeds a 10 bit config P010 frames instead of NV12.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.

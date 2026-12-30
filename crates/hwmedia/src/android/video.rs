@@ -464,7 +464,7 @@ impl Adapter for VideoEncoderAdapter {
                 .first()
                 .is_some_and(|nal| f.is_parameter_set(nal))
         });
-        if key && !has_sets && !self.config.is_empty() {
+        if key && self.family.is_some() && !has_sets && !self.config.is_empty() {
             body.extend_from_slice(&self.config);
         }
         body.extend_from_slice(data);
