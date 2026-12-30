@@ -9,7 +9,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         instance: &mut dyn Instance<Input = I, Output = O>,
         input: I,
     ) -> Result<O, Box<dyn std::error::Error>> {
-        instance.submit(input).map_err(|_| "the input was refused")?;
+        instance
+            .submit(input)
+            .map_err(|_| "the input was refused")?;
         match instance.poll() {
             Some(Event::Output(output)) => Ok(output),
             Some(Event::Error(e)) => Err(e.into()),
@@ -29,10 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 output: OutputPreference::Cpu(PixelFormat::Rgba8),
                 allow_not_hardware: false,
             })?;
-            let image = run(
-                decoder.as_mut(),
-                Chunk::new(std::fs::read(input)?, 0, true),
-            )?;
+            let image = run(decoder.as_mut(), Chunk::new(std::fs::read(input)?, 0, true))?;
             let FrameData::Cpu { planes, .. } = &image.data else {
                 return Err("not a CPU image".into());
             };
@@ -65,7 +64,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("encoded {width}x{height} to {} bytes", chunk.data.len());
         }
         _ => {
-            return Err("usage: linux_probe [decode IN.jpg OUT.rgba | encode W H QUALITY IN.rgba OUT.jpg]".into())
+            return Err(
+                "usage: linux_probe [decode IN.jpg OUT.rgba | encode W H QUALITY IN.rgba OUT.jpg]"
+                    .into(),
+            )
         }
     }
     Ok(())
