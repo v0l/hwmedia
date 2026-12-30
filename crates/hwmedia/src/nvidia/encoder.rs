@@ -167,7 +167,7 @@ fn check_native(
             ),
         ));
     }
-    cuda_layout(cuda, width, height, pixel).map(|_| ())
+    cuda_layout(cuda, width, height, pixel)
 }
 
 fn cuda_layout(
@@ -175,7 +175,7 @@ fn cuda_layout(
     width: u32,
     height: u32,
     pixel: PixelFormat,
-) -> Result<u32, Error> {
+) -> Result<(), Error> {
     let layer = crate::Layer::Backend;
     let bytes = bytes_per_sample(pixel);
     if cuda.planes.len() != 1 + chroma_planes(pixel) {
@@ -197,7 +197,7 @@ fn cuda_layout(
             ));
         }
     }
-    Ok(total_rows(pixel, height as usize) as u32)
+    Ok(())
 }
 
 struct PlaneView<'a> {
@@ -545,14 +545,14 @@ impl Engine {
         Ok(pitch)
     }
 
-    fn map_cuda(&self, cuda: &crate::CudaDeviceFrame, rows: u32) -> Result<MappedInput, Error> {
+    fn map_cuda(&self, cuda: &crate::CudaDeviceFrame) -> Result<MappedInput, Error> {
         let api = self.session.api;
         let handle = self.session.handle;
         let mut register = NV_ENC_REGISTER_RESOURCE {
             version: NV_ENC_REGISTER_RESOURCE_VER,
             resourceType: NV_ENC_INPUT_RESOURCE_TYPE::NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
             width: self.width,
-            height: rows,
+            height: self.height,
             pitch: cuda.pitch as u32,
             resourceToRegister: cuda.device_ptr as usize as *mut c_void,
             bufferFormat: self.buffer_format,
@@ -596,8 +596,8 @@ impl Engine {
                 let cuda = native
                     .cuda()
                     .ok_or_else(|| Error::unsupported(crate::Layer::Backend, "native frame"))?;
-                let rows = cuda_layout(cuda, self.width, self.height, self.pixel())?;
-                let mapped = self.map_cuda(cuda, rows)?;
+                cuda_layout(cuda, self.width, self.height, self.pixel())?;
+                let mapped = self.map_cuda(cuda)?;
                 pitch = cuda.pitch;
                 native_input = Some(mapped);
             }
