@@ -5,7 +5,6 @@ mod encoder;
 mod ffi;
 mod hevc_decoder;
 mod hevc_encoder;
-mod vp9_encoder;
 mod nvd;
 mod probe;
 mod queue;
@@ -13,6 +12,7 @@ mod structs;
 mod va;
 mod vp9;
 mod vp9_decoder;
+mod vp9_encoder;
 mod vp9_quant;
 
 use crate::parse::{bits, h264, hevc};

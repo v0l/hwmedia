@@ -3,12 +3,15 @@
 use std::time::{Duration, Instant};
 
 use hwmedia::wgpu_import::{read_frame, ImportedFrame};
+use hwmedia::VaapiBackend;
 use hwmedia::{
-    import_to_wgpu, Backend, Chunk, Codec, ErrorKind, Event, FrameData, NativeFrame, NativeKind,
-    OutputPreference, PixelFormat, Plane, VideoDecoderConfig, VideoEncoderConfig,
-    VideoEncoderInput, VideoFrame,
+    import_to_wgpu, Backend, Chunk, Codec, Direction, ErrorKind, Event, FrameData, Media,
+    NativeFrame, NativeKind, OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig,
+    VideoFrame,
 };
-use hwmedia::{NvidiaBackend, VaapiBackend};
+
+#[path = "support/streams.rs"]
+mod streams;
 
 const W: usize = 320;
 const H: usize = 240;
@@ -72,55 +75,66 @@ fn pattern_p010(shift: usize) -> VideoFrame {
     }
 }
 
-fn encode(count: usize) -> Vec<Chunk> {
-    let backend = NvidiaBackend::probe().expect("NVENC on GPU1");
-    let mut encoder = backend
-        .open_video_encoder(VideoEncoderConfig {
-            codec: Codec::H264,
-            width: W as u32,
-            height: H as u32,
-            frame_rate_num: 30,
-            frame_rate_den: 1,
-            bitrate_bps: 8_000_000,
-            ..Default::default()
-        })
-        .unwrap();
-    let mut out = Vec::new();
-    for n in 0..count {
-        assert!(encoder
-            .submit(VideoEncoderInput {
-                frame: pattern(n),
-                key_frame: n == 0,
-            })
-            .is_ok());
-        while let Some(e) = encoder.poll() {
-            if let Event::Output(c) = e {
-                out.push(c);
-            }
-        }
-    }
-    let id = encoder.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        match encoder.poll() {
-            Some(Event::Output(c)) => out.push(c),
-            Some(Event::Flushed(got)) if got == id => break,
-            Some(Event::Error(e)) => panic!("{e}"),
-            Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(1)),
-        }
-    }
-    out
+fn fixtures() -> Vec<(&'static str, Codec, PixelFormat, Vec<Chunk>)> {
+    let h264 = |data: &[u8]| streams::annex_b_units(data, |h| h & 0x1f == 9, 1);
+    let hevc = |data: &[u8]| streams::annex_b_units(data, |h| (h >> 1) & 0x3f == 35, 2);
+    let nv12 = PixelFormat::Nv12;
+    let p010 = PixelFormat::P010;
+    vec![
+        (
+            "h264",
+            Codec::H264,
+            nv12,
+            h264(include_bytes!("fixtures/nvidia/h264.h264")),
+        ),
+        (
+            "hevc",
+            Codec::Hevc,
+            nv12,
+            hevc(include_bytes!("fixtures/nvidia/hevc.h265")),
+        ),
+        (
+            "hevc main10",
+            Codec::Hevc,
+            p010,
+            hevc(include_bytes!("fixtures/nvidia/hevc_main10.h265")),
+        ),
+        (
+            "vp9",
+            Codec::Vp9,
+            nv12,
+            streams::ivf_units(include_bytes!("fixtures/vp9_alt.ivf")),
+        ),
+        (
+            "vp9 10 bit",
+            Codec::Vp9,
+            p010,
+            streams::ivf_units(include_bytes!("fixtures/vp9_10.ivf")),
+        ),
+        (
+            "av1",
+            Codec::Av1,
+            nv12,
+            streams::ivf_units(include_bytes!("fixtures/av1_8.ivf")),
+        ),
+        (
+            "av1 10 bit",
+            Codec::Av1,
+            p010,
+            streams::ivf_units(include_bytes!("fixtures/av1_10.ivf")),
+        ),
+    ]
 }
 
 fn decode(
     backend: &VaapiBackend,
-    chunks: Vec<Chunk>,
+    codec: Codec,
+    chunks: &[Chunk],
     output: OutputPreference,
 ) -> (Vec<VideoFrame>, Box<hwmedia::VideoDecoder>) {
     let mut decoder = backend
         .open_video_decoder(VideoDecoderConfig {
-            codec: Codec::H264,
+            codec,
             width: W as u32,
             height: H as u32,
             output,
@@ -129,8 +143,17 @@ fn decode(
         .unwrap();
     let mut frames = Vec::new();
     for chunk in chunks {
-        if let Err(e) = decoder.submit(chunk) {
-            panic!("submit: {e:?}");
+        let mut chunk = chunk.clone();
+        while let Err(e) = decoder.submit(chunk) {
+            let SubmitError::Full(back) = e else {
+                panic!("submit: {e:?}");
+            };
+            chunk = back;
+            match decoder.poll() {
+                Some(Event::Output(f)) => frames.push(f),
+                Some(Event::Error(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
         }
     }
     let id = decoder.flush().unwrap();
@@ -210,17 +233,6 @@ fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
         return;
     }
     let Some(bus) = bus() else { return };
-    let dir = std::env::temp_dir().join(format!("hwmedia-vaapi-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let file = dir.join("chunks");
-    let mut packed = Vec::new();
-    for chunk in encode(2) {
-        packed.extend_from_slice(&(chunk.data.len() as u32).to_le_bytes());
-        packed.extend_from_slice(&chunk.pts_us.to_le_bytes());
-        packed.push(u8::from(chunk.key));
-        packed.extend_from_slice(&chunk.data);
-    }
-    std::fs::write(&file, packed).expect("write chunks");
     let render_index = std::fs::read_link(format!("/dev/dri/by-path/pci-{bus}-render"))
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -238,7 +250,7 @@ fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
             "--test-threads=1",
         ])
         .env("NVD_GPU", render_index.to_string())
-        .env("HWMEDIA_VAAPI_CHILD", &file)
+        .env("HWMEDIA_VAAPI_CHILD", "1")
         .env_remove("CUDA_VISIBLE_DEVICES")
         .spawn()
         .expect("spawn the VA-API child");
@@ -251,13 +263,11 @@ fn vaapi_dmabuf_is_imported_or_refused_by_modifier() {
             let pid = child.id();
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_dir_all(&dir);
             diagnostics();
             panic!("VA-API child {pid} made no progress for 60 s, most likely blocked in vaSyncSurface, killed");
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = std::fs::remove_dir_all(&dir);
     if !status.success() {
         diagnostics();
         panic!("VA-API child failed: {status}");
@@ -281,29 +291,15 @@ fn diagnostics() {
     eprintln!("libva driver: nvidia-vaapi-driver, see the libva info lines above");
 }
 
-fn unpack_chunks(bytes: &[u8]) -> Vec<Chunk> {
-    let mut at = 0;
-    let mut out = Vec::new();
-    while at < bytes.len() {
-        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-        let pts = i64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap());
-        let key = bytes[at + 12] != 0;
-        out.push(Chunk::new(bytes[at + 13..at + 13 + len].to_vec(), pts, key));
-        at += 13 + len;
-    }
-    out
-}
-
 #[test]
 fn vaapi_dmabuf_child() {
-    let Some(file) = std::env::var_os("HWMEDIA_VAAPI_CHILD") else {
+    if std::env::var_os("HWMEDIA_VAAPI_CHILD").is_none() {
         return;
-    };
-    let chunks = unpack_chunks(&std::fs::read(file).expect("chunks"));
-    vaapi_dmabuf_body(chunks);
+    }
+    vaapi_dmabuf_body();
 }
 
-fn vaapi_dmabuf_body(chunks: Vec<Chunk>) {
+fn vaapi_dmabuf_body() {
     let Some(bus) = bus() else { return };
     let node = format!("/dev/dri/by-path/pci-{bus}-render");
     let backend = VaapiBackend::probe_node(&node);
@@ -314,34 +310,55 @@ fn vaapi_dmabuf_body(chunks: Vec<Chunk>) {
     );
     let (device, queue, info) = device(&bus).expect("GPU1 Vulkan adapter");
     println!("adapter {} {}", info.name, info.device_pci_bus_id);
-    let (reference, _reference_decoder) = decode(
-        &backend,
-        chunks.clone(),
-        OutputPreference::Cpu(PixelFormat::Nv12),
-    );
-    let (native, _native_decoder) = decode(&backend, chunks, OutputPreference::Native);
-    assert_eq!(reference.len(), 2);
-    assert_eq!(native.len(), 2);
-    for (want, got) in reference.iter().zip(&native) {
-        let FrameData::Native(n) = &got.data else {
-            panic!("native frame expected")
-        };
-        println!(
-            "vaapi dmabuf fourcc {:#x} modifier {:#x} planes {:?}",
-            n.drm_fourcc, n.drm_modifier, n.dma_planes
+    let mut ran = 0;
+    for (label, codec, format, chunks) in fixtures() {
+        if backend
+            .capabilities()
+            .find(Media::Video, Direction::Decode, &codec)
+            .is_empty()
+        {
+            println!("{label}: skipped, no decode entry");
+            continue;
+        }
+        let chunks = &chunks[..3];
+        let (reference, _reference_decoder) = decode(
+            &backend,
+            codec.clone(),
+            chunks,
+            OutputPreference::Cpu(format),
         );
-        match import_to_wgpu(&device, got) {
-            Ok(imported) => {
-                println!("vaapi frame imported, comparing pixels");
-                assert_eq!(flatten(&imported, &device, &queue), cpu_bytes(want));
-            }
-            Err(e) => {
-                println!("vaapi frame refused: {e}");
-                assert_eq!(e.kind, ErrorKind::Unsupported);
-                assert!(e.message.contains("modifier"), "{}", e.message);
+        let (native, _native_decoder) = decode(&backend, codec, chunks, OutputPreference::Native);
+        assert!(!reference.is_empty(), "{label}");
+        assert_eq!(native.len(), reference.len(), "{label}");
+        for (want, got) in reference.iter().zip(&native) {
+            let FrameData::Native(n) = &got.data else {
+                panic!("{label}: native frame expected")
+            };
+            let shape = format!(
+                "{}x{} fourcc {} modifier {:#x}",
+                got.width,
+                got.height,
+                String::from_utf8_lossy(&n.drm_fourcc.to_le_bytes()),
+                n.drm_modifier
+            );
+            match import_to_wgpu(&device, got) {
+                Ok(imported) => {
+                    assert!(
+                        flatten(&imported, &device, &queue) == cpu_bytes(want),
+                        "{label}: {shape} imported pixels differ from the CPU read back"
+                    );
+                    println!("{label}: {shape} imported, pixels match");
+                }
+                Err(e) => {
+                    println!("{label}: {shape} refused: {e}");
+                    assert_eq!(e.kind, ErrorKind::Unsupported);
+                    assert!(e.message.contains("modifier"), "{}", e.message);
+                }
             }
         }
+        ran += 1;
     }
+    assert!(ran > 0, "no decode entry: {}", backend.status());
 }
 
 #[test]

@@ -54,7 +54,7 @@ A build with a feature off compiles and its capabilities are not listed. Platfor
 cargo test --workspace --all-features
 ```
 
-Most tests live in the repository, not in the published crate, and the large fixtures stay out of it too. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API.
+Most tests live in the repository, not in the published crate, and the large fixtures stay out of it too. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API. On Debian, AV1 decode on an Intel GPU needs `intel-media-va-driver-non-free`.
 
 ## Release
 
