@@ -15,6 +15,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Fixed
 
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
+- `V4l2Backend::probe` offers every decoder node, so a Raspberry Pi 4 lists both H.264 and HEVC, with the HEVC size limit read from the driver.
+- The Raspberry Pi 4 H.264 decoder is listed as hardware.
+- The stateful V4L2 decoder answers `Unsupported` for 10 bit and 4:4:4 streams instead of returning wrong pixels or stalling.
 - `probe_video_encoder` feeds a 10 bit config P010 frames instead of NV12.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 
