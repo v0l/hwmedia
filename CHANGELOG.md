@@ -20,6 +20,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - NVIDIA sizes below the hardware minimum, odd 4:2:0 encode sizes and odd VP8 sizes answer `Unsupported`.
 - NVDEC answers `Unsupported` when the stream bit depth does not fit the CPU format asked for, instead of delivering the other format.
 - NVDEC keeps the last chroma sample of each row for odd widths.
+- The CUDA to wgpu zero copy bridge no longer shows an empty or partly wrong chroma plane when several bridges run at once. Vulkan now allocates the plane memory and CUDA imports it.
 - VideoToolbox lists H.264 High 10 decode where the hardware has it.
 - VideoToolbox offers the square and portrait sizes the hardware takes (H.264 to 4096x4096, HEVC to 8192x8192 on M1), not only 16:9 ones.
 - VideoToolbox answers `Unsupported`, not a platform error, for a stream or size it has no hardware decoder session for.
