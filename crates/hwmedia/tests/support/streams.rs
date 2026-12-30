@@ -9,6 +9,7 @@ pub const FRAME_US: i64 = 33_333;
 const H264: &[u8] = include_bytes!("../fixtures/nvidia/h264.h264");
 const HEVC: &[u8] = include_bytes!("../fixtures/nvidia/hevc.h265");
 const AV1: &[u8] = include_bytes!("../fixtures/nvidia/av1.ivf");
+const VP9: &[u8] = include_bytes!("../fixtures/vp9_alt.ivf");
 const H264_CRC: &str = include_str!("../fixtures/nvidia/h264.crc");
 const HEVC_CRC: &str = include_str!("../fixtures/nvidia/hevc.crc");
 const AV1_CRC: &str = include_str!("../fixtures/nvidia/av1.crc");
@@ -18,6 +19,7 @@ pub fn chunks(codec: &Codec) -> Vec<Chunk> {
         Codec::H264 => annex_b_units(H264, |header| header & 0x1f == 9, 1),
         Codec::Hevc => annex_b_units(HEVC, |header| (header >> 1) & 0x3f == 35, 2),
         Codec::Av1 => ivf_units(AV1),
+        Codec::Vp9 => ivf_units(VP9),
         other => panic!("no fixture for {other}"),
     }
 }

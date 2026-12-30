@@ -197,3 +197,13 @@ fn vaapi_h264_conformance() {
 fn vaapi_hevc_conformance() {
     check(Codec::Hevc);
 }
+
+#[test]
+fn vaapi_vp9_conformance() {
+    check(Codec::Vp9);
+}
+
+#[test]
+fn vaapi_av1_conformance() {
+    check(Codec::Av1);
+}
