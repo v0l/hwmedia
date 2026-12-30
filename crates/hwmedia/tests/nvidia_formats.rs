@@ -353,7 +353,11 @@ fn lavfi_stream(codec: &Codec, width: u32, height: u32, pix_fmt: &str) -> Vec<Ch
         .arg("-vf")
         .arg(format!("format=yuv444p,crop={width}:{height}:exact=1"))
         .args(["-frames:v", "8", "-pix_fmt", pix_fmt, "-c:v", encoder])
-        .args(["-preset", "ultrafast"].iter().filter(|_| matches!(codec, Codec::H264 | Codec::Hevc)))
+        .args(
+            ["-preset", "ultrafast"]
+                .iter()
+                .filter(|_| matches!(codec, Codec::H264 | Codec::Hevc)),
+        )
         .args(extra)
         .args(["-f", muxer, "-"])
         .output()

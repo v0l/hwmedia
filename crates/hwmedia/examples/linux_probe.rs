@@ -104,18 +104,17 @@ h264 and hevc input is Annex B with access unit delimiters, the others are IVF";
                 Ok(())
             }
             ["decode", codec, width, height, delivery, input, output @ ..] if output.len() <= 1 => {
-                let (output_preference, chroma, bit_depth) =
-                    match delivery.strip_prefix("native") {
-                        Some(rest) => {
-                            let name = rest.strip_prefix('-').unwrap_or("nv12");
-                            let (_, chroma, depth) = format(name)?;
-                            (OutputPreference::Native, chroma, depth)
-                        }
-                        None => {
-                            let (pixel, chroma, depth) = format(delivery)?;
-                            (OutputPreference::Cpu(pixel), chroma, depth)
-                        }
-                    };
+                let (output_preference, chroma, bit_depth) = match delivery.strip_prefix("native") {
+                    Some(rest) => {
+                        let name = rest.strip_prefix('-').unwrap_or("nv12");
+                        let (_, chroma, depth) = format(name)?;
+                        (OutputPreference::Native, chroma, depth)
+                    }
+                    None => {
+                        let (pixel, chroma, depth) = format(delivery)?;
+                        (OutputPreference::Cpu(pixel), chroma, depth)
+                    }
+                };
                 let config = VideoDecoderConfig {
                     codec: parse_codec(codec)?,
                     width: number(width)?,

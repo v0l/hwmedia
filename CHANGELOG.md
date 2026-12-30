@@ -6,10 +6,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
-- The `linux_probe` example also decodes and encodes files through VA-API. It lives in the repository only.
+- The `linux_probe` example also decodes and encodes files through VA-API, and through NVDEC and NVENC with `--nvidia`. It lives in the repository only.
 
 ### Fixed
 
+- NVDEC no longer scales cropped streams such as 1920x1080 to the coded size.
+- NVENC takes CUDA frames on driver 595.
+- NVIDIA sizes below the hardware minimum, odd 4:2:0 encode sizes and odd VP8 sizes answer `Unsupported`.
+- NVDEC answers `Unsupported` when the stream bit depth does not fit the CPU format asked for, instead of delivering the other format.
+- NVDEC keeps the last chroma sample of each row for odd widths.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 

@@ -8,8 +8,7 @@ use crate::{
 };
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::sys::nvEncodeAPI::{
-    NV_ENC_CAPS,
-    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE,
+    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE, NV_ENC_CAPS,
     NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER,
     NV_ENC_CREATE_BITSTREAM_BUFFER_VER, NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER,
     NV_ENC_INITIALIZE_PARAMS, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_INPUT_RESOURCE_TYPE,
@@ -313,7 +312,7 @@ impl Engine {
         let minimum = |cap| session.cap(codec_guid, cap).unwrap_or(0).max(0) as u32;
         let min_width = minimum(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MIN);
         let min_height = minimum(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MIN);
-        if !wide && (config.width % 2 != 0 || config.height % 2 != 0) {
+        if !wide && (!config.width.is_multiple_of(2) || !config.height.is_multiple_of(2)) {
             return Err(Error::unsupported(
                 crate::Layer::Backend,
                 format!(

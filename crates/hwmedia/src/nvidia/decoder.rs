@@ -12,9 +12,9 @@ use cudarc::driver::sys::{cuCtxPopCurrent_v2, cuCtxPushCurrent_v2, CUresult};
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::cuvid::Api;
 use kodecs_nvenc::sys::cuviddec::{
-    CUVIDDECODECAPS,
     cudaVideoChromaFormat, cudaVideoCodec, cudaVideoCreateFlags, cudaVideoDeinterlaceMode,
-    cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECREATEINFO, CUVIDPICPARAMS, CUVIDPROCPARAMS,
+    cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDPICPARAMS,
+    CUVIDPROCPARAMS,
 };
 use kodecs_nvenc::sys::nvcuvid::{
     CUvideopacketflags, CUvideoparser, CUVIDEOFORMAT, CUVIDPARSERDISPINFO, CUVIDPARSERPARAMS,
@@ -707,7 +707,15 @@ fn run(
                 }
                 active = true;
                 if pipeline.is_none() {
-                    match Pipeline::new(api, &context, codec, chroma, config.output, &link, config.color) {
+                    match Pipeline::new(
+                        api,
+                        &context,
+                        codec,
+                        chroma,
+                        config.output,
+                        &link,
+                        config.color,
+                    ) {
                         Ok(mut p) => {
                             p.ctx.generation = generation;
                             for header in &headers {

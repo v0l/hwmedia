@@ -121,6 +121,14 @@ fn every_advertised_encode_profile_and_rate_control_round_trips() {
     let Some(b) = backend() else { return };
     let (w, h) = (640usize, 360usize);
     let caps = b.capabilities();
+    if !caps
+        .entries
+        .iter()
+        .any(|e| e.direction == Direction::Encode)
+    {
+        println!("skipped, no encode entry: {}", b.status());
+        return;
+    }
     let mut ran = 0;
     for entry in caps
         .entries
@@ -180,7 +188,7 @@ fn every_advertised_encode_profile_and_rate_control_round_trips() {
             }
         }
     }
-    assert!(ran > 0, "no encode entry: {}", b.status());
+    assert!(ran > 0, "no encode entry ran: {}", b.status());
 }
 
 #[test]
