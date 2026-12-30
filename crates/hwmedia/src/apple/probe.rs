@@ -22,12 +22,15 @@ use objc2_video_toolbox::{
 use crate::apple::cf::{dict, out_ptr};
 use crate::apple::formats;
 
-pub const SIZE_LADDER: [(u32, u32); 12] = [
+pub const SIZE_LADDER: [(u32, u32); 15] = [
+    (16384, 16384),
     (16384, 8640),
+    (8192, 8192),
     (8192, 4320),
     (7680, 4320),
     (6144, 3456),
     (5120, 2880),
+    (4096, 4096),
     (4096, 2304),
     (3840, 2160),
     (2560, 1440),

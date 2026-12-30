@@ -9,7 +9,7 @@ repository = "https://github.com/v0l/hwmedia"
 readme = "../../README.md"
 keywords = ["video", "hardware", "codec", "encoder", "decoder"]
 categories = ["multimedia::encoding", "multimedia::video", "hardware-support"]
-exclude = ["tests/*.rs", "tests/support", "tests/common", "tests/fixtures/*.nv12", "tests/fixtures/*.yuv", "tests/fixtures/*.prores", "tests/fixtures/*.opus", "tests/fixtures/nvidia", "tests/fixtures/vp9.ivf", "fake", "webdriver.json", "examples/linux_probe.rs"]
+exclude = ["tests/*.rs", "tests/support", "tests/common", "tests/fixtures/*.nv12", "tests/fixtures/*.yuv", "tests/fixtures/*.prores", "tests/fixtures/*.opus", "tests/fixtures/nvidia", "tests/fixtures/vp9.ivf", "fake", "webdriver.json", "examples/codec_probe.rs"]
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-linux-android", "wasm32-unknown-unknown"]
@@ -19,7 +19,7 @@ rustc-args = ["--cfg", "web_sys_unstable_apis"]
 [features]
 default = ["nvidia", "vaapi", "v4l2", "webos", "pipewire"]
 nvidia = ["dep:kodecs-nvenc", "dep:cudarc", "dep:libloading"]
-vaapi = ["dep:libloading"]
+vaapi = ["dep:libloading", "dep:jfifdump", "dep:yuv"]
 v4l2 = []
 webos = ["dep:libloading", "dep:serde_json"]
 pipewire = ["dep:serde_json"]
@@ -140,6 +140,8 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = { version = "0.38", optional = true }
 libc = { version = "0.2", optional = true }
+jfifdump = { version = "0.6", optional = true }
+yuv = { version = "0.8", optional = true }
 kodecs-nvenc = { version = "0.3", optional = true }
 libloading = { version = "0.9", optional = true }
 cudarc = { version = "0.19", optional = true, default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
@@ -166,6 +168,7 @@ features = [
   "VideoColorSpace", "VideoColorSpaceInit", "VideoColorPrimaries", "VideoTransferCharacteristics",
   "VideoMatrixCoefficients", "VideoEncoderBitrateMode", "DomRectReadOnly", "DomRectInit",
   "ImageDecodeOptions", "VideoFrameMetadata",
+  "OffscreenCanvas", "OffscreenCanvasRenderingContext2d",
 ]
 
 [dev-dependencies]
@@ -207,10 +210,6 @@ required-features = ["v4l2"]
 [[example]]
 name = "dmabuf_import_probe"
 required-features = ["wgpu"]
-
-[[example]]
-name = "linux_probe"
-required-features = ["vaapi"]
 
 [[test]]
 name = "linux"
@@ -267,6 +266,10 @@ required-features = ["vaapi"]
 [[test]]
 name = "vaapi_round_trip"
 required-features = ["vaapi"]
+
+[[test]]
+name = "vaapi_jpeg"
+required-features = ["vaapi", "conformance"]
 
 [[test]]
 name = "vaapi_ivf"

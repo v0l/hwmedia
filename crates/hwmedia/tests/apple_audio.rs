@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,71 @@ fn flatten(decoded: &[AudioData]) -> Vec<f32> {
         }
     }
     out
+}
+
+#[test]
+fn every_rate_and_channel_count_round_trips_or_is_refused_at_open() {
+    let rates = [8000, 16_000, 22_050, 44_100, 48_000, 96_000, 192_000];
+    let mut failures = Vec::new();
+    for codec in [Codec::Aac, Codec::Alac] {
+        for rate in rates {
+            for channels in [1u16, 2, 6, 8] {
+                let case = format!("{codec} {rate} Hz {channels} ch");
+                let opened = backend().open_audio_encoder(AudioEncoderConfig {
+                    codec: codec.clone(),
+                    sample_rate: rate,
+                    channels,
+                    bitrate_bps: 32_000 * u32::from(channels),
+                    allow_not_hardware: true,
+                });
+                let mut encoder = match opened {
+                    Ok(e) => e,
+                    Err(e) => {
+                        println!("{case}: encode refused {:?} {e}", e.kind);
+                        if e.kind != ErrorKind::Unsupported {
+                            failures.push(format!("{case}: {e}"));
+                        }
+                        continue;
+                    }
+                };
+                let samples = vec![0.25f32; 4096 * usize::from(channels)];
+                let input = AudioData {
+                    sample_rate: rate,
+                    channels,
+                    format: SampleFormat::F32Interleaved,
+                    pts_us: 0,
+                    samples: Samples::F32(samples),
+                };
+                let chunks = drive(encoder.as_mut(), vec![input]);
+                let side_data = chunks
+                    .first()
+                    .map(|c| c.side_data.clone())
+                    .unwrap_or_default();
+                let mut decoder = match backend().open_audio_decoder(AudioDecoderConfig {
+                    codec: codec.clone(),
+                    sample_rate: rate,
+                    channels,
+                    side_data,
+                    sample_format: Some(SampleFormat::F32Interleaved),
+                    allow_not_hardware: true,
+                    object_audio: false,
+                }) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        failures.push(format!("{case}: decode open {e}"));
+                        continue;
+                    }
+                };
+                let out = drive(decoder.as_mut(), chunks);
+                let frames = flatten(&out).len() / usize::from(channels);
+                if frames < 4096 || out.iter().any(|d| d.channels != channels) {
+                    failures.push(format!("{case}: {frames} frames back"));
+                }
+                println!("{case}: {frames} frames");
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

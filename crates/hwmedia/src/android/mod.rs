@@ -3,7 +3,7 @@ mod audio;
 #[cfg(target_os = "android")]
 mod backend;
 #[cfg(target_os = "android")]
-mod convert;
+use crate::convert;
 pub mod dump;
 #[cfg(target_os = "android")]
 mod engine;

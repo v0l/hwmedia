@@ -57,7 +57,7 @@ jobs:
       - if: matrix.ndk
         run: cargo install cargo-ndk --locked
       - if: matrix.ndk
-        run: cargo ndk -t arm64-v8a check --workspace --examples
+        run: cargo ndk -t arm64-v8a check --workspace --examples --tests --all-features
       - if: ${{ !matrix.ndk }}
         run: cargo check --workspace --examples --target ${{ matrix.target }}
 

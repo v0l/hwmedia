@@ -87,6 +87,49 @@ pub fn annex_b_units(
     out
 }
 
+pub fn hevc_units(stream: &[u8], step_us: i64) -> Vec<Chunk> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= stream.len() {
+        if stream[i..i + 3] == [0, 0, 1] {
+            starts.push(i);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut current: Vec<u8> = Vec::new();
+    let mut key = false;
+    let mut has_slice = false;
+    for (n, &s) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(stream.len());
+        let nal = &stream[s + 3..end];
+        let kind = (nal[0] >> 1) & 0x3f;
+        let is_slice = kind <= 21;
+        let first_slice = is_slice && nal[2] & 0x80 != 0;
+        if has_slice && (first_slice || (32..=40).contains(&kind)) {
+            units.push((std::mem::take(&mut current), key));
+            has_slice = false;
+            key = false;
+        }
+        if is_slice {
+            has_slice = true;
+            key |= (16..=21).contains(&kind);
+        }
+        current.extend_from_slice(&[0, 0, 0, 1]);
+        current.extend_from_slice(nal);
+    }
+    if has_slice {
+        units.push((current, key));
+    }
+    units
+        .into_iter()
+        .enumerate()
+        .map(|(n, (data, key))| Chunk::new(data, n as i64 * step_us, key))
+        .collect()
+}
+
 pub fn ivf_units(ivf: &[u8]) -> Vec<Chunk> {
     let mut at = 32;
     let mut out = Vec::new();

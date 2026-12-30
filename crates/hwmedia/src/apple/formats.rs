@@ -97,8 +97,38 @@ pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
     };
     out.chroma_formats = vec![crate::ChromaFormat::Yuv420];
     out.profiles = decoder_profiles(codec);
+    if codec == &Codec::H264 {
+        add_h264_high_10(&mut out);
+    }
     out
 }
+
+fn add_h264_high_10(out: &mut DecoderTrials) {
+    let high = out.profiles.iter().find(|p| p.profile == H264_HIGH);
+    let Some(max_level) = high.map(|p| p.max_level) else {
+        return;
+    };
+    let opened = crate::apple::decoder::trial_description(
+        &Codec::H264,
+        640,
+        368,
+        Some(H264_HIGH_10),
+        None,
+        10,
+    )
+    .and_then(|d| crate::apple::decoder::open_trial_session(&d))
+    .is_some();
+    if opened {
+        out.bit_depths.push(10);
+        out.profiles.push(crate::ProfileCaps {
+            profile: H264_HIGH_10,
+            max_level,
+        });
+    }
+}
+
+const H264_HIGH: u32 = 100;
+const H264_HIGH_10: u32 = 110;
 
 impl DecoderTrials {
     fn none() -> Self {

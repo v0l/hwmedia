@@ -89,6 +89,15 @@ pub(crate) fn import(
     if surface.plane_count() != 2 {
         return Err(unsupported("the IOSurface is not a two plane YUV surface"));
     }
+    let needed = match format {
+        PixelFormat::P010 => wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+        _ => wgpu::Features::empty(),
+    };
+    if !device.features().contains(needed) {
+        return Err(unsupported(format!(
+            "the wgpu device was created without {needed:?}"
+        )));
+    }
     let hal = unsafe { device.as_hal::<Metal>() }
         .ok_or_else(|| unsupported("the wgpu device is not a Metal device"))?;
     let raw = hal.raw_device().clone();
