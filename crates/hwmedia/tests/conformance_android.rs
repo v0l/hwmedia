@@ -13,6 +13,9 @@ use hwmedia::{
     VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
+#[path = "support/streams.rs"]
+mod streams;
+
 const W: u32 = 640;
 const H: u32 = 360;
 
@@ -347,6 +350,7 @@ fn audio_subject(codec: Codec) -> AudioSubject {
             codec: codec.clone(),
             sample_rate: AUDIO_RATE,
             channels: 2,
+            object_audio: false,
             side_data: template.side_data.clone(),
             sample_format: None,
             allow_not_hardware: true,
@@ -370,6 +374,90 @@ fn check_audio(codec: Codec) {
         println!("{line}");
     }
     assert!(report.passed());
+}
+
+fn decode_all<T>(
+    mut inst: Box<dyn hwmedia::Instance<Input = Chunk, Output = T>>,
+    chunks: Vec<Chunk>,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for mut chunk in chunks {
+        loop {
+            assert!(Instant::now() < deadline, "submit never accepted");
+            match inst.submit(chunk) {
+                Ok(()) => break,
+                Err(hwmedia::SubmitError::Full(back)) => chunk = back,
+                Err(hwmedia::SubmitError::Failed(e, _)) => panic!("{e}"),
+            }
+            match inst.poll() {
+                Some(Event::Output(o)) => out.push(o),
+                Some(Event::Error(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+    let id = inst.flush().unwrap();
+    out.extend(drain_until_flushed(inst.as_mut(), id));
+    inst.close();
+    out
+}
+
+#[test]
+fn android_vp8_and_av1_fixtures_decode_every_frame() {
+    let subjects: [(Codec, &[u8], u32, u32); 2] = [
+        (Codec::Vp8, include_bytes!("fixtures/vp8.ivf"), 320, 240),
+        (Codec::Av1, include_bytes!("fixtures/av1_8.ivf"), 192, 160),
+    ];
+    for (codec, data, width, height) in subjects {
+        let chunks = streams::ivf_units(data);
+        let count = chunks.len();
+        let decoder = hwmedia::android::backend()
+            .open_video_decoder(VideoDecoderConfig {
+                codec: codec.clone(),
+                width,
+                height,
+                allow_not_hardware: true,
+                ..Default::default()
+            })
+            .expect("open video decoder");
+        let frames = decode_all(decoder, chunks);
+        println!("{codec}: {} of {count} frames", frames.len());
+        assert_eq!(frames.len(), count, "{codec}");
+        assert!(frames
+            .iter()
+            .all(|f| (f.width, f.height) == (width, height)));
+    }
+}
+
+#[test]
+fn android_aac_fixture_decodes() {
+    let mut rest: &[u8] = include_bytes!("fixtures/sine.aac");
+    let mut chunks = Vec::new();
+    while rest.len() > 7 {
+        let len = (usize::from(rest[3] & 3) << 11)
+            | (usize::from(rest[4]) << 3)
+            | usize::from(rest[5] >> 5);
+        let pts = chunks.len() as i64 * 21_333;
+        chunks.push(Chunk::new(rest[7..len].to_vec(), pts, true));
+        rest = &rest[len..];
+    }
+    let decoder = hwmedia::android::backend()
+        .open_audio_decoder(AudioDecoderConfig {
+            codec: Codec::Aac,
+            sample_rate: 48000,
+            channels: 2,
+            side_data: vec![hwmedia::SideData::AudioSpecificConfig(vec![0x11, 0x90])],
+            allow_not_hardware: true,
+            ..Default::default()
+        })
+        .expect("open audio decoder");
+    let frames: usize = decode_all(decoder, chunks)
+        .iter()
+        .map(AudioData::frames)
+        .sum();
+    println!("aac: {frames} frames");
+    assert!(frames >= 4000, "aac: {frames} frames");
 }
 
 #[test]

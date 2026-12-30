@@ -633,7 +633,7 @@ async fn conformance() {
     );
     let mut results = refusal_cases(&backend);
     let mut ran = Vec::new();
-    for codec in [Codec::Vp8, Codec::H264] {
+    for codec in [Codec::Vp8, Codec::H264, Codec::Vp9, Codec::Av1, Codec::Hevc] {
         let can = |d| !caps.find(Media::Video, d, &codec).is_empty();
         if can(Direction::Decode) && can(Direction::Encode) {
             ran.push(codec.to_string());

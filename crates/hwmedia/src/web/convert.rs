@@ -125,7 +125,10 @@ pub async fn copy_frame_to_cpu(
         Some(format) => {
             return Err(Error::unsupported(
                 Layer::Backend,
-                format!("the browser only converts frames to RGBA, not {format:?}"),
+                format!(
+                    "the browser only converts frames to RGBA, not {format:?}; this frame is {:?}",
+                    frame.format()
+                ),
             ))
         }
         None => own.unwrap_or_else(|| {

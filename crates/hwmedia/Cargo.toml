@@ -166,6 +166,7 @@ features = [
   "VideoColorSpace", "VideoColorSpaceInit", "VideoColorPrimaries", "VideoTransferCharacteristics",
   "VideoMatrixCoefficients", "VideoEncoderBitrateMode", "DomRectReadOnly", "DomRectInit",
   "ImageDecodeOptions", "VideoFrameMetadata",
+  "OffscreenCanvas", "OffscreenCanvasRenderingContext2d",
 ]
 
 [dev-dependencies]

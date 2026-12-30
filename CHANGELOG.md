@@ -10,6 +10,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- On Firefox a `prefer-hardware` video codec is `Unverified`, not `Hardware`, because Firefox answers yes without looking at the hardware.
+- Firefox imports a browser `VideoFrame` into wgpu through an `OffscreenCanvas`, since its WebGPU does not take a `VideoFrame`.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 
