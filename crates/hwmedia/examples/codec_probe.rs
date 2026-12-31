@@ -342,7 +342,7 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
             if let FrameData::Cpu { planes, .. } = &image.data {
                 std::fs::write(output, &planes[0].data)?;
             }
-            println!("decoded {}x{} rgba8", image.width, image.height);
+            println!("decoded {}x{} rgba8 on hardware", image.width, image.height);
             Ok(())
         })
     }
@@ -368,7 +368,7 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
         let mut encoder = backend.open_image_encoder(config)?;
         pump(&mut *encoder, std::iter::once(Ok(image)), |chunk: Chunk| {
             std::fs::write(output, &chunk.data)?;
-            println!("encoded {} bytes", chunk.data.len());
+            println!("encoded {} bytes on hardware", chunk.data.len());
             Ok(())
         })
     }
