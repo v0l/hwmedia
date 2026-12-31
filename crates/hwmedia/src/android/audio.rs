@@ -15,7 +15,7 @@ const OPUS_FRAME_US: i64 = 20_000;
 fn head_of(side_data: &[SideData], codec: &MediaCodec) -> Option<Vec<u8>> {
     side_data.iter().find_map(|s| match (codec, s) {
         (MediaCodec::Aac, SideData::AudioSpecificConfig(b)) => Some(b.clone()),
-        (MediaCodec::Opus, SideData::Raw(b)) => Some(b.clone()),
+        (MediaCodec::Opus | MediaCodec::Flac, SideData::Raw(b)) => Some(b.clone()),
         _ => None,
     })
 }
@@ -39,6 +39,12 @@ pub(crate) fn decoder_format(config: &AudioDecoderConfig) -> crate::Result<Forma
             f.set_buffer("csd-0", &head);
             f.set_buffer("csd-1", &opus_pre_skip_ns(&head).to_le_bytes());
             f.set_buffer("csd-2", &OPUS_PREROLL_NS.to_le_bytes());
+        }
+        MediaCodec::Flac => {
+            let head = head.ok_or_else(|| {
+                Error::invalid_config("FLAC needs the stream header as raw side data")
+            })?;
+            f.set_buffer("csd-0", &head);
         }
         _ => {}
     }

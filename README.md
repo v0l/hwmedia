@@ -98,9 +98,9 @@ On a Mac the JPEG engine takes baseline images above a small size. It decodes 4:
 | AAC | encode | NI | SW | SW | emu | NI | ? | emu |
 | Opus | decode | NI | NI | SW | emu | ? | SW | emu |
 | Opus | encode | NI | NI | NI | NI | NI | SW | emu |
-| MP3 | decode | NI | NI | NI | NI | NI | SW | NI |
+| MP3 | decode | NI | NI | NI | NI | NI | SW | emu |
 | MP3 | encode | NI | NI | NI | NI | NI | no | NI |
-| FLAC | decode | NI | NI | NI | NI | NI | SW | NI |
+| FLAC | decode | NI | NI | NI | NI | NI | SW | emu |
 | FLAC | encode | NI | NI | NI | NI | NI | no | NI |
 | ALAC | decode | NI | NI | SW | emu | NI | no | NI |
 | ALAC | encode | NI | NI | SW | emu | NI | no | NI |

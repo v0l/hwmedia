@@ -356,7 +356,7 @@ fn audio_subject(codec: Codec) -> AudioSubject {
             allow_not_hardware: true,
         },
         encoder: audio_encoder_config(codec),
-        unsupported_codec: Codec::Flac,
+        unsupported_codec: Codec::Alac,
         real: Some(AudioStreams {
             chunk: Arc::new(move |pts| {
                 let mut c = template.clone();
@@ -458,6 +458,55 @@ fn android_aac_fixture_decodes() {
         .sum();
     println!("aac: {frames} frames");
     assert!(frames >= 4000, "aac: {frames} frames");
+}
+
+fn fixture_config(codec: Codec, side_data: Vec<hwmedia::SideData>) -> AudioDecoderConfig {
+    AudioDecoderConfig {
+        codec,
+        sample_rate: 48000,
+        channels: 2,
+        side_data,
+        allow_not_hardware: true,
+        ..Default::default()
+    }
+}
+
+fn decoded_fixture(codec: Codec, side_data: Vec<hwmedia::SideData>, packets: Vec<&[u8]>) -> usize {
+    let decoder = hwmedia::android::backend()
+        .open_audio_decoder(fixture_config(codec.clone(), side_data))
+        .expect("open audio decoder");
+    let chunks = packets
+        .iter()
+        .zip(0..)
+        .map(|(p, n)| Chunk::new(p.to_vec(), n * 24_000, true))
+        .collect();
+    let out = decode_all(decoder, chunks);
+    assert!(out
+        .iter()
+        .all(|a| (a.sample_rate, a.channels) == (48000, 2)));
+    let frames = out.iter().map(AudioData::frames).sum();
+    println!("{codec}: {frames} frames");
+    frames
+}
+
+#[test]
+fn android_mp3_fixture_decodes() {
+    let data: &[u8] = include_bytes!("fixtures/sine.mp3");
+    let frames = decoded_fixture(Codec::Mp3, Vec::new(), data.chunks(384).collect());
+    assert!(frames >= 4000, "mp3: {frames} frames");
+}
+
+#[test]
+fn android_flac_fixture_decodes_every_sample() {
+    let data: &[u8] = include_bytes!("fixtures/sine.flac");
+    let packets = vec![&data[8286..9583], &data[9583..]];
+    let header = vec![hwmedia::SideData::Raw(data[..8286].to_vec())];
+    assert_eq!(decoded_fixture(Codec::Flac, header, packets), 4800);
+    let err = hwmedia::android::backend()
+        .open_audio_decoder(fixture_config(Codec::Flac, Vec::new()))
+        .err()
+        .expect("refused without the header");
+    assert_eq!(err.kind, hwmedia::ErrorKind::InvalidConfig);
 }
 
 #[test]
@@ -619,6 +668,18 @@ fn android_probe_agrees_with_dumpsys() {
     let device = hwmedia::android::backend().capabilities();
     println!("device probe\n{}", device.table());
     println!("dumpsys\n{}", from_dump.table());
+    let audio_decoders = |caps: &hwmedia::Capabilities| {
+        let mut codecs: Vec<String> = caps
+            .entries
+            .iter()
+            .filter(|e| e.media == Media::Audio && e.direction == Direction::Decode)
+            .map(|e| e.codec.to_string())
+            .collect();
+        codecs.sort();
+        codecs.dedup();
+        codecs
+    };
+    assert_eq!(audio_decoders(&device), audio_decoders(&from_dump));
     for entry in device
         .entries
         .iter()

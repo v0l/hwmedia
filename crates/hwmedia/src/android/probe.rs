@@ -335,10 +335,19 @@ pub fn probe() -> Capabilities {
                 }
             }
         }
-        for codec in [MediaCodec::Aac, MediaCodec::Opus] {
-            let Some(mime) = mime(&codec) else { continue };
+        let audio_codecs: &[MediaCodec] = match direction {
+            Direction::Decode => &[
+                MediaCodec::Aac,
+                MediaCodec::Opus,
+                MediaCodec::Mp3,
+                MediaCodec::Flac,
+            ],
+            Direction::Encode => &[MediaCodec::Aac, MediaCodec::Opus],
+        };
+        for codec in audio_codecs {
+            let Some(mime) = mime(codec) else { continue };
             for candidate in candidates(mime, direction) {
-                if let Some(entry) = audio_entry(&codec, mime, direction, &candidate) {
+                if let Some(entry) = audio_entry(codec, mime, direction, &candidate) {
                     caps.entries.push(entry);
                 }
             }
