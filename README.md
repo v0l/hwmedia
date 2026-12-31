@@ -41,8 +41,8 @@ What was run, and on what, for 0.3.1. The capability query on your machine is th
 | Mark | Meaning |
 | --- | --- |
 | **HW** | tested on hardware |
-| SW | tested, runs in software (reported `NotHardware`) |
-| emu | tested on an emulator only, not hardware |
+| SW | tested, reported `NotHardware` (software as far as the OS says) |
+| emu | tested on an emulator or simulator only, not hardware |
 | no | unsupported by the chip, OS or browser |
 | NI | not implemented in hwmedia |
 | ? | implemented, not verified |
@@ -92,26 +92,26 @@ Linux (NVIDIA, VA-API, Vulkan, Pi 4) has no audio backend (NI). Images on Linux 
 
 | Codec | Direction | VA-API | Win | Mac | iOS | LG | Web | Android |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| AAC | decode | NI | SW | SW | SW | ? | SW | emu |
-| AAC | encode | NI | SW | SW | SW | NI | ? | emu |
-| Opus | decode | NI | NI | SW | SW | ? | SW | emu |
+| AAC | decode | NI | SW | SW | emu | ? | SW | emu |
+| AAC | encode | NI | SW | SW | emu | NI | ? | emu |
+| Opus | decode | NI | NI | SW | emu | ? | SW | emu |
 | Opus | encode | NI | NI | NI | NI | NI | SW | emu |
 | MP3 | decode | NI | NI | NI | NI | NI | SW | NI |
 | MP3 | encode | NI | NI | NI | NI | NI | no | NI |
 | FLAC | decode | NI | NI | NI | NI | NI | SW | NI |
 | FLAC | encode | NI | NI | NI | NI | NI | no | NI |
-| ALAC | decode | NI | NI | SW | SW | NI | no | NI |
-| ALAC | encode | NI | NI | SW | SW | NI | no | NI |
-| JPEG | decode | **HW** | SW | SW | SW | NI | SW | emu |
-| JPEG | encode | **HW** | SW | SW | SW | NI | NI | emu |
-| PNG | decode | no | SW | SW | SW | NI | SW | emu |
-| PNG | encode | no | SW | SW | SW | NI | NI | emu |
+| ALAC | decode | NI | NI | SW | emu | NI | no | NI |
+| ALAC | encode | NI | NI | SW | emu | NI | no | NI |
+| JPEG | decode | **HW** | SW | SW | emu | NI | SW | emu |
+| JPEG | encode | **HW** | SW | SW | emu | NI | NI | emu |
+| PNG | decode | no | SW | SW | emu | NI | SW | emu |
+| PNG | encode | no | SW | SW | emu | NI | NI | emu |
 | WebP | decode | no | SW | NI | NI | NI | SW | emu |
 | WebP | encode | no | NI | NI | NI | NI | NI | NI |
-| HEIC | decode | NI | SW | **HW** | SW | NI | no | NI |
-| HEIC | encode | NI | NI | **HW** | SW | NI | NI | NI |
-| AVIF | decode | NI | SW | SW | SW | NI | SW | NI |
-| AVIF | encode | NI | NI | SW | SW | NI | NI | NI |
+| HEIC | decode | NI | SW | **HW** | emu | NI | no | NI |
+| HEIC | encode | NI | NI | **HW** | emu | NI | NI | NI |
+| AVIF | decode | NI | SW | SW | emu | NI | SW | NI |
+| AVIF | encode | NI | NI | SW | emu | NI | NI | NI |
 
 Audio output readers are separate, see `cargo run --example sink`. LG also takes AC3 and EAC3 audio through Starfish (?).
 
