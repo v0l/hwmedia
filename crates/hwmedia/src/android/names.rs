@@ -16,6 +16,8 @@ pub fn mime(codec: &Codec) -> Option<&'static str> {
         Codec::Av1 => "video/av01",
         Codec::Aac => "audio/mp4a-latm",
         Codec::Opus => "audio/opus",
+        Codec::Flac => "audio/flac",
+        Codec::Mp3 => "audio/mpeg",
         Codec::Other(name) if name == DOLBY_VISION_NAME => DOLBY_VISION_MIME,
         _ => return None,
     })
