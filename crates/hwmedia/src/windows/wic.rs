@@ -132,10 +132,7 @@ fn offered(
         let Some(mime) = mime_of_codec(&codec) else {
             continue;
         };
-        for (direction, list) in [
-            (Direction::Decode, decoders),
-            (Direction::Encode, encoders),
-        ] {
+        for (direction, list) in [(Direction::Decode, decoders), (Direction::Encode, encoders)] {
             if direction == Direction::Encode && !matches!(codec, Codec::Jpeg | Codec::Png) {
                 continue;
             }
