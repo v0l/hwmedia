@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
 
+use crate::parse::bits::split_annex_b;
+use crate::parse::{h264, hevc};
+use crate::picture_size::{H264_SPS, HEVC_SPS};
 use crate::{
     Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, OutputFormat,
     OutputPreference, Packaging, PixelFormat, Plane, Result, SubmitError, VideoDecoderConfig,
@@ -433,6 +436,34 @@ impl V4l2Decoder {
 
 const CAPTURE_FORMAT_ORDER: [u32; 2] = [PIX_NM12, PIX_NV12];
 
+fn check_parameter_sets(pixel_format: u32, annex_b: &[u8]) -> Result<()> {
+    for nal in split_annex_b(annex_b) {
+        let Some(&header) = nal.first() else {
+            continue;
+        };
+        let layout = if pixel_format == PIX_H264 && header & 0x1f == H264_SPS {
+            h264::parse_sps(nal)
+                .map(|s| (s.chroma_format_idc, s.bit_depth_luma, s.bit_depth_chroma))
+        } else if pixel_format == PIX_HEVC && hevc::nal_type(nal) == HEVC_SPS {
+            hevc::parse_sps(nal)
+                .map(|s| (s.chroma_format_idc, s.bit_depth_luma, s.bit_depth_chroma))
+        } else {
+            None
+        };
+        if let Some((chroma, luma_bits, chroma_bits)) = layout {
+            if chroma > 1 || luma_bits != 8 || chroma_bits != 8 {
+                return Err(Error::unsupported(
+                    Layer::Backend,
+                    format!(
+                        "the V4L2 decoder takes 8 bit 4:2:0 only, the stream is {luma_bits} bit with chroma format {chroma}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn copy_nv12(buffer: &CaptureBuffer, l: &CaptureLayout) -> FrameData {
     let y_map = buffer.maps[0].bytes();
     let uv_map = buffer.maps.get(1).map(Mapped::bytes);
@@ -488,6 +519,11 @@ impl Instance for V4l2Decoder {
                 Error::invalid_state("the first input after open or reset must be a key chunk"),
                 input,
             ));
+        }
+        if input.key {
+            if let Err(e) = check_parameter_sets(self.pixel_format, &input.data) {
+                return Err(SubmitError::Failed(e, input));
+            }
         }
         self.reclaim_outputs();
         let Some(index) = self.outputs.iter().position(|o| o.free) else {
@@ -647,6 +683,51 @@ mod tests {
         (0..rows * 640)
             .map(|i| ((i / 640) as u8).wrapping_mul(7) ^ (i as u8) ^ salt)
             .collect()
+    }
+
+    const H264_8_BIT: &[u8] = &[
+        0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x2f, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00, 0x01,
+        0x00, 0x00, 0x03, 0x00, 0x32, 0x0f, 0x16, 0x2e, 0x48,
+    ];
+    const H264_10_BIT: &[u8] = &[
+        0x67, 0x6e, 0x00, 0x1e, 0xa6, 0xcd, 0x94, 0x0a, 0x02, 0xff, 0x97, 0x01, 0x10, 0x00, 0x00,
+        0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x62, 0xd9, 0x60,
+    ];
+    const H264_444: &[u8] = &[
+        0x67, 0xf4, 0x00, 0x1e, 0x91, 0x9b, 0x28, 0x14, 0x05, 0xff, 0x13, 0x80, 0x88, 0x00, 0x00,
+        0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x01, 0x90, 0x78, 0xb1, 0x6c, 0xb0,
+    ];
+    const HEVC_8_BIT: &[u8] = &[
+        0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x03, 0x00, 0x3f, 0xa0, 0x05, 0x02, 0x01, 0x69, 0x65, 0x95, 0x9a, 0x49, 0x32, 0xbc, 0x05,
+        0xa0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+    ];
+    const HEVC_10_BIT: &[u8] = &[
+        0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x03, 0x00, 0x5d, 0xa0, 0x02, 0x80, 0x80, 0x2d, 0x13, 0x65, 0x95, 0x9a, 0x49, 0x32, 0xbc,
+        0x05, 0xa0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+    ];
+
+    #[test]
+    fn a_stream_that_cannot_come_out_as_8_bit_420_is_refused_as_unsupported() {
+        for (format, set, supported) in [
+            (PIX_H264, H264_8_BIT, true),
+            (PIX_H264, H264_10_BIT, false),
+            (PIX_H264, H264_444, false),
+            (PIX_HEVC, HEVC_8_BIT, true),
+            (PIX_HEVC, HEVC_10_BIT, false),
+        ] {
+            let unit = [&[0, 0, 0, 1][..], set].concat();
+            let got = check_parameter_sets(format, &unit);
+            if supported {
+                assert!(got.is_ok(), "{got:?}");
+            } else {
+                assert!(
+                    matches!(&got, Err(e) if e.kind == crate::ErrorKind::Unsupported),
+                    "{got:?}"
+                );
+            }
+        }
     }
 
     #[test]

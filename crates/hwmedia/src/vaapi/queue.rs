@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::error::Layer;
 use crate::{
     Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, OutputFormat, OutputPreference,
-    Result, SubmitError, VideoFrame,
+    Result, SubmitError, VideoEncoderInput, VideoFrame,
 };
 
 use super::decoder::{export_dma, read_back};
@@ -104,6 +105,122 @@ impl Queue {
             return Err(Error::invalid_state("the decoder is closed"));
         }
         Ok(())
+    }
+}
+
+pub trait VaEncode: Send {
+    fn encode(&mut self, input: &VideoEncoderInput) -> Result<Chunk>;
+    fn reset(&mut self);
+    fn release(&mut self);
+}
+
+pub struct VaEncoder<C: VaEncode> {
+    codec: C,
+    events: VecDeque<Event<Chunk>>,
+    queued: usize,
+    next_flush: u64,
+    failed: Option<Error>,
+    closed: bool,
+}
+
+impl<C: VaEncode> VaEncoder<C> {
+    pub fn new(codec: C) -> Self {
+        VaEncoder {
+            codec,
+            events: VecDeque::new(),
+            queued: 0,
+            next_flush: 1,
+            failed: None,
+            closed: false,
+        }
+    }
+
+    fn open(&self) -> Result<()> {
+        if self.closed {
+            return Err(Error::invalid_state("the encoder is closed"));
+        }
+        Ok(())
+    }
+}
+
+impl<C: VaEncode> Instance for VaEncoder<C> {
+    type Input = VideoEncoderInput;
+    type Output = Chunk;
+
+    fn submit(
+        &mut self,
+        input: VideoEncoderInput,
+    ) -> std::result::Result<(), SubmitError<VideoEncoderInput>> {
+        if let Err(e) = self.open() {
+            return Err(SubmitError::Failed(e, input));
+        }
+        if let Some(e) = &self.failed {
+            return Err(SubmitError::Failed(e.clone(), input));
+        }
+        if self.queued >= OUTPUT_CAP {
+            return Err(SubmitError::Full(input));
+        }
+        match self.codec.encode(&input) {
+            Ok(chunk) => {
+                self.events.push_back(Event::Output(chunk));
+                self.queued += 1;
+                Ok(())
+            }
+            Err(e) if e.layer == Layer::Api || e.layer == Layer::Backend => {
+                Err(SubmitError::Failed(e, input))
+            }
+            Err(e) => {
+                self.failed = Some(e.clone());
+                self.events.push_back(Event::Error(e));
+                Ok(())
+            }
+        }
+    }
+
+    fn poll(&mut self) -> Option<Event<Chunk>> {
+        if self.closed {
+            return None;
+        }
+        let event = self.events.pop_front()?;
+        if matches!(event, Event::Output(_)) {
+            self.queued = self.queued.saturating_sub(1);
+        }
+        Some(event)
+    }
+
+    fn flush(&mut self) -> Result<FlushId> {
+        self.open()?;
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let id = FlushId(self.next_flush);
+        self.next_flush += 1;
+        self.events.push_back(Event::Flushed(id));
+        Ok(id)
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        self.open()?;
+        self.events.clear();
+        self.queued = 0;
+        self.failed = None;
+        self.codec.reset();
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.events.clear();
+        self.codec.release();
+    }
+}
+
+impl<C: VaEncode> Drop for VaEncoder<C> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

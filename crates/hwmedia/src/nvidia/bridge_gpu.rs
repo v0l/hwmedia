@@ -1,14 +1,13 @@
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
 use cudarc::driver::sys::{
-    cuMemAddressFree, cuMemAddressReserve, cuMemCreate, cuMemExportToShareableHandle,
-    cuMemFreeHost, cuMemGetAllocationGranularity, cuMemHostAlloc, cuMemMap, cuMemRelease,
-    cuMemSetAccess, cuMemUnmap, cuMemcpy2DAsync_v2, cuStreamCreate, cuStreamDestroy_v2,
-    cuStreamSynchronize, CUdeviceptr, CUmemAccessDesc, CUmemAccess_flags,
-    CUmemAllocationGranularity_flags, CUmemAllocationHandleType, CUmemAllocationProp,
-    CUmemAllocationType, CUmemLocationType, CUmemorytype, CUresult, CUstream, CUDA_MEMCPY2D,
+    cuDestroyExternalMemory, cuExternalMemoryGetMappedBuffer, cuImportExternalMemory,
+    cuMemFreeHost, cuMemFree_v2, cuMemHostAlloc, cuMemcpy2DAsync_v2, cuStreamCreate,
+    cuStreamDestroy_v2, cuStreamSynchronize, CUDA_EXTERNAL_MEMORY_HANDLE_DESC_st__bindgen_ty_1,
+    CUdeviceptr, CUexternalMemory, CUexternalMemoryHandleType, CUmemorytype, CUresult, CUstream,
+    CUDA_EXTERNAL_MEMORY_BUFFER_DESC, CUDA_EXTERNAL_MEMORY_HANDLE_DESC, CUDA_MEMCPY2D,
 };
 use cudarc::driver::CudaContext;
 use wgpu::hal::api::Vulkan;
@@ -118,13 +117,12 @@ struct Target {
     pitch: usize,
 }
 
+const CUDA_EXTERNAL_MEMORY_DEDICATED: u32 = 1;
+
 struct DeviceMemory {
     context: Arc<CudaContext>,
-    handle: u64,
+    external: CUexternalMemory,
     va: CUdeviceptr,
-    size: usize,
-    mapped: bool,
-    reserved: bool,
 }
 
 unsafe impl Send for DeviceMemory {}
@@ -133,14 +131,11 @@ unsafe impl Sync for DeviceMemory {}
 impl Drop for DeviceMemory {
     fn drop(&mut self) {
         let _scope = ContextScope::enter(&self.context);
-        if self.mapped {
-            unsafe { cuMemUnmap(self.va, self.size) };
+        if self.va != 0 {
+            unsafe { cuMemFree_v2(self.va) };
         }
-        if self.reserved {
-            unsafe { cuMemAddressFree(self.va, self.size) };
-        }
-        if self.handle != 0 {
-            unsafe { cuMemRelease(self.handle) };
+        if !self.external.is_null() {
+            unsafe { cuDestroyExternalMemory(self.external) };
         }
     }
 }
@@ -243,61 +238,51 @@ impl OpaquePath {
             )
         };
 
-        let (memory, fd) = match self.export(requirements.size as usize) {
-            Ok(pair) => pair,
-            Err(e) => {
-                destroy_image(image);
-                return Err(e);
-            }
-        };
-        let size = memory.size;
         let properties =
             unsafe { instance.get_physical_device_memory_properties(hal.raw_physical_device()) };
         let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        let types: Vec<u32> = (0..properties.memory_type_count)
-            .filter(|i| requirements.memory_type_bits & (1 << i) != 0)
-            .collect();
-        let ordered = types
-            .iter()
-            .copied()
-            .filter(|i| {
-                properties.memory_types[*i as usize]
+        let Some(index) = (0..properties.memory_type_count).find(|i| {
+            requirements.memory_type_bits & (1 << i) != 0
+                && properties.memory_types[*i as usize]
                     .property_flags
                     .contains(local)
-            })
-            .chain(types.iter().copied());
-        let mut allocated = None;
-        let mut errors = Vec::new();
-        for index in ordered {
-            let duplicate = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-            if duplicate < 0 {
-                errors.push(format!("type {index}: the descriptor cannot be duplicated"));
-                continue;
-            }
-            let mut import = vk::ImportMemoryFdInfoKHR::default()
-                .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD)
-                .fd(duplicate);
-            let allocate = vk::MemoryAllocateInfo::default()
-                .allocation_size(size as u64)
-                .memory_type_index(index)
-                .push_next(&mut import);
-            match unsafe { raw.allocate_memory(&allocate, None) } {
-                Ok(m) => {
-                    allocated = Some(m);
-                    break;
-                }
-                Err(e) => {
-                    unsafe { libc::close(duplicate) };
-                    errors.push(format!("type {index}: {e}"));
-                }
-            }
-        }
-        let Some(vk_memory) = allocated else {
+        }) else {
             destroy_image(image);
             return Err(Error::unsupported(
                 Layer::Os,
-                format!("no Vulkan memory type imports the CUDA fd: {errors:?}"),
+                "no device local Vulkan memory type takes the plane image",
             ));
+        };
+        let mut exported = vk::ExportMemoryAllocateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+        let allocate = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(index)
+            .push_next(&mut exported)
+            .push_next(&mut dedicated);
+        let vk_memory = match unsafe { raw.allocate_memory(&allocate, None) } {
+            Ok(memory) => memory,
+            Err(e) => {
+                destroy_image(image);
+                return Err(vulkan(e, "vkAllocateMemory exportable"));
+            }
+        };
+        let get = vk::MemoryGetFdInfoKHR::default()
+            .memory(vk_memory)
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let memory = unsafe {
+            ash::khr::external_memory_fd::Device::new(instance, &raw).get_memory_fd(&get)
+        }
+        .map_err(|e| vulkan(e, "vkGetMemoryFdKHR"))
+        .and_then(|fd| self.import(unsafe { OwnedFd::from_raw_fd(fd) }, requirements.size));
+        let memory = match memory {
+            Ok(memory) => memory,
+            Err(e) => {
+                destroy_image(image);
+                unsafe { raw.free_memory(vk_memory, None) };
+                return Err(e);
+            }
         };
         if let Err(e) = unsafe { raw.bind_image_memory(image, vk_memory, 0) } {
             destroy_image(image);
@@ -357,70 +342,36 @@ impl OpaquePath {
         })
     }
 
-    fn export(&self, wanted: usize) -> Result<(DeviceMemory, OwnedFd), Error> {
+    fn import(&self, fd: OwnedFd, size: u64) -> Result<DeviceMemory, Error> {
         let context = &self.cuda.context;
         let _scope = ContextScope::enter(context);
-        let mut prop: CUmemAllocationProp = unsafe { std::mem::zeroed() };
-        prop.type_ = CUmemAllocationType::CU_MEM_ALLOCATION_TYPE_PINNED;
-        prop.requestedHandleTypes =
-            CUmemAllocationHandleType::CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
-        prop.location.type_ = CUmemLocationType::CU_MEM_LOCATION_TYPE_DEVICE;
-        prop.location.id = context.cu_device();
-        let mut granularity = 0usize;
-        driver(
-            unsafe {
-                cuMemGetAllocationGranularity(
-                    &mut granularity,
-                    &prop,
-                    CUmemAllocationGranularity_flags::CU_MEM_ALLOC_GRANULARITY_MINIMUM,
-                )
-            },
-            "cuMemGetAllocationGranularity",
-        )?;
-        let size = wanted.next_multiple_of(granularity.max(1));
+        let mut payload: CUDA_EXTERNAL_MEMORY_HANDLE_DESC_st__bindgen_ty_1 =
+            unsafe { std::mem::zeroed() };
+        payload.fd = fd.as_raw_fd();
+        let handle = CUDA_EXTERNAL_MEMORY_HANDLE_DESC {
+            type_: CUexternalMemoryHandleType::CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD,
+            handle: payload,
+            size,
+            flags: CUDA_EXTERNAL_MEMORY_DEDICATED,
+            reserved: [0; 16],
+        };
         let mut memory = DeviceMemory {
             context: context.clone(),
-            handle: 0,
+            external: std::ptr::null_mut(),
             va: 0,
-            size,
-            mapped: false,
-            reserved: false,
         };
         driver(
-            unsafe { cuMemCreate(&mut memory.handle, size, &prop, 0) },
-            "cuMemCreate",
+            unsafe { cuImportExternalMemory(&mut memory.external, &handle) },
+            "cuImportExternalMemory",
         )?;
+        let _ = fd.into_raw_fd();
+        let mut buffer: CUDA_EXTERNAL_MEMORY_BUFFER_DESC = unsafe { std::mem::zeroed() };
+        buffer.size = size;
         driver(
-            unsafe { cuMemAddressReserve(&mut memory.va, size, 0, 0, 0) },
-            "cuMemAddressReserve",
+            unsafe { cuExternalMemoryGetMappedBuffer(&mut memory.va, memory.external, &buffer) },
+            "cuExternalMemoryGetMappedBuffer",
         )?;
-        memory.reserved = true;
-        driver(
-            unsafe { cuMemMap(memory.va, size, 0, memory.handle, 0) },
-            "cuMemMap",
-        )?;
-        memory.mapped = true;
-        let access = CUmemAccessDesc {
-            location: prop.location,
-            flags: CUmemAccess_flags::CU_MEM_ACCESS_FLAGS_PROT_READWRITE,
-        };
-        driver(
-            unsafe { cuMemSetAccess(memory.va, size, &access, 1) },
-            "cuMemSetAccess",
-        )?;
-        let mut shareable: i32 = -1;
-        driver(
-            unsafe {
-                cuMemExportToShareableHandle(
-                    (&mut shareable as *mut i32).cast(),
-                    memory.handle,
-                    CUmemAllocationHandleType::CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR,
-                    0,
-                )
-            },
-            "cuMemExportToShareableHandle",
-        )?;
-        Ok((memory, unsafe { OwnedFd::from_raw_fd(shareable) }))
+        Ok(memory)
     }
 }
 

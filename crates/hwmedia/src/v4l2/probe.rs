@@ -13,6 +13,8 @@ pub const HEVC_PROFILE_MAIN_STILL: u32 = 3;
 pub const DECODE_MODE_FRAME_BASED: u32 = 1;
 pub const START_CODE_NONE: u32 = 0;
 
+const DRIVERS_TESTED_ON_HARDWARE: [&str; 1] = ["bcm2835-codec"];
+
 pub const STATELESS_CAPTURE_FORMATS: [u32; 2] = [PIX_NV12_COL128_MP, PIX_NV12_10_COL128_MP];
 
 const REQUIRED_HEVC_CONTROLS: [(u32, &str); 4] = [
@@ -24,6 +26,7 @@ const REQUIRED_HEVC_CONTROLS: [(u32, &str); 4] = [
 
 #[derive(Clone, Debug, Default)]
 pub struct NodeProbe {
+    pub driver: String,
     pub output_formats: Vec<u32>,
     pub capture_formats: Vec<u32>,
     pub max_sizes: HashMap<u32, (u32, u32)>,
@@ -218,7 +221,11 @@ fn stateful_entry(probe: &NodeProbe, format: u32, codec: Codec) -> Option<CodecC
         Media::Video,
         Direction::Decode,
         codec,
-        Implementation::Unverified,
+        if DRIVERS_TESTED_ON_HARDWARE.contains(&probe.driver.as_str()) {
+            Implementation::Hardware
+        } else {
+            Implementation::Unverified
+        },
     );
     entry.provider = "v4l2".into();
     entry.max_width = w;
@@ -298,6 +305,7 @@ mod tests {
 
     fn pi_node() -> NodeProbe {
         NodeProbe {
+            driver: "rpi-hevc-dec".into(),
             output_formats: vec![PIX_HEVC_SLICE],
             capture_formats: vec![
                 PIX_NV12_COL128_MP,
@@ -338,6 +346,20 @@ mod tests {
         assert_eq!(e.implementation, Implementation::Hardware);
         assert_eq!(e.native, vec![NativeKind::DmaBuf]);
         assert_eq!(node.unwrap().media, "/dev/media0");
+    }
+
+    #[test]
+    fn only_a_driver_tested_on_hardware_is_listed_as_hardware() {
+        for (driver, expected) in [
+            ("bcm2835-codec", Implementation::Hardware),
+            ("vicodec", Implementation::Unverified),
+            ("", Implementation::Unverified),
+        ] {
+            let mut p = stateful(&[PIX_NV12]);
+            p.driver = driver.into();
+            let (entries, _) = entries_of(&p, hevc_only).unwrap();
+            assert_eq!(entries[0].implementation, expected, "{driver}");
+        }
     }
 
     #[test]

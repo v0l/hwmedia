@@ -180,8 +180,14 @@ fn stream(clip: &Clip) -> Vec<Chunk> {
                 "hevc"
             },
         ]);
-        command.arg(&path);
+        let partial = path.with_extension(format!(
+            "{}.{:?}.part",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        command.arg(&partial);
         assert!(command.status().expect("ffmpeg on the host").success());
+        std::fs::rename(&partial, &path).unwrap();
     }
     let data = std::fs::read(&path).unwrap();
     let header_len = if clip.codec == Codec::H264 { 1 } else { 2 };

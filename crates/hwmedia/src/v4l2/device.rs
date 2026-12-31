@@ -121,10 +121,20 @@ impl Device {
         let mut s: FrmSizeEnum = zeroed();
         s.index = 0;
         s.pixel_format = pixel_format;
-        if self.call(VIDIOC_ENUM_FRAMESIZES, &mut s).is_err() {
-            return (0, 0);
+        if self.call(VIDIOC_ENUM_FRAMESIZES, &mut s).is_ok() {
+            return max_size_of(&s);
         }
-        max_size_of(&s)
+        clamped_size(|asked| {
+            let mut fmt: Format = zeroed();
+            fmt.kind = BUF_TYPE_OUTPUT_MPLANE;
+            fmt.fmt.pix_mp.pixelformat = pixel_format;
+            fmt.fmt.pix_mp.width = asked;
+            fmt.fmt.pix_mp.height = asked;
+            fmt.fmt.pix_mp.num_planes = 1;
+            self.call(VIDIOC_TRY_FMT, &mut fmt).ok()?;
+            let got = unsafe { fmt.fmt.pix_mp };
+            (got.pixelformat == pixel_format).then_some((got.width, got.height))
+        })
     }
 
     pub fn control_range(&self, id: u32) -> Option<(i64, i64)> {
@@ -172,7 +182,15 @@ impl Device {
         .filter(|id| self.control_range(*id).is_some())
         .collect();
         let node = self.path.rsplit('/').next().unwrap_or_default();
+        let driver = self.query_caps().map_or_else(
+            |_| String::new(),
+            |cap| {
+                let name = cap.driver.split(|b| *b == 0).next().unwrap_or_default();
+                String::from_utf8_lossy(name).into_owned()
+            },
+        );
         NodeProbe {
+            driver,
             output_formats,
             capture_formats: self.capture_formats(),
             max_sizes,
@@ -207,6 +225,13 @@ pub fn max_size_of(s: &FrmSizeEnum) -> (u32, u32) {
     match s.kind {
         1 => (s.u[0], s.u[1]),
         2 | 3 => (s.u[1], s.u[4]),
+        _ => (0, 0),
+    }
+}
+
+pub fn clamped_size(try_size: impl Fn(u32) -> Option<(u32, u32)>) -> (u32, u32) {
+    match try_size(u32::MAX) {
+        Some((w, h)) if w < u32::MAX && h < u32::MAX => (w, h),
         _ => (0, 0),
     }
 }

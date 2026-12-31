@@ -8,7 +8,7 @@ use crate::{
 };
 use cudarc::driver::CudaContext;
 use kodecs_nvenc::sys::nvEncodeAPI::{
-    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE,
+    NVENC_INFINITE_GOPLENGTH, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE, NV_ENC_CAPS,
     NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER,
     NV_ENC_CREATE_BITSTREAM_BUFFER_VER, NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER,
     NV_ENC_INITIALIZE_PARAMS, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_INPUT_RESOURCE_TYPE,
@@ -167,7 +167,7 @@ fn check_native(
             ),
         ));
     }
-    cuda_layout(cuda, width, height, pixel).map(|_| ())
+    cuda_layout(cuda, width, height, pixel)
 }
 
 fn cuda_layout(
@@ -175,7 +175,7 @@ fn cuda_layout(
     width: u32,
     height: u32,
     pixel: PixelFormat,
-) -> Result<u32, Error> {
+) -> Result<(), Error> {
     let layer = crate::Layer::Backend;
     let bytes = bytes_per_sample(pixel);
     if cuda.planes.len() != 1 + chroma_planes(pixel) {
@@ -197,7 +197,7 @@ fn cuda_layout(
             ));
         }
     }
-    Ok(total_rows(pixel, height as usize) as u32)
+    Ok(())
 }
 
 struct PlaneView<'a> {
@@ -309,6 +309,27 @@ impl Engine {
         let chroma_idc = if wide { 3 } else { 1 };
         let codec_guid = codec_guid(&config.codec)
             .ok_or_else(|| Error::unsupported(crate::Layer::Backend, "codec has no NVENC id"))?;
+        let minimum = |cap| session.cap(codec_guid, cap).unwrap_or(0).max(0) as u32;
+        let min_width = minimum(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MIN);
+        let min_height = minimum(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MIN);
+        if !wide && (!config.width.is_multiple_of(2) || !config.height.is_multiple_of(2)) {
+            return Err(Error::unsupported(
+                crate::Layer::Backend,
+                format!(
+                    "NVENC encodes 4:2:0 in even sizes only, not {}x{}",
+                    config.width, config.height
+                ),
+            ));
+        }
+        if config.width < min_width || config.height < min_height {
+            return Err(Error::unsupported(
+                crate::Layer::Os,
+                format!(
+                    "NVENC encodes {} from {min_width}x{min_height} up, not {}x{}",
+                    config.codec, config.width, config.height
+                ),
+            ));
+        }
         let tuning = NV_ENC_TUNING_INFO::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         let mut preset = NV_ENC_PRESET_CONFIG {
             version: NV_ENC_PRESET_CONFIG_VER,
@@ -545,14 +566,14 @@ impl Engine {
         Ok(pitch)
     }
 
-    fn map_cuda(&self, cuda: &crate::CudaDeviceFrame, rows: u32) -> Result<MappedInput, Error> {
+    fn map_cuda(&self, cuda: &crate::CudaDeviceFrame) -> Result<MappedInput, Error> {
         let api = self.session.api;
         let handle = self.session.handle;
         let mut register = NV_ENC_REGISTER_RESOURCE {
             version: NV_ENC_REGISTER_RESOURCE_VER,
             resourceType: NV_ENC_INPUT_RESOURCE_TYPE::NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
             width: self.width,
-            height: rows,
+            height: self.height,
             pitch: cuda.pitch as u32,
             resourceToRegister: cuda.device_ptr as usize as *mut c_void,
             bufferFormat: self.buffer_format,
@@ -596,8 +617,8 @@ impl Engine {
                 let cuda = native
                     .cuda()
                     .ok_or_else(|| Error::unsupported(crate::Layer::Backend, "native frame"))?;
-                let rows = cuda_layout(cuda, self.width, self.height, self.pixel())?;
-                let mapped = self.map_cuda(cuda, rows)?;
+                cuda_layout(cuda, self.width, self.height, self.pixel())?;
+                let mapped = self.map_cuda(cuda)?;
                 pitch = cuda.pitch;
                 native_input = Some(mapped);
             }

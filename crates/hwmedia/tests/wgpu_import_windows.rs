@@ -464,7 +464,8 @@ fn media_foundation_p010_frames_import_and_match_the_cpu_decode() {
     for (codec, chunk) in [
         (
             Codec::Hevc,
-            streams::hevc_units(include_bytes!("fixtures/hevc_10.h265")).remove(0),
+            streams::hevc_units(include_bytes!("fixtures/hevc_10.h265"), streams::FRAME_US)
+                .remove(0),
         ),
         (
             Codec::Vp9,

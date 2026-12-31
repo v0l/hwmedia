@@ -29,6 +29,17 @@ pub use backend::{probe, shared_backend, ProbeLine, ProbeReport, WebBackend};
 pub use convert::{browser_video_frame, copy_frame_to_cpu, native_frame};
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) fn is_firefox() -> bool {
+    let property = |object: &wasm_bindgen::JsValue, name: &str| {
+        js_sys::Reflect::get(object, &name.into()).unwrap_or(wasm_bindgen::JsValue::UNDEFINED)
+    };
+    let navigator = property(&js_sys::global(), "navigator");
+    property(&navigator, "userAgent")
+        .as_string()
+        .is_some_and(|agent| agent.contains("Firefox/"))
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn backend() -> Arc<dyn Backend> {
     Arc::new(shared_backend())
 }

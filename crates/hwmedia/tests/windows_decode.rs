@@ -63,7 +63,7 @@ fn references() -> Vec<Stream> {
 fn units(codec: &Codec, data: &[u8]) -> Vec<hwmedia::Chunk> {
     match codec {
         Codec::H264 => streams::annex_b_units(data, |h| h & 0x1f == 9, 1),
-        Codec::Hevc => streams::hevc_units(data),
+        Codec::Hevc => streams::hevc_units(data, streams::FRAME_US),
         _ => streams::ivf_units(data),
     }
 }

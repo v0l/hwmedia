@@ -13,7 +13,8 @@ use cudarc::driver::CudaContext;
 use kodecs_nvenc::cuvid::Api;
 use kodecs_nvenc::sys::cuviddec::{
     cudaVideoChromaFormat, cudaVideoCodec, cudaVideoCreateFlags, cudaVideoDeinterlaceMode,
-    cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECREATEINFO, CUVIDPICPARAMS, CUVIDPROCPARAMS,
+    cudaVideoSurfaceFormat, CUvideodecoder, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDPICPARAMS,
+    CUVIDPROCPARAMS,
 };
 use kodecs_nvenc::sys::nvcuvid::{
     CUvideopacketflags, CUvideoparser, CUVIDEOFORMAT, CUVIDPARSERDISPINFO, CUVIDPARSERPARAMS,
@@ -21,7 +22,7 @@ use kodecs_nvenc::sys::nvcuvid::{
 };
 
 use super::download::{Download, Landed, Request};
-use super::layout::{bytes_per_sample, chroma_plane_rows, chroma_planes, pixel_for, total_rows};
+use super::layout::{chroma_plane_rows, chroma_planes, pixel_for, row_bytes, total_rows};
 use super::probe::{cuvid_chroma, cuvid_codec};
 use super::queue::{Command, Link, Taken, Worker};
 
@@ -110,7 +111,6 @@ pub(crate) fn open(
             ));
         }
     }
-    let native = config.output == OutputPreference::Native;
     let (ready_tx, ready_rx) = mpsc::channel();
     let worker = Worker::spawn(
         INPUT_CAPACITY,
@@ -119,7 +119,7 @@ pub(crate) fn open(
         move |link| match context.bind_to_thread() {
             Ok(()) => {
                 let _ = ready_tx.send(Ok(()));
-                run(api, context, codec, config, native, link);
+                run(api, context, codec, config, link);
             }
             Err(e) => {
                 let _ = ready_tx.send(Err(Error::platform(0, format!("CUDA context: {e:?}"))));
@@ -172,6 +172,7 @@ struct Ctx {
     codec: cudaVideoCodec,
     chroma: cudaVideoChromaFormat,
     link: Link<Chunk, VideoFrame>,
+    output: OutputPreference,
     generation: u64,
     decoder: CUvideodecoder,
     frame: Option<Frame>,
@@ -251,6 +252,31 @@ fn create_refusal(status: u32) -> Error {
     }
 }
 
+fn minimum_size(api: &Api, format: &CUVIDEOFORMAT) -> Result<(), Error> {
+    let mut caps: CUVIDDECODECAPS = unsafe { std::mem::zeroed() };
+    caps.eCodecType = format.codec;
+    caps.eChromaFormat = format.chroma_format;
+    caps.nBitDepthMinus8 = u32::from(format.bit_depth_luma_minus8);
+    let status = unsafe { (api.get_decoder_caps)(&mut caps) };
+    if status.0 != 0 || caps.bIsSupported == 0 {
+        return Err(Error::unsupported(
+            Layer::Os,
+            "NVDEC refused the stream format",
+        ));
+    }
+    let (min_width, min_height) = (u32::from(caps.nMinWidth), u32::from(caps.nMinHeight));
+    if format.coded_width < min_width || format.coded_height < min_height {
+        return Err(Error::unsupported(
+            Layer::Os,
+            format!(
+                "NVDEC decodes {min_width}x{min_height} and larger, the stream is {}x{}",
+                format.coded_width, format.coded_height
+            ),
+        ));
+    }
+    Ok(())
+}
+
 unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) -> i32 {
     let ctx = unsafe { &mut *user.cast::<Ctx>() };
     let format = unsafe { &*format };
@@ -277,6 +303,26 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         ));
         return 0;
     }
+    let depth = format.bit_depth_luma_minus8 + 8;
+    let refusal = match ctx.output {
+        OutputPreference::Cpu(wanted) if wanted != pixel => Some(Error::unsupported(
+            Layer::Backend,
+            format!("a {depth} bit stream is delivered as {pixel:?}, not {wanted:?}"),
+        )),
+        _ => minimum_size(ctx.api, format).err(),
+    };
+    if let Some(e) = refusal {
+        ctx.fail(e);
+        return 0;
+    }
+    let width = (format.display_area.right - format.display_area.left).max(0) as u32;
+    let height = (format.display_area.bottom - format.display_area.top).max(0) as u32;
+    let (width, height) = if width == 0 || height == 0 {
+        (format.coded_width, format.coded_height)
+    } else {
+        (width, height)
+    };
+    let (target_width, target_height) = (width.next_multiple_of(2), height.next_multiple_of(2));
     ctx.destroy_decoder();
     let mut info: CUVIDDECODECREATEINFO = unsafe { std::mem::zeroed() };
     info.ulWidth = u64::from(format.coded_width);
@@ -286,12 +332,12 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.ChromaFormat = format.chroma_format;
     info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
     info.bitDepthMinus8 = u64::from(format.bit_depth_luma_minus8);
-    info.ulMaxWidth = u64::from(format.coded_width);
-    info.ulMaxHeight = u64::from(format.coded_height);
+    info.ulMaxWidth = info.ulWidth;
+    info.ulMaxHeight = info.ulHeight;
     info.display_area.left = format.display_area.left as i16;
     info.display_area.top = format.display_area.top as i16;
-    info.display_area.right = format.display_area.right as i16;
-    info.display_area.bottom = format.display_area.bottom as i16;
+    info.display_area.right = (format.display_area.left + target_width as i32) as i16;
+    info.display_area.bottom = (format.display_area.top + target_height as i32) as i16;
     info.OutputFormat = match pixel {
         PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12,
         PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016,
@@ -299,8 +345,8 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit,
     };
     info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
-    info.ulTargetWidth = u64::from(format.coded_width);
-    info.ulTargetHeight = u64::from(format.coded_height);
+    info.ulTargetWidth = u64::from(target_width);
+    info.ulTargetHeight = u64::from(target_height);
     info.ulNumOutputSurfaces = if ctx.native {
         NATIVE_OUTPUT_SURFACES
     } else {
@@ -317,21 +363,14 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         decoder: ctx.decoder,
         context: ctx.context.clone(),
     }));
-    let width = (format.display_area.right - format.display_area.left).max(0) as u32;
-    let height = (format.display_area.bottom - format.display_area.top).max(0) as u32;
-    let (width, height) = if width == 0 || height == 0 {
-        (format.coded_width, format.coded_height)
-    } else {
-        (width, height)
-    };
-    ctx.surface_height = format.coded_height;
+    ctx.surface_height = target_height;
     ctx.frame = Some(Frame {
         width,
         height,
         pixel,
     });
     if !ctx.native {
-        let row_bytes = width as usize * bytes_per_sample(pixel);
+        let row_bytes = row_bytes(pixel, width);
         let rows = total_rows(pixel, height as usize);
         match Download::new(&ctx.context, row_bytes * rows) {
             Ok(download) => ctx.download = Some(download),
@@ -417,7 +456,7 @@ fn read_frame(ctx: &mut Ctx, disp: &CUVIDPARSERDISPINFO) -> Result<Option<VideoF
             "cuvidMapVideoFrame64 failed",
         ));
     }
-    let row_bytes = width as usize * bytes_per_sample(pixel);
+    let row_bytes = row_bytes(pixel, width);
     if ctx.native {
         let handle = ctx
             .handle
@@ -502,14 +541,15 @@ impl Pipeline {
         context: &Arc<CudaContext>,
         codec: cudaVideoCodec,
         chroma: cudaVideoChromaFormat,
-        native: bool,
+        output: OutputPreference,
         link: &Link<Chunk, VideoFrame>,
         color: ColorSpace,
     ) -> Result<Self, Error> {
         let mut ctx = Box::new(Ctx {
             api,
             context: context.clone(),
-            native,
+            native: output == OutputPreference::Native,
+            output,
             handle: None,
             codec,
             chroma,
@@ -599,12 +639,28 @@ fn config_headers(config: &VideoDecoderConfig) -> Vec<Vec<u8>> {
     out
 }
 
+fn odd_vp8_size(codec: cudaVideoCodec, frame: &[u8]) -> Option<Error> {
+    let &[tag, _, _, 0x9d, 0x01, 0x2a, w0, w1, h0, h1, ..] = frame else {
+        return None;
+    };
+    if codec != cudaVideoCodec::cudaVideoCodec_VP8 || tag & 1 != 0 {
+        return None;
+    }
+    let width = u16::from_le_bytes([w0, w1]) & 0x3fff;
+    let height = u16::from_le_bytes([h0, h1]) & 0x3fff;
+    (width % 2 != 0 || height % 2 != 0).then(|| {
+        Error::unsupported(
+            Layer::Os,
+            format!("NVDEC decodes VP8 in even sizes only, the stream is {width}x{height}"),
+        )
+    })
+}
+
 fn run(
     api: &'static Api,
     context: Arc<CudaContext>,
     codec: cudaVideoCodec,
     config: VideoDecoderConfig,
-    native: bool,
     link: Link<Chunk, VideoFrame>,
 ) {
     let chroma = cuvid_chroma(config.chroma);
@@ -651,7 +707,15 @@ fn run(
                 }
                 active = true;
                 if pipeline.is_none() {
-                    match Pipeline::new(api, &context, codec, chroma, native, &link, config.color) {
+                    match Pipeline::new(
+                        api,
+                        &context,
+                        codec,
+                        chroma,
+                        config.output,
+                        &link,
+                        config.color,
+                    ) {
                         Ok(mut p) => {
                             p.ctx.generation = generation;
                             for header in &headers {
@@ -668,6 +732,11 @@ fn run(
                 }
                 let p = pipeline.as_mut().expect("pipeline was just made");
                 p.ctx.generation = generation;
+                if let Some(e) = odd_vp8_size(codec, &chunk.data) {
+                    failed = true;
+                    link.emit(generation, Event::Error(e));
+                    continue;
+                }
                 submitted += 1;
                 let flags = CUvideopacketflags::CUVID_PKT_TIMESTAMP as u32;
                 if let Err(e) = p.feed(&chunk.data, chunk.pts_us, flags) {

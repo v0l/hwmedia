@@ -1,13 +1,13 @@
 #![cfg(target_os = "linux")]
 
-use hwmedia::VaapiBackend;
-use hwmedia::{
-    Backend, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference, PixelFormat,
-    SubmitError, VideoDecoderConfig, VideoFrame,
-};
-
 #[path = "support/streams.rs"]
 mod streams;
+
+use hwmedia::VaapiBackend;
+use hwmedia::{
+    Backend, Chunk, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference,
+    PixelFormat, SubmitError, VideoDecoderConfig, VideoFrame,
+};
 
 const STREAM: &[u8] = include_bytes!("fixtures/hevc_b.h265");
 const REFERENCE: &[u8] = include_bytes!("fixtures/hevc_b.nv12");
@@ -34,6 +34,10 @@ fn backend() -> Option<VaapiBackend> {
     Some(b)
 }
 
+fn access_units(stream: &[u8]) -> Vec<Chunk> {
+    streams::hevc_units(stream, 40_000)
+}
+
 fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
     let config = VideoDecoderConfig {
         codec: Codec::Hevc,
@@ -57,7 +61,7 @@ fn decode_with(b: &VaapiBackend, config: VideoDecoderConfig, stream: &[u8]) -> V
             }
         }
     };
-    for mut chunk in streams::hevc_units(stream) {
+    for mut chunk in access_units(stream) {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,

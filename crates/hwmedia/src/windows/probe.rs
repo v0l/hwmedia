@@ -244,11 +244,11 @@ fn audio_entries(entries: &mut Vec<CodecCaps>) {
                     .rfind(|channels| rates.last().is_some_and(|rate| takes(*rate, *channels)))
                     .unwrap_or(0);
             }
-            let mut index = 0;
-            while direction == Direction::Encode {
-                let ty = unsafe { transform.GetOutputAvailableType(0, index) };
-                let Ok(ty) = ty else { break };
-                index += 1;
+            let listed = |index| match direction {
+                Direction::Decode => None,
+                Direction::Encode => unsafe { transform.GetOutputAvailableType(0, index) }.ok(),
+            };
+            for ty in (0..).map_while(listed) {
                 let rate = unsafe { ty.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }.unwrap_or(0);
                 let ch = unsafe { ty.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.unwrap_or(0) as u16;
                 if rate != 0 && !rates.contains(&rate) {

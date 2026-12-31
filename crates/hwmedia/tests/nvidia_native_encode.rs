@@ -9,9 +9,9 @@ use cudarc::driver::sys::{
 use cudarc::driver::CudaContext;
 use hwmedia::NvidiaBackend;
 use hwmedia::{
-    Backend, Chunk, Codec, CudaDeviceFrame, CudaPlane, ErrorKind, Event, FrameData, NativeFrame,
-    NativeKind, OutputPreference, PixelFormat, Plane, RateControl, SubmitError, VideoDecoderConfig,
-    VideoEncoderConfig, VideoEncoderInput, VideoFrame,
+    Backend, ChromaFormat, Chunk, Codec, CudaDeviceFrame, CudaPlane, ErrorKind, Event, FrameData,
+    NativeFrame, NativeKind, OutputPreference, PixelFormat, Plane, RateControl, SubmitError,
+    VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
 const W: u32 = 640;
@@ -158,9 +158,15 @@ fn encoder_config(codec: Codec) -> VideoEncoderConfig {
 }
 
 fn encode(backend: &NvidiaBackend, codec: Codec, make: &dyn Fn(u32) -> VideoFrame) -> Vec<Chunk> {
-    let mut encoder = backend
-        .open_video_encoder(encoder_config(codec))
-        .expect("open encoder");
+    try_encode(backend, encoder_config(codec), make).expect("encode")
+}
+
+fn try_encode(
+    backend: &NvidiaBackend,
+    config: VideoEncoderConfig,
+    make: &dyn Fn(u32) -> VideoFrame,
+) -> Result<Vec<Chunk>, hwmedia::Error> {
+    let mut encoder = backend.open_video_encoder(config)?;
     let mut chunks = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
     for n in 0..COUNT {
@@ -178,7 +184,7 @@ fn encode(backend: &NvidiaBackend, codec: Codec, make: &dyn Fn(u32) -> VideoFram
                         chunks.push(c);
                     }
                 }
-                Err(SubmitError::Failed(e, _)) => panic!("{e}"),
+                Err(SubmitError::Failed(e, _)) => return Err(e),
             }
         }
     }
@@ -193,7 +199,7 @@ fn encode(backend: &NvidiaBackend, codec: Codec, make: &dyn Fn(u32) -> VideoFram
     }
     encoder.close();
     assert_eq!(chunks.len(), COUNT as usize);
-    chunks
+    Ok(chunks)
 }
 
 fn decode(backend: &NvidiaBackend, codec: Codec, chunks: &[Chunk]) -> Vec<Vec<u8>> {
@@ -294,6 +300,150 @@ fn hevc_native_input_matches_host_copy() {
 #[test]
 fn av1_native_input_matches_host_copy() {
     native_input_matches_host_copy(Codec::Av1);
+}
+
+fn plane_shapes(format: PixelFormat) -> Vec<(usize, usize)> {
+    let (w, h) = (W as usize, H as usize);
+    match format {
+        PixelFormat::Nv12 => vec![(w, h), (w, h / 2)],
+        PixelFormat::P010 => vec![(w * 2, h), (w * 2, h / 2)],
+        PixelFormat::I444 => vec![(w, h); 3],
+        PixelFormat::I444P16 => vec![(w * 2, h); 3],
+        other => panic!("no plane shape for {other:?}"),
+    }
+}
+
+fn pattern_planes(format: PixelFormat, n: u32) -> Vec<Plane> {
+    let wide = matches!(format, PixelFormat::P010 | PixelFormat::I444P16);
+    plane_shapes(format)
+        .into_iter()
+        .enumerate()
+        .map(|(plane, (stride, rows))| {
+            let data = (0..stride * rows)
+                .map(|i| {
+                    if wide && i % 2 == 0 {
+                        0
+                    } else {
+                        (40 + plane * 30 + (i % stride) / 8 + i / stride / 4 + n as usize * 3) as u8
+                    }
+                })
+                .collect();
+            Plane { data, stride }
+        })
+        .collect()
+}
+
+fn upload(context: &Arc<CudaContext>, format: PixelFormat, n: u32) -> VideoFrame {
+    context.bind_to_thread().unwrap();
+    let shapes = plane_shapes(format);
+    let row_bytes = shapes[0].0;
+    let rows: usize = shapes.iter().map(|s| s.1).sum();
+    let mut ptr = 0u64;
+    let mut pitch = 0usize;
+    assert_eq!(
+        unsafe { cuMemAllocPitch_v2(&mut ptr, &mut pitch, row_bytes, rows, 16) },
+        CUresult::CUDA_SUCCESS
+    );
+    let mut planes = Vec::new();
+    let mut row = 0;
+    for plane in pattern_planes(format, n) {
+        let count = plane.data.len() / plane.stride;
+        let copy = CUDA_MEMCPY2D {
+            srcXInBytes: 0,
+            srcY: 0,
+            srcMemoryType: CUmemorytype::CU_MEMORYTYPE_HOST,
+            srcHost: plane.data.as_ptr().cast(),
+            srcDevice: 0,
+            srcArray: std::ptr::null_mut(),
+            srcPitch: plane.stride,
+            dstXInBytes: 0,
+            dstY: 0,
+            dstMemoryType: CUmemorytype::CU_MEMORYTYPE_DEVICE,
+            dstHost: std::ptr::null_mut(),
+            dstDevice: ptr + (row * pitch) as u64,
+            dstArray: std::ptr::null_mut(),
+            dstPitch: pitch,
+            WidthInBytes: plane.stride,
+            Height: count,
+        };
+        assert_eq!(unsafe { cuMemcpy2D_v2(&copy) }, CUresult::CUDA_SUCCESS);
+        planes.push(CudaPlane {
+            offset: row * pitch,
+            width_bytes: plane.stride,
+            rows: count,
+        });
+        row += count;
+    }
+    let guard = DeviceBuffer {
+        context: context.clone(),
+        ptr,
+    };
+    let device = CudaDeviceFrame::new(ptr, pitch, format, planes, Box::new(guard));
+    VideoFrame {
+        width: W,
+        height: H,
+        pts_us: i64::from(n) * 33_333,
+        duration_us: None,
+        color: Default::default(),
+        hdr: None,
+        data: FrameData::Native(NativeFrame::cuda_device(device)),
+    }
+}
+
+#[test]
+fn every_encode_format_takes_cuda_input_that_matches_host_input() {
+    let Some(backend) = backend() else { return };
+    let context = CudaContext::new(0).expect("cuda context");
+    let formats = [
+        (ChromaFormat::Yuv420, 8, PixelFormat::Nv12),
+        (ChromaFormat::Yuv420, 10, PixelFormat::P010),
+        (ChromaFormat::Yuv444, 8, PixelFormat::I444),
+        (ChromaFormat::Yuv444, 10, PixelFormat::I444P16),
+    ];
+    let mut failures = Vec::new();
+    for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+        for (chroma, depth, format) in formats {
+            let config = VideoEncoderConfig {
+                chroma,
+                bit_depth: depth,
+                rate_control: RateControl::ConstantQuality,
+                bitrate_bps: 6_000_000,
+                ..encoder_config(codec.clone())
+            };
+            if let Err(e) = backend.open_video_encoder(config.clone()) {
+                assert_eq!(e.kind, ErrorKind::Unsupported, "{codec} {format:?}: {e}");
+                println!("{codec} {format:?}: unsupported, {}", e.message);
+                continue;
+            }
+            let host = try_encode(&backend, config.clone(), &|n| VideoFrame {
+                data: FrameData::Cpu {
+                    format,
+                    planes: pattern_planes(format, n),
+                },
+                ..host_frame(n)
+            });
+            let native = try_encode(&backend, config, &|n| upload(&context, format, n));
+            match (host, native) {
+                (Ok(host), Ok(native)) => {
+                    let same = host
+                        .iter()
+                        .zip(&native)
+                        .filter(|(a, b)| a.data == b.data)
+                        .count();
+                    println!("{codec} {format:?}: {same} of {COUNT} chunks identical");
+                    if same != COUNT as usize {
+                        failures.push(format!("{codec} {format:?}: only {same} identical"));
+                    }
+                }
+                (host, native) => failures.push(format!(
+                    "{codec} {format:?}: host {:?}, cuda {:?}",
+                    host.err(),
+                    native.err()
+                )),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

@@ -127,10 +127,12 @@ async fn video_entry(
         return None;
     }
     let (implementation, accel) = if hardware {
-        (
-            Implementation::Hardware,
-            HardwareAcceleration::PreferHardware,
-        )
+        let claim = if super::is_firefox() {
+            Implementation::Unverified
+        } else {
+            Implementation::Hardware
+        };
+        (claim, HardwareAcceleration::PreferHardware)
     } else {
         (
             Implementation::NotHardware,

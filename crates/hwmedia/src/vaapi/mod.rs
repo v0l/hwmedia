@@ -5,20 +5,23 @@ mod encoder;
 mod ffi;
 mod hevc_decoder;
 mod hevc_encoder;
+mod images;
 mod nvd;
 mod probe;
 mod queue;
 mod structs;
 mod va;
 mod vp9_decoder;
+mod vp9_encoder;
 
 use crate::parse::{bits, h264, hevc, vp9};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::{
-    Backend, Capabilities, Codec, Direction, Error, Layer, Media, Result, VideoDecoder,
-    VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
+    Backend, Capabilities, Codec, Direction, Error, ImageDecoder, ImageDecoderConfig, ImageEncoder,
+    ImageEncoderConfig, Layer, Media, Result, VideoDecoder, VideoDecoderConfig, VideoEncoder,
+    VideoEncoderConfig,
 };
 
 pub use caps::{build_entries, ProbedConfig};
@@ -95,11 +98,16 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         | PROFILE_H264_MAIN
         | PROFILE_H264_HIGH
         | PROFILE_H264_CONSTRAINED_BASELINE
-        | PROFILE_HEVC_MAIN => RT_YUV420,
+        | PROFILE_HEVC_MAIN
+        | PROFILE_VP9_0 => RT_YUV420,
         PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_HEVC_MAIN10 => RT_YUV420_10,
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
-        PROFILE_VP9_2 if decode => RT_YUV420_10,
-        PROFILE_VP9_0 if decode => RT_YUV420,
+        PROFILE_JPEG_BASELINE if decode => {
+            RT_YUV420 | RT_YUV422 | RT_YUV444 | RT_YUV411 | RT_YUV400
+        }
+        PROFILE_JPEG_BASELINE => RT_YUV420,
+        PROFILE_VP9_2 => RT_YUV420_10,
         _ => 0,
     }
 }
@@ -109,6 +117,9 @@ fn implemented(probed: Vec<ProbedConfig>) -> Vec<crate::CodecCaps> {
         .into_iter()
         .filter_map(|mut c| {
             c.rt_formats &= implemented_formats(c.va_profile, caps::direction_of(c.entrypoint)?);
+            if c.va_profile == caps::PROFILE_JPEG_BASELINE {
+                c.dmabuf_formats = 0;
+            }
             (c.rt_formats != 0).then_some(c)
         })
         .collect();
@@ -213,6 +224,33 @@ impl VaapiBackend {
 }
 
 impl Backend for VaapiBackend {
+    fn open_image_decoder(&self, config: ImageDecoderConfig) -> Result<Box<ImageDecoder>> {
+        self.capabilities
+            .check(Media::Image, Direction::Decode, &config)?;
+        let slot = Slot::take(&self.live)?;
+        let max = self
+            .capabilities
+            .find(Media::Image, Direction::Decode, &config.codec)
+            .iter()
+            .fold((0, 0), |max, e| {
+                (e.max_width.max(max.0), e.max_height.max(max.1))
+            });
+        Ok(Box::new(Slotted {
+            inner: images::open_decoder(self.device()?, &config, max)?,
+            _slot: slot,
+        }))
+    }
+
+    fn open_image_encoder(&self, config: ImageEncoderConfig) -> Result<Box<ImageEncoder>> {
+        self.capabilities
+            .check(Media::Image, Direction::Encode, &config)?;
+        let slot = Slot::take(&self.live)?;
+        Ok(Box::new(Slotted {
+            inner: images::open_encoder(self.device()?, &config)?,
+            _slot: slot,
+        }))
+    }
+
     fn name(&self) -> &str {
         "vaapi"
     }
@@ -255,16 +293,26 @@ impl Backend for VaapiBackend {
         let slot = Slot::take(&self.live)?;
         match config.codec {
             Codec::H264 => Ok(Box::new(Slotted {
-                inner: encoder::H264Encoder::open(self.device()?, config)?,
+                inner: queue::VaEncoder::new(encoder::H264Encoder::open(self.device()?, config)?),
                 _slot: slot,
             })),
             Codec::Hevc => Ok(Box::new(Slotted {
-                inner: hevc_encoder::HevcEncoder::open(self.device()?, config)?,
+                inner: queue::VaEncoder::new(hevc_encoder::HevcEncoder::open(
+                    self.device()?,
+                    config,
+                )?),
+                _slot: slot,
+            })),
+            Codec::Vp9 => Ok(Box::new(Slotted {
+                inner: queue::VaEncoder::new(vp9_encoder::Vp9Encoder::open(
+                    self.device()?,
+                    config,
+                )?),
                 _slot: slot,
             })),
             _ => Err(Error::unsupported(
                 Layer::Backend,
-                "the VA-API encoder is built for H.264 and HEVC only so far",
+                "the VA-API encoder is built for H.264, HEVC and VP9 only",
             )),
         }
     }
