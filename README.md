@@ -70,7 +70,7 @@ Test machines:
 | HEVC 8 bit | **HW** | **HW** | **HW** | **HW** | **HW** | ? | **HW** | ? | ? | emu |
 | HEVC 10 bit | **HW** | **HW** | NI | **HW** | **HW** | ? | **HW** | ? | ? | ? |
 | VP8 | **HW** | no | NI | NI | no | no | no | no | SW | emu |
-| VP9 | **HW** | **HW** | NI | **HW** | NI | NI | no | ? | SW | emu |
+| VP9 | **HW** | **HW** | NI | **HW** | **HW** | ? | no | ? | SW | emu |
 | AV1 | **HW** | **HW** | **HW** | no | no | ? | no | ? | SW | emu |
 | ProRes | no | no | NI | NI | **HW** | ? | no | NI | NI | NI |
 

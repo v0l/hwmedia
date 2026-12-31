@@ -7,7 +7,7 @@ use crate::{
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_core_media::{
     kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_H264,
-    kCMVideoCodecType_HEVC, kCMVideoCodecType_JPEG, CMVideoCodecType,
+    kCMVideoCodecType_HEVC, kCMVideoCodecType_JPEG, kCMVideoCodecType_VP9, CMVideoCodecType,
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
@@ -46,6 +46,7 @@ pub fn video_codec_type(codec: &Codec) -> Option<CMVideoCodecType> {
         Codec::H264 => Some(kCMVideoCodecType_H264),
         Codec::Hevc => Some(kCMVideoCodecType_HEVC),
         Codec::Av1 => Some(kCMVideoCodecType_AV1),
+        Codec::Vp9 => Some(kCMVideoCodecType_VP9),
         Codec::ProRes => Some(kCMVideoCodecType_AppleProRes422),
         Codec::Jpeg => Some(kCMVideoCodecType_JPEG),
         _ => None,
@@ -338,8 +339,25 @@ fn instance_limit(opened: u32) -> u32 {
     }
 }
 
+fn register_supplemental_decoder(codec_type: CMVideoCodecType) {
+    type Register = unsafe extern "C-unwind" fn(CMVideoCodecType);
+    let symbol = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"VTRegisterSupplementalVideoDecoderIfAvailable".as_ptr(),
+        )
+    };
+    if !symbol.is_null() {
+        let register = unsafe { std::mem::transmute::<*mut libc::c_void, Register>(symbol) };
+        unsafe { register(codec_type) };
+    }
+}
+
 fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
     let codec_type = video_codec_type(&codec)?;
+    if codec == Codec::Vp9 {
+        register_supplemental_decoder(codec_type);
+    }
     if !unsafe { VTIsHardwareDecodeSupported(codec_type) } {
         return None;
     }
@@ -371,6 +389,9 @@ pub fn probe() -> Capabilities {
         if let Some(entry) = encoder_entry(codec) {
             caps.entries.push(entry);
         }
+    }
+    if let Some(entry) = decoder_entry(Codec::Vp9) {
+        caps.entries.push(entry);
     }
     crate::apple::audio::probe::probe_into(&mut caps);
     caps

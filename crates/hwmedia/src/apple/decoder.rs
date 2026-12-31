@@ -37,7 +37,7 @@ use crate::apple::nal::{self, Family};
 use crate::apple::probe::video_codec_type;
 use crate::apple::reorder::Reorder;
 use crate::apple::worker::Worker;
-use crate::parse::stream_format;
+use crate::parse::{stream_format, vp9};
 
 pub(crate) const QUEUE_DEPTH: usize = 16;
 const LENGTH_SIZE: usize = 4;
@@ -255,6 +255,7 @@ pub(crate) fn describe_plain_video(
         let data = CFData::from_bytes(bytes);
         let atom_key = CFString::from_static_str(match codec {
             Codec::Av1 => "av1C",
+            Codec::Vp9 => "vpcC",
             _ => "esds",
         });
         let atoms = dict(&[(&atom_key, data.as_ref())]);
@@ -278,6 +279,37 @@ pub(crate) fn describe_plain_video(
     let raw = NonNull::new(raw as *mut CMFormatDescription)
         .ok_or_else(|| Error::invalid_state("format description was null"))?;
     Ok(unsafe { CFRetained::from_raw(raw) })
+}
+
+fn describe_vp9(record: &vp9::CodecRecord) -> Result<CFRetained<CMFormatDescription>> {
+    describe_plain_video(
+        &Codec::Vp9,
+        record.width,
+        record.height,
+        Some(&record.vpcc()),
+    )
+}
+
+fn vp9_sets(record: &vp9::CodecRecord) -> Vec<Vec<u8>> {
+    let size = [record.width.to_be_bytes(), record.height.to_be_bytes()].concat();
+    vec![record.vpcc().to_vec(), size]
+}
+
+fn describe_vp9_sets(sets: &[Vec<u8>]) -> Result<CFRetained<CMFormatDescription>> {
+    let [record, size] = sets else {
+        return Err(Error::invalid_config("no VP9 codec record"));
+    };
+    let side = |at: usize| {
+        size.get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_be_bytes)
+            .ok_or_else(|| Error::invalid_config("no VP9 picture size"))
+    };
+    describe_plain_video(&Codec::Vp9, side(0)?, side(4)?, Some(record))
+}
+
+fn needs_stream_description(codec: &Codec) -> bool {
+    family_of(codec).is_some() || *codec == Codec::Vp9
 }
 
 fn refused_at_create(mut error: Error) -> Error {
@@ -491,6 +523,16 @@ pub(crate) fn trial_description(
     bit_depth: u8,
 ) -> Option<CFRetained<CMFormatDescription>> {
     match family_of(codec) {
+        None if codec == &Codec::Vp9 => describe_vp9(&vp9::CodecRecord {
+            profile: profile.unwrap_or(if bit_depth > 8 { 2 } else { 0 }),
+            bit_depth: u32::from(bit_depth),
+            subsampling: (1, 1),
+            color_space: 0,
+            full_range: false,
+            width,
+            height,
+        })
+        .ok(),
         None => describe_plain_video(codec, width, height, None).ok(),
         Some(family) if codec == &Codec::H264 && bit_depth > 8 => {
             let sets = [H264_HIGH_10_SPS.to_vec(), H264_HIGH_10_PPS.to_vec()];
@@ -528,6 +570,7 @@ impl Core {
     fn make_state(&self, parameter_sets: Vec<Vec<u8>>) -> Result<SessionState> {
         let description = match family_of(&self.codec) {
             Some(family) => describe_nal_video(family, &parameter_sets)?,
+            None if self.codec == Codec::Vp9 => describe_vp9_sets(&parameter_sets)?,
             None => {
                 describe_plain_video(&self.codec, self.width, self.height, self.extra.as_deref())?
             }
@@ -571,9 +614,9 @@ impl Core {
         if !needs_new {
             return Ok(());
         }
-        if family_of(&self.codec).is_some() && wanted.is_empty() {
+        if needs_stream_description(&self.codec) && wanted.is_empty() {
             return Err(Error::invalid_config(
-                "the first key chunk carried no parameter sets and the config none",
+                "the first key chunk carried no stream description and the config none",
             ));
         }
         if let Some(old) = guard.take() {
@@ -712,7 +755,7 @@ impl VtVideoDecoder {
             height: config.height,
             extra,
         });
-        let eager = family_of(&config.codec).is_none() || !parameter_sets.is_empty();
+        let eager = !needs_stream_description(&config.codec) || !parameter_sets.is_empty();
         if eager {
             let state = core.make_state(parameter_sets)?;
             *core.state.lock().unwrap() = Some(state);
@@ -733,9 +776,16 @@ impl VtVideoDecoder {
         self.next_dts += 1;
         let Some(family) = family_of(&self.core.codec) else {
             stream_format::check_chroma(&self.core.codec, &chunk.data)?;
+            let parameter_sets = if self.core.codec == Codec::Vp9 {
+                vp9::CodecRecord::of_key_frame(&chunk.data)
+                    .map(|r| vp9_sets(&r))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             return Ok(Prepared {
                 sample: chunk.data.clone(),
-                parameter_sets: Vec::new(),
+                parameter_sets,
                 pts_us: chunk.pts_us,
                 dts_us,
                 duration_us: chunk.duration_us,

@@ -524,7 +524,8 @@ const PRORES_CHROMA_TOLERANCE: u32 = 4;
 #[test]
 fn streams_with_chroma_the_decoder_cannot_deliver_are_unsupported() {
     let ivf = |data: &'static [u8]| &data[32 + 12..];
-    let cases: [(Codec, &[u8]); 5] = [
+    let cases: [(Codec, &[u8]); 6] = [
+        (Codec::Vp9, ivf(include_bytes!("fixtures/vp9_444.ivf"))),
         (Codec::H264, include_bytes!("fixtures/h264_422.h264")),
         (Codec::Hevc, include_bytes!("fixtures/hevc_422.h265")),
         (Codec::Hevc, include_bytes!("fixtures/hevc_444.h265")),
@@ -737,6 +738,80 @@ fn hevc_shapes_past_the_short_edge_limit_are_unsupported() {
         });
         let error = encoder.err().expect("encoder opened");
         assert_eq!(error.kind, hwmedia::ErrorKind::Unsupported, "{error}");
+    }
+}
+
+#[test]
+fn vp9_is_listed_on_apple_silicon_and_matches_ffmpeg() {
+    let listed = available_decode(&Codec::Vp9);
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert!(listed, "no hardware vp9 decode listed");
+    } else if !listed {
+        println!("skipped: no hardware vp9 decode");
+        return;
+    }
+    let cases: [(&[u8], &[u8], u8, PixelFormat); 2] = [
+        (
+            include_bytes!("fixtures/vp9_alt.ivf"),
+            include_bytes!("fixtures/vp9_alt.nv12"),
+            8,
+            PixelFormat::Nv12,
+        ),
+        (
+            include_bytes!("fixtures/vp9_10.ivf"),
+            include_bytes!("fixtures/vp9_10.p010"),
+            10,
+            PixelFormat::P010,
+        ),
+    ];
+    for (ivf, reference, bit_depth, format) in cases {
+        let word = |at: usize| u32::from(u16::from_le_bytes([ivf[at], ivf[at + 1]]));
+        let mut decoder = backend()
+            .open_video_decoder(VideoDecoderConfig {
+                codec: Codec::Vp9,
+                width: word(12),
+                height: word(14),
+                bit_depth,
+                output: OutputPreference::Cpu(format),
+                ..Default::default()
+            })
+            .expect("open vp9 decoder");
+        let mut at = 32;
+        let mut frames = Vec::new();
+        let mut pts = 0;
+        while at + 12 <= ivf.len() {
+            let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
+            let data = ivf[at + 12..at + 12 + size].to_vec();
+            at += 12 + size;
+            let mut chunk = Chunk::new(data, pts * STEP_US, pts == 0);
+            pts += 1;
+            loop {
+                match decoder.submit(chunk) {
+                    Ok(()) => break,
+                    Err(SubmitError::Full(back)) => chunk = back,
+                    Err(e) => panic!("submit: {e:?}"),
+                }
+                if let Some(Event::Output(frame)) = decoder.poll() {
+                    frames.push(frame);
+                }
+            }
+        }
+        let id = decoder.flush().unwrap();
+        frames.extend(drain(decoder.as_mut(), id));
+        let mut decoded = Vec::new();
+        for frame in frames {
+            let FrameData::Cpu { planes, .. } = frame.data else {
+                panic!("wanted CPU frame");
+            };
+            let row = frame.width as usize * usize::from(bit_depth.div_ceil(8));
+            for (plane, height) in planes.iter().zip([frame.height, frame.height / 2]) {
+                for line in plane.data.chunks(plane.stride).take(height as usize) {
+                    decoded.extend_from_slice(&line[..row]);
+                }
+            }
+        }
+        assert_eq!(decoded.len(), reference.len(), "{bit_depth} bit");
+        assert!(decoded == reference, "{bit_depth} bit pixels differ");
     }
 }
 

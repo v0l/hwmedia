@@ -53,6 +53,91 @@ pub fn ac_q(index: i32, bit_depth: u32) -> i16 {
     }
 }
 
+#[cfg(any(target_vendor = "apple", test))]
+const LEVEL_PICTURE_SIZES: [(u8, u64); 8] = [
+    (10, 36_864),
+    (11, 73_728),
+    (20, 122_880),
+    (21, 245_760),
+    (30, 552_960),
+    (31, 983_040),
+    (40, 2_228_224),
+    (50, 8_912_896),
+];
+
+#[cfg(any(target_vendor = "apple", test))]
+const LARGEST_LEVEL: u8 = 60;
+
+#[cfg(any(target_vendor = "apple", test))]
+fn level_for(width: u32, height: u32) -> u8 {
+    let size = u64::from(width) * u64::from(height);
+    LEVEL_PICTURE_SIZES
+        .iter()
+        .find(|(_, limit)| size <= *limit)
+        .map_or(LARGEST_LEVEL, |(level, _)| *level)
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+pub struct CodecRecord {
+    pub profile: u32,
+    pub bit_depth: u32,
+    pub subsampling: (u32, u32),
+    pub color_space: u32,
+    pub full_range: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+impl CodecRecord {
+    pub fn of_key_frame(data: &[u8]) -> Option<Self> {
+        let h = parse_frame_header(data, &mut Persistent::default())
+            .filter(|h| h.show_existing.is_none() && h.frame_type == KEY_FRAME)?;
+        Some(Self {
+            profile: h.profile,
+            bit_depth: h.bit_depth,
+            subsampling: h.subsampling,
+            color_space: h.color_space,
+            full_range: h.full_range,
+            width: h.width,
+            height: h.height,
+        })
+    }
+
+    pub fn vpcc(&self) -> [u8; 12] {
+        let chroma = match self.subsampling {
+            (1, 1) => 1,
+            (1, _) => 2,
+            _ => 3,
+        };
+        let (primaries, transfer, matrix) = match self.color_space {
+            1 => (5, 6, 5),
+            2 => (1, 1, 1),
+            3 => (6, 6, 6),
+            4 => (7, 7, 7),
+            5 if self.bit_depth > 10 => (9, 15, 9),
+            5 => (9, 14, 9),
+            7 => (1, 13, 0),
+            _ => (2, 2, 2),
+        };
+        let packed = (self.bit_depth as u8) << 4 | chroma << 1 | u8::from(self.full_range);
+        [
+            1,
+            0,
+            0,
+            0,
+            self.profile as u8,
+            level_for(self.width, self.height),
+            packed,
+            primaries,
+            transfer,
+            matrix,
+            0,
+            0,
+        ]
+    }
+}
+
 pub fn split_superframe(data: &[u8]) -> Vec<&[u8]> {
     let Some(&marker) = data.last() else {
         return Vec::new();
@@ -127,6 +212,8 @@ pub struct FrameHeader {
     pub reset_frame_context: u32,
     pub subsampling: (u32, u32),
     pub bit_depth: u32,
+    pub color_space: u32,
+    pub full_range: bool,
     pub refresh_flags: u8,
     pub ref_idx: [usize; 3],
     pub sign_bias: [bool; 3],
@@ -211,8 +298,9 @@ fn color_config(r: &mut BitReader, h: &mut FrameHeader) -> Option<()> {
         h.bit_depth = if r.flag()? { 12 } else { 10 };
     }
     let color_space = r.bits(3)?;
+    h.color_space = color_space;
     if color_space != 7 {
-        r.skip(1)?;
+        h.full_range = r.flag()?;
         if h.profile == 1 || h.profile == 3 {
             h.subsampling = (r.bit()?, r.bit()?);
             r.skip(1)?;
@@ -220,6 +308,7 @@ fn color_config(r: &mut BitReader, h: &mut FrameHeader) -> Option<()> {
             h.subsampling = (1, 1);
         }
     } else {
+        h.full_range = true;
         h.subsampling = (0, 0);
         if h.profile == 1 || h.profile == 3 {
             r.skip(1)?;
@@ -424,6 +513,18 @@ mod tests {
             at += 12 + size;
         }
         out
+    }
+
+    #[test]
+    fn codec_record_of_fixture_key_frame() {
+        let record = CodecRecord::of_key_frame(ivf_frames()[0]).unwrap();
+        let vpcc = record.vpcc();
+        assert_eq!(&vpcc[..5], [1, 0, 0, 0, 0]);
+        assert_eq!(vpcc[5], level_for(record.width, record.height));
+        assert_eq!(vpcc[6] >> 1, 8 << 3 | 1);
+        assert!(CodecRecord::of_key_frame(ivf_frames()[1]).is_none());
+        assert_eq!(level_for(1920, 1080), 40);
+        assert_eq!(level_for(8192, 4320), 60);
     }
 
     #[test]
