@@ -95,7 +95,16 @@ pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
     if codec == &Codec::H264 {
         add_h264_high_10(&mut out);
     }
+    if codec == &Codec::Vp9 && opens_vp9_10_bit() {
+        out.bit_depths.push(10);
+    }
     out
+}
+
+fn opens_vp9_10_bit() -> bool {
+    crate::apple::decoder::trial_description(&Codec::Vp9, 640, 360, None, None, 10)
+        .and_then(|d| crate::apple::decoder::open_trial_session(&d))
+        .is_some()
 }
 
 fn add_h264_high_10(out: &mut DecoderTrials) {

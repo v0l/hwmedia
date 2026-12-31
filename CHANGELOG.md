@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- VideoToolbox VP9 hardware decode, 8 and 10 bit 4:2:0, where the machine has it.
 - `CodecCaps::max_short_side` and `EncoderLimits::max_short_side` (0 means no extra limit) for hardware whose size limit is not a box.
 
 ### Changed
