@@ -84,6 +84,16 @@ impl Device {
         Ok(cap)
     }
 
+    pub fn driver_name(&self) -> String {
+        self.query_caps().map_or_else(
+            |_| String::new(),
+            |cap| {
+                let name = cap.driver.split(|b| *b == 0).next().unwrap_or_default();
+                String::from_utf8_lossy(name).into_owned()
+            },
+        )
+    }
+
     pub fn is_stateful_decoder(&self) -> bool {
         let Ok(cap) = self.query_caps() else {
             return false;
@@ -200,13 +210,7 @@ impl Device {
         .filter(|id| self.control_range(*id).is_some())
         .collect();
         let node = self.path.rsplit('/').next().unwrap_or_default();
-        let driver = self.query_caps().map_or_else(
-            |_| String::new(),
-            |cap| {
-                let name = cap.driver.split(|b| *b == 0).next().unwrap_or_default();
-                String::from_utf8_lossy(name).into_owned()
-            },
-        );
+        let driver = self.driver_name();
         NodeProbe {
             driver,
             output_formats,

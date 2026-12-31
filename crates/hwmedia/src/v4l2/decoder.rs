@@ -22,6 +22,8 @@ const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const OUTPUT_BUFFERS: u32 = 4;
 const OUTPUT_BUFFER_BYTES: u32 = 2 * 1024 * 1024;
 const EXTRA_CAPTURE_BUFFERS: u32 = 4;
+const ALWAYS_SENDS_SOURCE_CHANGE: &str = "bcm2835-codec";
+const PLACEHOLDER_SIZE: (u32, u32) = (32, 32);
 
 struct OutputBuffer {
     map: Mapped,
@@ -137,8 +139,14 @@ impl V4l2Decoder {
             capture_on: false,
             output_on: false,
         };
-        me.setup_output(cfg.width, cfg.height)?;
-        if me.setup_capture().is_err() {
+        let wait_for_source_change = me.dev.driver_name() == ALWAYS_SENDS_SOURCE_CHANGE;
+        let (width, height) = if wait_for_source_change {
+            PLACEHOLDER_SIZE
+        } else {
+            (cfg.width, cfg.height)
+        };
+        me.setup_output(width, height)?;
+        if !wait_for_source_change && me.setup_capture().is_err() {
             me.captures.clear();
             me.capture_on = false;
             me.layout = None;

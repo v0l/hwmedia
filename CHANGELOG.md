@@ -20,6 +20,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - H.264 colour primaries and transfer are read from the SPS on VA-API and Vulkan Video, and HEVC ones on every Linux backend.
 - VideoToolbox HEVC takes shapes up to 16384 on the long edge and 8192 on the short one, in both orientations, instead of stopping at 8192x8192.
 - VideoToolbox answers `Unsupported` for chroma it cannot deliver (4:2:2 and 4:4:4 streams, ProRes 4444) instead of downsampling it.
+- The stateful V4L2 decoder no longer loses frames around a resolution change or after `reset()`, which now reopens the device.
 
 ## [0.3.1] - 2026-12-31
 
