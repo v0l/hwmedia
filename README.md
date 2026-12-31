@@ -34,6 +34,87 @@ Run it with `cargo run --example caps`. Each row names the codec, the implementa
 
 `cargo run --example sink` reads which audio outputs the machine has and which bitstream formats each one accepts.
 
+## Support
+
+What was run, and on what, for 0.3.1. The capability query on your machine is the final word.
+
+| Mark | Meaning |
+| --- | --- |
+| **HW** | tested on hardware |
+| SW | tested, runs in software (reported `NotHardware`) |
+| emu | tested on an emulator only, not hardware |
+| no | unsupported by the chip, OS or browser |
+| NI | not implemented in hwmedia |
+| ? | implemented, not verified |
+
+Test machines:
+
+| Column | Machine and backend |
+| --- | --- |
+| NVIDIA | Linux, RTX PRO 6000, NVDEC and NVENC |
+| VA-API | Linux, Intel UHD 770 |
+| Vulkan | Linux, RTX PRO 6000, Vulkan video into wgpu |
+| Win | Windows, RTX 2060, Media Foundation and WIC |
+| Mac | macOS 26, M1 Pro |
+| iOS | iOS simulator (no iPhone tested) |
+| Pi 4 | Raspberry Pi 4, V4L2 (HEVC decode also run on a Pi 5) |
+| LG | LG C4 TV, webOS 11.2 (V4L2; the Starfish route is not verified) |
+| Web | headless Chrome and Firefox without a GPU |
+| Android | x86_64 API 34 emulator |
+
+### Video decode
+
+| Codec | NVIDIA | VA-API | Vulkan | Win | Mac | iOS | Pi 4 | LG | Web | Android |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| H.264 | **HW** | **HW** | **HW** | **HW** | **HW** | ? | **HW** | **HW** | SW | emu |
+| HEVC 8 bit | **HW** | **HW** | **HW** | **HW** | **HW** | ? | **HW** | ? | ? | emu |
+| HEVC 10 bit | **HW** | **HW** | NI | **HW** | **HW** | ? | **HW** | ? | ? | ? |
+| VP8 | **HW** | no | NI | NI | no | no | no | no | SW | emu |
+| VP9 | **HW** | **HW** | NI | **HW** | NI | NI | no | ? | SW | emu |
+| AV1 | **HW** | **HW** | **HW** | no | no | ? | no | ? | SW | emu |
+| ProRes | no | no | NI | NI | **HW** | ? | no | NI | NI | NI |
+
+### Video encode
+
+| Codec | NVIDIA | VA-API | Vulkan | Win | Mac | iOS | Pi 4 | LG | Web | Android |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| H.264 | **HW** | **HW** | NI | **HW** | **HW** | ? | NI | NI | SW | emu |
+| HEVC 8 bit | **HW** | **HW** | NI | **HW** | **HW** | ? | no | NI | ? | emu |
+| HEVC 10 bit | **HW** | **HW** | NI | NI | **HW** | ? | no | NI | ? | ? |
+| VP8 | no | no | NI | NI | no | no | NI | NI | SW | emu |
+| VP9 | no | **HW** | NI | no | no | no | no | NI | SW | emu |
+| AV1 | **HW** | no | NI | no | no | ? | no | NI | SW | emu |
+| ProRes | no | no | NI | NI | NI | NI | no | NI | NI | NI |
+
+### Audio and images
+
+Linux (NVIDIA, VA-API, Vulkan, Pi 4) has no audio backend (NI). Images on Linux are VA-API JPEG only.
+
+| Codec | Direction | VA-API | Win | Mac | iOS | LG | Web | Android |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AAC | decode | NI | SW | SW | SW | ? | SW | emu |
+| AAC | encode | NI | SW | SW | SW | NI | ? | emu |
+| Opus | decode | NI | NI | SW | SW | ? | SW | emu |
+| Opus | encode | NI | NI | NI | NI | NI | SW | emu |
+| MP3 | decode | NI | NI | NI | NI | NI | SW | NI |
+| MP3 | encode | NI | NI | NI | NI | NI | no | NI |
+| FLAC | decode | NI | NI | NI | NI | NI | SW | NI |
+| FLAC | encode | NI | NI | NI | NI | NI | no | NI |
+| ALAC | decode | NI | NI | SW | SW | NI | no | NI |
+| ALAC | encode | NI | NI | SW | SW | NI | no | NI |
+| JPEG | decode | **HW** | SW | SW | SW | NI | SW | emu |
+| JPEG | encode | **HW** | SW | SW | SW | NI | NI | emu |
+| PNG | decode | no | SW | SW | SW | NI | SW | emu |
+| PNG | encode | no | SW | SW | SW | NI | NI | emu |
+| WebP | decode | no | SW | NI | NI | NI | SW | emu |
+| WebP | encode | no | NI | NI | NI | NI | NI | NI |
+| HEIC | decode | NI | SW | **HW** | SW | NI | no | NI |
+| HEIC | encode | NI | NI | **HW** | SW | NI | NI | NI |
+| AVIF | decode | NI | SW | SW | SW | NI | SW | NI |
+| AVIF | encode | NI | NI | SW | SW | NI | NI | NI |
+
+Audio output readers are separate, see `cargo run --example sink`. LG also takes AC3 and EAC3 audio through Starfish (?).
+
 ## Features
 
 | Feature | Default | Effect |

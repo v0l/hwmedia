@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "hwmedia"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ash",
  "cudarc",
