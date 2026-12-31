@@ -294,7 +294,7 @@ fn device_reports_its_luid_and_a_frame_from_another_adapter_is_refused(backend: 
         luid: Some(luid),
         ..Default::default()
     }));
-    assert!(import_to_wgpu(&device, &same).is_ok());
+    import_to_wgpu(&device, &same).expect("the same adapter");
     let other = luid ^ 0xdead;
     let foreign = make(Some(hwmedia::DeviceIdentity {
         luid: Some(other),
