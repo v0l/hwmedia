@@ -79,12 +79,10 @@ pub fn candidate(adapter: &wgpu::Adapter) -> Candidate {
         wgpu::DeviceType::Cpu => Kind::Software,
         wgpu::DeviceType::Other => Kind::Other,
     };
-    let luid = unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }
-        .and_then(|hal| unsafe { hal.raw_adapter().GetDesc1() }.ok())
-        .map(|desc| {
-            (u64::from(desc.AdapterLuid.HighPart as u32) << 32)
-                | u64::from(desc.AdapterLuid.LowPart)
-        });
+    let luid = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        .ok()
+        .and_then(|(device, _)| hwmedia::wgpu_import::device_identity(&device))
+        .and_then(|identity| identity.luid);
     Candidate {
         name: info.name,
         kind,
@@ -96,14 +94,17 @@ pub fn candidate(adapter: &wgpu::Adapter) -> Candidate {
 }
 
 #[cfg(all(windows, feature = "wgpu"))]
-pub fn dx12_adapters() -> Vec<wgpu::Adapter> {
+pub fn adapters(backend: wgpu::Backend) -> Vec<wgpu::Adapter> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+    pollster::block_on(instance.enumerate_adapters(backend.into()))
 }
 
 #[cfg(all(windows, feature = "wgpu"))]
-pub fn hardware_dx12(want_luid: Option<u64>) -> Result<(wgpu::Adapter, u64), String> {
-    let mut adapters = dx12_adapters();
+pub fn hardware(
+    backend: wgpu::Backend,
+    want_luid: Option<u64>,
+) -> Result<(wgpu::Adapter, u64), String> {
+    let mut adapters = adapters(backend);
     let candidates: Vec<Candidate> = adapters.iter().map(candidate).collect();
     let index = choose(&candidates, want_luid)?;
     let luid = candidates[index]

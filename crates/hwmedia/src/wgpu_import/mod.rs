@@ -6,6 +6,8 @@ pub mod dma_heap;
 mod metal;
 mod readback;
 pub mod sand;
+#[cfg(any(target_os = "linux", windows))]
+mod vk;
 #[cfg(target_os = "linux")]
 mod vulkan;
 #[cfg(target_os = "linux")]
@@ -60,7 +62,7 @@ pub fn ensure_same_device(frame: &DeviceIdentity, wgpu_device: &DeviceIdentity) 
 pub fn device_identity(device: &wgpu::Device) -> Option<DeviceIdentity> {
     #[cfg(target_os = "linux")]
     {
-        vulkan::identity(device)
+        vk::identity(device)
     }
     #[cfg(windows)]
     {

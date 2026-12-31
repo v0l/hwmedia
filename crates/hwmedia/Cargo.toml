@@ -118,6 +118,7 @@ jni = "0.21"
 ndk-context = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+ash = { version = "0.38", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",

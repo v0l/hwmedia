@@ -17,7 +17,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
     D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
     DXGI_SHARED_RESOURCE_WRITE,
@@ -78,7 +80,7 @@ fn d3d11_device(luid: u64) -> ID3D11Device {
             HighPart: (luid >> 32) as i32,
         })
     }
-    .expect("the D3D12 adapter by luid");
+    .expect("the wgpu adapter by luid");
     let mut device = None;
     unsafe {
         D3D11CreateDevice(
@@ -98,12 +100,22 @@ fn d3d11_device(luid: u64) -> ID3D11Device {
 }
 
 fn shared_nv12(device: &ID3D11Device, data: &[u8], nt: bool) -> NativeFrame {
+    shared_texture(device, DXGI_FORMAT_NV12, W, data, nt)
+}
+
+fn shared_texture(
+    device: &ID3D11Device,
+    format: DXGI_FORMAT,
+    pitch: usize,
+    data: &[u8],
+    nt: bool,
+) -> NativeFrame {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: W as u32,
         Height: H as u32,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_NV12,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -119,12 +131,12 @@ fn shared_nv12(device: &ID3D11Device, data: &[u8], nt: bool) -> NativeFrame {
     };
     let init = D3D11_SUBRESOURCE_DATA {
         pSysMem: data.as_ptr() as *const _,
-        SysMemPitch: W as u32,
+        SysMemPitch: pitch as u32,
         SysMemSlicePitch: 0,
     };
     let mut texture = None;
     unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)) }
-        .expect("NV12 texture");
+        .expect("shared texture");
     let texture = texture.expect("texture");
     let resource: windows::Win32::Graphics::Dxgi::IDXGIResource = texture.cast().unwrap();
     let handle = if nt {
@@ -174,19 +186,35 @@ struct Gpu {
     luid: u64,
 }
 
-fn open(test: &str, want_luid: Option<u64>) -> Option<Gpu> {
-    open_with(test, want_luid, wgpu::Features::TEXTURE_FORMAT_NV12)
+fn open(test: &str, backend: wgpu::Backend, want_luid: Option<u64>) -> Option<Gpu> {
+    open_with(
+        test,
+        backend,
+        want_luid,
+        wgpu::Features::TEXTURE_FORMAT_NV12,
+    )
 }
 
-fn open_with(test: &str, want_luid: Option<u64>, features: wgpu::Features) -> Option<Gpu> {
-    let (adapter, luid) = match windows_hardware::hardware_dx12(want_luid) {
+fn open_with(
+    test: &str,
+    backend: wgpu::Backend,
+    want_luid: Option<u64>,
+    mut features: wgpu::Features,
+) -> Option<Gpu> {
+    let (adapter, luid) = match windows_hardware::hardware(backend, want_luid) {
         Ok(found) => found,
         Err(reason) => {
             windows_hardware::report_skip(test, &reason);
             return None;
         }
     };
-    println!("adapter {} luid {luid:#x}", adapter.get_info().name);
+    println!(
+        "{backend:?} adapter {} luid {luid:#x}",
+        adapter.get_info().name
+    );
+    if backend == wgpu::Backend::Vulkan {
+        features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: features,
         ..Default::default()
@@ -199,13 +227,9 @@ fn open_with(test: &str, want_luid: Option<u64>, features: wgpu::Features) -> Op
     })
 }
 
-fn dx12_device(test: &str) -> Option<Gpu> {
-    open(test, None)
-}
-
-fn media_foundation_device(test: &str) -> Option<Gpu> {
+fn media_foundation_device(test: &str, backend: wgpu::Backend) -> Option<Gpu> {
     match windows_hardware::media_foundation(&Codec::H264) {
-        Ok(luid) => open(test, luid),
+        Ok(luid) => open(test, backend, luid),
         Err(reason) => {
             windows_hardware::report_skip(test, &reason);
             None
@@ -213,13 +237,16 @@ fn media_foundation_device(test: &str) -> Option<Gpu> {
     }
 }
 
-#[test]
-fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
+fn nt_shared_nv12_imports_and_reads_back_the_pattern(backend: wgpu::Backend) {
     let Some(Gpu {
         device,
         queue,
         luid,
-    }) = dx12_device("nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern")
+    }) = open(
+        "nt_shared_nv12_imports_and_reads_back_the_pattern",
+        backend,
+        None,
+    )
     else {
         return;
     };
@@ -234,17 +261,20 @@ fn nt_shared_nv12_imports_into_d3d12_and_reads_back_the_pattern() {
     assert_eq!(planes[1].data, source[W * H..], "chroma");
 }
 
-#[test]
-fn d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused() {
+fn device_reports_its_luid_and_a_frame_from_another_adapter_is_refused(backend: wgpu::Backend) {
     let Some(Gpu {
         device,
         queue,
         luid: adapter_luid,
-    }) = dx12_device("d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused")
+    }) = open(
+        "device_reports_its_luid_and_a_frame_from_another_adapter_is_refused",
+        backend,
+        None,
+    )
     else {
         return;
     };
-    let identity = hwmedia::wgpu_import::device_identity(&device).expect("D3D12 identity");
+    let identity = hwmedia::wgpu_import::device_identity(&device).expect("device identity");
     let luid = identity.luid.expect("adapter luid");
     assert_eq!(luid, adapter_luid);
     println!("importing device {identity}");
@@ -284,13 +314,16 @@ fn d3d12_device_reports_its_luid_and_a_frame_from_another_adapter_is_refused() {
     );
 }
 
-#[test]
-fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
+fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused(backend: wgpu::Backend) {
     let Some(Gpu {
         device,
         queue,
         luid,
-    }) = dx12_device("legacy_shared_handles_are_imported_with_exact_pixels_or_refused")
+    }) = open(
+        "legacy_shared_handles_are_imported_with_exact_pixels_or_refused",
+        backend,
+        None,
+    )
     else {
         return;
     };
@@ -311,13 +344,59 @@ fn legacy_shared_handles_are_imported_with_exact_pixels_or_refused() {
     }
 }
 
-#[test]
-fn frames_that_cannot_be_imported_are_refused() {
-    let Some(adapter) = windows_hardware::dx12_adapters().into_iter().next() else {
-        windows_hardware::report_skip(
-            "frames_that_cannot_be_imported_are_refused",
-            "no Direct3D 12 adapter",
-        );
+fn nt_shared_p010_imports_and_reads_back_the_pattern(backend: wgpu::Backend) {
+    let test = "nt_shared_p010_imports_and_reads_back_the_pattern";
+    let Some(Gpu {
+        device,
+        queue,
+        luid,
+    }) = open_with(
+        test,
+        backend,
+        None,
+        wgpu::Features::TEXTURE_FORMAT_P010 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+    )
+    else {
+        return;
+    };
+    let d3d11 = d3d11_device(luid);
+    let source: Vec<u8> = pattern()
+        .into_iter()
+        .flat_map(|byte| (u16::from(byte) << 8).to_le_bytes())
+        .collect();
+    let native = shared_texture(&d3d11, DXGI_FORMAT_P010, W * 2, &source, true);
+    let imported = import_to_wgpu(&device, &frame_of(native)).expect("import");
+    assert_eq!(imported.format, PixelFormat::P010);
+    let planes = read_frame(&device, &queue, &imported).expect("read back");
+    assert_eq!(planes.len(), 2);
+    assert_eq!(planes[0].data, source[..W * H * 2], "luma");
+    assert_eq!(planes[1].data, source[W * H * 2..], "chroma");
+}
+
+fn a_device_without_the_needed_features_is_refused_by_name(backend: wgpu::Backend) {
+    let test = "a_device_without_the_needed_features_is_refused_by_name";
+    let Ok((adapter, luid)) = windows_hardware::hardware(backend, None) else {
+        windows_hardware::report_skip(test, "no hardware adapter");
+        return;
+    };
+    let (device, _queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("device");
+    let d3d11 = d3d11_device(luid);
+    let native = shared_nv12(&d3d11, &pattern(), true);
+    let error = import_to_wgpu(&device, &frame_of(native)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    let feature = if backend == wgpu::Backend::Vulkan {
+        "VULKAN_EXTERNAL_MEMORY_WIN32"
+    } else {
+        "TEXTURE_FORMAT_NV12"
+    };
+    assert!(error.message.contains(feature), "{}", error.message);
+}
+
+fn frames_that_cannot_be_imported_are_refused(backend: wgpu::Backend) {
+    let Some(adapter) = windows_hardware::adapters(backend).into_iter().next() else {
+        windows_hardware::report_skip("frames_that_cannot_be_imported_are_refused", "no adapter");
         return;
     };
     println!("adapter {:?}", adapter.get_info());
@@ -457,8 +536,7 @@ fn decode_with(config: VideoDecoderConfig, chunk: Chunk) -> VideoFrame {
     frame.expect("a frame")
 }
 
-#[test]
-fn media_foundation_p010_frames_import_and_match_the_cpu_decode() {
+fn media_foundation_p010_frames_import_and_match_the_cpu_decode(backend: wgpu::Backend) {
     let test = "media_foundation_p010_frames_import_and_match_the_cpu_decode";
     let caps = hwmedia::windows::backend().capabilities();
     for (codec, chunk) in [
@@ -485,6 +563,7 @@ fn media_foundation_p010_frames_import_and_match_the_cpu_decode() {
         };
         let Some(Gpu { device, queue, .. }) = open_with(
             test,
+            backend,
             luid,
             wgpu::Features::TEXTURE_FORMAT_P010 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
         ) else {
@@ -522,11 +601,11 @@ fn media_foundation_p010_frames_import_and_match_the_cpu_decode() {
     }
 }
 
-#[test]
-fn media_foundation_native_frame_imports_and_matches_the_cpu_decode() {
-    let Some(Gpu { device, queue, .. }) =
-        media_foundation_device("media_foundation_native_frame_imports_and_matches_the_cpu_decode")
-    else {
+fn media_foundation_native_frame_imports_and_matches_the_cpu_decode(backend: wgpu::Backend) {
+    let Some(Gpu { device, queue, .. }) = media_foundation_device(
+        "media_foundation_native_frame_imports_and_matches_the_cpu_decode",
+        backend,
+    ) else {
         return;
     };
     let chunk = key_chunk();
@@ -552,3 +631,34 @@ fn media_foundation_native_frame_imports_and_matches_the_cpu_decode() {
     println!("worst luma difference between imported and CPU decode: {worst}");
     assert_eq!(worst, 0, "imported luma differs from the CPU decode");
 }
+
+macro_rules! on_backend {
+    ($module:ident, $backend:expr, $($test:ident),* $(,)?) => {
+        mod $module {
+            $(
+                #[test]
+                fn $test() {
+                    super::$test($backend);
+                }
+            )*
+        }
+    };
+}
+
+macro_rules! on_both_backends {
+    ($($test:ident),* $(,)?) => {
+        on_backend!(dx12, wgpu::Backend::Dx12, $($test),*);
+        on_backend!(vulkan, wgpu::Backend::Vulkan, $($test),*);
+    };
+}
+
+on_both_backends!(
+    nt_shared_nv12_imports_and_reads_back_the_pattern,
+    device_reports_its_luid_and_a_frame_from_another_adapter_is_refused,
+    legacy_shared_handles_are_imported_with_exact_pixels_or_refused,
+    frames_that_cannot_be_imported_are_refused,
+    media_foundation_p010_frames_import_and_match_the_cpu_decode,
+    media_foundation_native_frame_imports_and_matches_the_cpu_decode,
+    nt_shared_p010_imports_and_reads_back_the_pattern,
+    a_device_without_the_needed_features_is_refused_by_name,
+);
