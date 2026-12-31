@@ -221,9 +221,9 @@ fn pixels(image: &ImageData) -> &[u8] {
 #[test]
 fn every_offered_still_format_decodes_to_its_colour() {
     let files: [(Codec, &[u8]); 3] = [
-        (Codec::Webp, include_bytes!("fixtures/flat.webp")),
-        (Codec::Avif, include_bytes!("fixtures/flat.avif")),
-        (Codec::Heic, include_bytes!("fixtures/flat.heic")),
+        (Codec::Webp, include_bytes!("../src/windows/stills/flat.webp")),
+        (Codec::Avif, include_bytes!("../src/windows/stills/flat.avif")),
+        (Codec::Heic, include_bytes!("../src/windows/stills/flat.heic")),
     ];
     let caps = backend().capabilities();
     for (codec, data) in files {
