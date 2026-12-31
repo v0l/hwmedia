@@ -90,6 +90,8 @@ Test machines:
 
 Linux (NVIDIA, VA-API, Vulkan, Pi 4) has no audio backend (NI). Images on Linux are VA-API JPEG only.
 
+On a Mac the JPEG engine takes baseline images above a small size. It decodes 4:2:2 and 4:4:4 to NV12 only. Anything it cannot take fails with `NoHardware` unless the config sets `allow_not_hardware`, and then ImageIO does it.
+
 | Codec | Direction | VA-API | Win | Mac | iOS | LG | Web | Android |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | AAC | decode | NI | SW | SW | emu | ? | SW | emu |
@@ -102,8 +104,8 @@ Linux (NVIDIA, VA-API, Vulkan, Pi 4) has no audio backend (NI). Images on Linux 
 | FLAC | encode | NI | NI | NI | NI | NI | no | NI |
 | ALAC | decode | NI | NI | SW | emu | NI | no | NI |
 | ALAC | encode | NI | NI | SW | emu | NI | no | NI |
-| JPEG | decode | **HW** | SW | SW | emu | NI | SW | emu |
-| JPEG | encode | **HW** | SW | SW | emu | NI | NI | emu |
+| JPEG | decode | **HW** | SW | **HW** | emu | NI | SW | emu |
+| JPEG | encode | **HW** | SW | **HW** | emu | NI | NI | emu |
 | PNG | decode | no | SW | SW | emu | NI | SW | emu |
 | PNG | encode | no | SW | SW | emu | NI | NI | emu |
 | WebP | decode | no | SW | NI | NI | NI | SW | emu |

@@ -150,6 +150,10 @@ pub(crate) fn read_to_cpu(buffer: &CVPixelBuffer) -> Result<(PixelFormat, Vec<Pl
     let code = CVPixelBufferGetPixelFormatType(buffer);
     let format = format_of(code)
         .ok_or_else(|| Error::unsupported(crate::Layer::Os, "decoder pixel format"))?;
+    Ok((format, read_planes(buffer)?))
+}
+
+pub(crate) fn read_planes(buffer: &CVPixelBuffer) -> Result<Vec<Plane>> {
     let _lock = Locked::new(buffer, true)?;
     let count = CVPixelBufferGetPlaneCount(buffer);
     let mut planes = Vec::new();
@@ -161,7 +165,7 @@ pub(crate) fn read_to_cpu(buffer: &CVPixelBuffer) -> Result<(PixelFormat, Vec<Pl
         unsafe { ptr::copy_nonoverlapping(src, data.as_mut_ptr(), rows * stride) };
         planes.push(Plane { data, stride });
     }
-    Ok((format, planes))
+    Ok(planes)
 }
 
 pub(crate) fn native_of(buffer: &PixelBuffer) -> NativeFrame {

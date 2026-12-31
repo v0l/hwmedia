@@ -3,17 +3,18 @@
 use std::ffi::c_void;
 
 use crate::{
-    Backend, Capabilities, Chunk, Error, FrameData, ImageData, ImageDecoder, ImageDecoderConfig,
-    ImageEncoder, ImageEncoderConfig, Layer, Media, OutputPreference, PixelFormat, Plane,
-    Primaries, Result,
+    Backend, Capabilities, Chunk, Codec, Error, FrameData, ImageData, ImageDecoder,
+    ImageDecoderConfig, ImageEncoder, ImageEncoderConfig, Implementation, Layer, Media,
+    OutputPreference, PixelFormat, Plane, Primaries, Result,
 };
 
 use crate::apple::convert::{
-    nv12_color, nv12_to_rgba, premultiply, rgba_color, rgba_to_nv12, unpremultiply,
+    nv12_color, nv12_to_rgba_in, premultiply, rgba_color, rgba_to_nv12, unpremultiply,
 };
 use crate::apple::ffi::*;
 use crate::apple::image_probe::{capabilities_from, uti_for, Probe};
 use crate::apple::pipeline::Pipeline;
+use crate::apple::vtjpeg;
 
 const QUEUE: usize = 4;
 
@@ -28,12 +29,14 @@ pub fn run_probe() -> Probe {
         source_types,
         destination_types,
         hevc_hardware_decode: unsafe { VTIsHardwareDecodeSupported(HEVC) } != 0,
-        hevc_hardware_encode: hevc_hardware_encoder(),
+        hevc_hardware_encode: hardware_encoder(HEVC),
+        jpeg_hardware_decode: unsafe { VTIsHardwareDecodeSupported(JPEG) } != 0,
+        jpeg_hardware_encode: hardware_encoder(JPEG),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn hevc_hardware_encoder() -> bool {
+fn hardware_encoder(codec_type: u32) -> bool {
     unsafe {
         let mut list: CFTypeRef = std::ptr::null();
         if VTCopyVideoEncoderList(std::ptr::null(), &mut list) != 0 {
@@ -51,7 +54,7 @@ fn hevc_hardware_encoder() -> bool {
             }
             let mut value: i32 = 0;
             CFNumberGetValue(codec, NUMBER_SINT32, &mut value as *mut i32 as *mut c_void);
-            if value as u32 == HEVC && CFBooleanGetValue(hardware) != 0 {
+            if value as u32 == codec_type && CFBooleanGetValue(hardware) != 0 {
                 return true;
             }
         }
@@ -60,7 +63,7 @@ fn hevc_hardware_encoder() -> bool {
 }
 
 #[cfg(target_os = "ios")]
-fn hevc_hardware_encoder() -> bool {
+fn hardware_encoder(_: u32) -> bool {
     false
 }
 
@@ -81,6 +84,15 @@ impl ImageBackend {
 
     pub fn probe(&self) -> &Probe {
         &self.probe
+    }
+
+    fn is_hardware_jpeg(&self, direction: crate::Direction, codec: &Codec) -> bool {
+        *codec == Codec::Jpeg
+            && self
+                .caps
+                .find(Media::Image, direction, codec)
+                .iter()
+                .any(|e| e.implementation == Implementation::Hardware)
     }
 }
 
@@ -112,8 +124,19 @@ impl Backend for ImageBackend {
                 ))
             }
         };
+        let hardware = self.is_hardware_jpeg(crate::Direction::Decode, &config.codec);
+        let allow = config.allow_not_hardware;
         Ok(Box::new(Pipeline::new(QUEUE, move |chunk: Chunk| {
-            decode(&chunk.data, format)
+            if !hardware {
+                return decode(&chunk.data, format);
+            }
+            vtjpeg::decode(&chunk.data, format).or_else(|refusal| {
+                if !allow {
+                    return Err(refusal);
+                }
+                log::debug!("JPEG decode goes to ImageIO: {refusal}");
+                decode(&chunk.data, format)
+            })
         })))
     }
 
@@ -126,8 +149,19 @@ impl Backend for ImageBackend {
                 format!("no ImageIO type for {}", config.codec),
             )
         })?;
+        let hardware = self.is_hardware_jpeg(crate::Direction::Encode, &config.codec);
         Ok(Box::new(Pipeline::new(QUEUE, move |image: ImageData| {
-            encode(&image, uti, &config)
+            check_size(&image, &config)?;
+            if !hardware {
+                return encode(&image, uti, &config);
+            }
+            vtjpeg::encode(&image, &config).or_else(|refusal| {
+                if !config.allow_not_hardware {
+                    return Err(refusal);
+                }
+                log::debug!("JPEG encode goes to ImageIO: {refusal}");
+                encode(&image, uti, &config)
+            })
         })))
     }
 }
@@ -175,21 +209,46 @@ fn bitmap_context(data: *mut c_void, width: usize, height: usize, space: &Cf) ->
     }
 }
 
-pub fn decode(bytes: &[u8], format: PixelFormat) -> Result<ImageData> {
+fn first_image(bytes: &[u8]) -> Result<Cf> {
     let data = cf_data(bytes).ok_or_else(|| platform("data"))?;
     let source = unsafe { Cf::new(CGImageSourceCreateWithData(data.raw(), std::ptr::null())) }
         .ok_or_else(|| platform("the data is not an image"))?;
     if unsafe { CGImageSourceGetCount(source.raw()) } == 0 {
         return Err(platform("the image has no frames"));
     }
-    let image = unsafe {
+    unsafe {
         Cf::new(CGImageSourceCreateImageAtIndex(
             source.raw(),
             0,
             std::ptr::null(),
         ))
     }
-    .ok_or_else(|| platform("the image could not be decoded"))?;
+    .ok_or_else(|| platform("the image could not be decoded"))
+}
+
+pub(crate) fn colour_space_of(bytes: &[u8]) -> Result<Option<Primaries>> {
+    let image = first_image(bytes)?;
+    if source_is_p3(&image) {
+        return Ok(Some(Primaries::DisplayP3));
+    }
+    let srgb = unsafe {
+        let space = CGImageGetColorSpace(image.raw());
+        !space.is_null()
+            && Cf::new(CGColorSpaceCopyName(space))
+                .is_some_and(|name| string_from(name.raw()) == string_from(kCGColorSpaceSRGB))
+    };
+    Ok(srgb.then_some(Primaries::Bt709))
+}
+
+pub(crate) fn icc_profile(p3: bool) -> Result<Vec<u8>> {
+    let space = named_space(p3)?;
+    unsafe { Cf::new(CGColorSpaceCopyICCData(space.raw())) }
+        .map(|data| data_bytes(&data))
+        .ok_or_else(|| platform("ICC profile"))
+}
+
+pub fn decode(bytes: &[u8], format: PixelFormat) -> Result<ImageData> {
+    let image = first_image(bytes)?;
     let (width, height) = unsafe { (CGImageGetWidth(image.raw()), CGImageGetHeight(image.raw())) };
     if width == 0 || height == 0 {
         return Err(platform("the image is empty"));
@@ -264,7 +323,7 @@ fn rgba_of(image: &ImageData) -> Result<Vec<u8>> {
         FrameData::Cpu {
             format: PixelFormat::Nv12,
             planes,
-        } if planes.len() == 2 => Ok(nv12_to_rgba(w, h, &planes[0], &planes[1])),
+        } if planes.len() == 2 => Ok(nv12_to_rgba_in(image.color, w, h, &planes[0], &planes[1])),
         _ => Err(Error::unsupported(
             Layer::Backend,
             "ImageIO encode takes Rgba8 or Nv12 CPU images",
@@ -272,13 +331,18 @@ fn rgba_of(image: &ImageData) -> Result<Vec<u8>> {
     }
 }
 
-pub fn encode(image: &ImageData, uti: &str, config: &ImageEncoderConfig) -> Result<Chunk> {
+fn check_size(image: &ImageData, config: &ImageEncoderConfig) -> Result<()> {
     if image.width != config.width || image.height != config.height {
         return Err(Error::invalid_config(format!(
             "image is {}x{} but the encoder was opened for {}x{}",
             image.width, image.height, config.width, config.height
         )));
     }
+    Ok(())
+}
+
+pub fn encode(image: &ImageData, uti: &str, config: &ImageEncoderConfig) -> Result<Chunk> {
+    check_size(image, config)?;
     let (w, h) = (image.width as usize, image.height as usize);
     let mut rgba = rgba_of(image)?;
     premultiply(&mut rgba);

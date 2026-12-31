@@ -11,6 +11,7 @@ pub const NUMBER_DOUBLE: c_int = 13;
 pub const NUMBER_SINT32: c_int = 3;
 pub const ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 pub const HEVC: u32 = 0x6876_6331;
+pub const JPEG: u32 = 0x6a70_6567;
 
 #[repr(C)]
 pub struct DictionaryKeyCallBacks {
@@ -70,6 +71,7 @@ extern "C" {
 
     pub fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
     pub fn CGColorSpaceCopyName(space: CFTypeRef) -> CFTypeRef;
+    pub fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
     pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
     pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
     pub fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;

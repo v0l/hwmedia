@@ -35,6 +35,8 @@ mod reorder;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod sps;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+mod vtjpeg;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod worker;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]

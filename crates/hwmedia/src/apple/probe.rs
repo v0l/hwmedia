@@ -7,7 +7,7 @@ use crate::{
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_core_media::{
     kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_H264,
-    kCMVideoCodecType_HEVC, CMVideoCodecType,
+    kCMVideoCodecType_HEVC, kCMVideoCodecType_JPEG, CMVideoCodecType,
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
@@ -46,6 +46,7 @@ pub fn video_codec_type(codec: &Codec) -> Option<CMVideoCodecType> {
         Codec::Hevc => Some(kCMVideoCodecType_HEVC),
         Codec::Av1 => Some(kCMVideoCodecType_AV1),
         Codec::ProRes => Some(kCMVideoCodecType_AppleProRes422),
+        Codec::Jpeg => Some(kCMVideoCodecType_JPEG),
         _ => None,
     }
 }
@@ -102,6 +103,24 @@ pub fn trial_encoder_session(
     sink: Option<EncoderSink>,
     pixel_format: Option<u32>,
 ) -> crate::Result<CFRetained<VTCompressionSession>> {
+    let session =
+        create_encoder_session(codec_type, width, height, low_latency, sink, pixel_format)?;
+    if !reports_hardware(&session) {
+        return Err(crate::Error::no_hardware(
+            "the encoder session does not report hardware acceleration",
+        ));
+    }
+    Ok(session)
+}
+
+pub fn create_encoder_session(
+    codec_type: CMVideoCodecType,
+    width: u32,
+    height: u32,
+    low_latency: bool,
+    sink: Option<EncoderSink>,
+    pixel_format: Option<u32>,
+) -> crate::Result<CFRetained<VTCompressionSession>> {
     let spec = if low_latency {
         low_latency_encoder_spec()
     } else {
@@ -136,13 +155,7 @@ pub fn trial_encoder_session(
     crate::apple::cf::check("VTCompressionSessionCreate", status)?;
     let raw = ptr::NonNull::new(raw)
         .ok_or_else(|| crate::Error::invalid_state("compression session was null"))?;
-    let session: CFRetained<VTCompressionSession> = unsafe { CFRetained::from_raw(raw) };
-    if !reports_hardware(&session) {
-        return Err(crate::Error::no_hardware(
-            "the encoder session does not report hardware acceleration",
-        ));
-    }
-    Ok(session)
+    Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
 fn reports_hardware(session: &VTCompressionSession) -> bool {

@@ -32,6 +32,8 @@ serde_json = { version = "1", optional = true }
 log = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+jfifdump = "0.6"
+yuv = "0.8"
 objc2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true, default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLResource", "MTLPixelFormat", "MTLAllocation", "objc2-io-surface"] }
 objc2-io-surface = { version = "0.3.2", default-features = false, features = [

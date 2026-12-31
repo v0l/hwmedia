@@ -127,14 +127,7 @@ impl Shared {
     }
 
     fn chunk_of(&self, sample: &CMSampleBuffer) -> Result<Chunk> {
-        let block = unsafe { sample.data_buffer() }
-            .ok_or_else(|| Error::invalid_state("encoded sample had no data"))?;
-        let length = unsafe { block.data_length() };
-        let mut data = vec![0u8; length];
-        let status = unsafe {
-            block.copy_data_bytes(0, length, NonNull::new(data.as_mut_ptr().cast()).unwrap())
-        };
-        check("CMBlockBufferCopyDataBytes", status)?;
+        let data = sample_bytes(sample)?;
         let key = is_key(sample);
         let pts = unsafe { sample.presentation_time_stamp() };
         let duration = unsafe { sample.duration() };
@@ -187,6 +180,18 @@ fn is_key(sample: &CMSampleBuffer) -> bool {
             .contains_ptr_key((key as *const CFString).cast())
     };
     !not_sync
+}
+
+pub(crate) fn sample_bytes(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
+    let block = unsafe { sample.data_buffer() }
+        .ok_or_else(|| Error::invalid_state("encoded sample had no data"))?;
+    let length = unsafe { block.data_length() };
+    let mut data = vec![0u8; length];
+    let status = unsafe {
+        block.copy_data_bytes(0, length, NonNull::new(data.as_mut_ptr().cast()).unwrap())
+    };
+    check("CMBlockBufferCopyDataBytes", status)?;
+    Ok(data)
 }
 
 unsafe extern "C-unwind" fn on_chunk(

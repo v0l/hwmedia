@@ -25,6 +25,8 @@ pub struct Probe {
     pub destination_types: Vec<String>,
     pub hevc_hardware_decode: bool,
     pub hevc_hardware_encode: bool,
+    pub jpeg_hardware_decode: bool,
+    pub jpeg_hardware_encode: bool,
 }
 
 impl Probe {
@@ -41,6 +43,8 @@ fn implementation(codec: &Codec, direction: Direction, probe: &Probe) -> Impleme
     let hardware = match (codec, direction) {
         (Codec::Heic, Direction::Decode) => probe.hevc_hardware_decode,
         (Codec::Heic, Direction::Encode) => probe.hevc_hardware_encode,
+        (Codec::Jpeg, Direction::Decode) => probe.jpeg_hardware_decode,
+        (Codec::Jpeg, Direction::Encode) => probe.jpeg_hardware_encode,
         _ => false,
     };
     if hardware {
@@ -103,6 +107,7 @@ mod tests {
             destination_types: types(&[UTI_HEIC]),
             hevc_hardware_decode: true,
             hevc_hardware_encode: false,
+            ..Default::default()
         };
         let caps = capabilities_from("apple", &probe);
         assert_eq!(
@@ -128,17 +133,46 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_png_avif_are_never_reported_as_hardware() {
+    fn jpeg_follows_its_own_probe() {
+        let mut probe = Probe {
+            source_types: types(&[UTI_JPEG]),
+            destination_types: types(&[UTI_JPEG]),
+            jpeg_hardware_decode: true,
+            ..Default::default()
+        };
+        let found = |probe: &Probe, direction| {
+            entry(&capabilities_from("apple", probe), Codec::Jpeg, direction)
+                .unwrap()
+                .implementation
+        };
+        assert_eq!(found(&probe, Direction::Decode), Implementation::Hardware);
+        assert_eq!(
+            found(&probe, Direction::Encode),
+            Implementation::NotHardware
+        );
+        probe.jpeg_hardware_decode = false;
+        probe.jpeg_hardware_encode = true;
+        assert_eq!(
+            found(&probe, Direction::Decode),
+            Implementation::NotHardware
+        );
+        assert_eq!(found(&probe, Direction::Encode), Implementation::Hardware);
+    }
+
+    #[test]
+    fn png_and_avif_are_never_reported_as_hardware() {
         let all = types(&[UTI_JPEG, UTI_PNG, UTI_HEIC, UTI_AVIF]);
         let probe = Probe {
             source_types: all.clone(),
             destination_types: all,
             hevc_hardware_decode: true,
             hevc_hardware_encode: true,
+            jpeg_hardware_decode: true,
+            jpeg_hardware_encode: true,
         };
         let caps = capabilities_from("apple", &probe);
         for e in &caps.entries {
-            let expect = if e.codec == Codec::Heic {
+            let expect = if matches!(e.codec, Codec::Heic | Codec::Jpeg) {
                 Implementation::Hardware
             } else {
                 Implementation::NotHardware

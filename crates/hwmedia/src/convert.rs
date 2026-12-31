@@ -77,16 +77,36 @@ pub fn rgba_to_nv12(width: usize, height: usize, rgba: &[u8], stride: usize) -> 
 }
 
 pub fn nv12_to_rgba(width: usize, height: usize, y: &Plane, uv: &Plane) -> Vec<u8> {
+    nv12_to_rgba_in(nv12_color(Primaries::Bt709), width, height, y, uv)
+}
+
+pub fn nv12_to_rgba_in(
+    color: ColorSpace,
+    width: usize,
+    height: usize,
+    y: &Plane,
+    uv: &Plane,
+) -> Vec<u8> {
+    let (kr, kb) = match color.matrix {
+        Matrix::Bt601 => (0.299, 0.114),
+        Matrix::Bt2020 => (0.2627, 0.0593),
+        _ => (KR, KB),
+    };
+    let kg = 1.0 - kr - kb;
+    let (black, luma_span, chroma_span) = match color.range {
+        Range::Full => (0.0, 255.0, 255.0),
+        _ => (16.0, 219.0, 224.0),
+    };
     let mut out = vec![255u8; width * height * 4];
     for row in 0..height {
         for col in 0..width {
-            let yy = (y.data[row * y.stride + col] as f32 - 16.0) / 219.0;
+            let yy = (y.data[row * y.stride + col] as f32 - black) / luma_span;
             let at = (row / 2) * uv.stride + (col / 2) * 2;
-            let cb = (uv.data[at] as f32 - 128.0) / 224.0;
-            let cr = (uv.data[at + 1] as f32 - 128.0) / 224.0;
-            let r = yy + 2.0 * (1.0 - KR) * cr;
-            let b = yy + 2.0 * (1.0 - KB) * cb;
-            let g = (yy - KR * r - KB * b) / KG;
+            let cb = (uv.data[at] as f32 - 128.0) / chroma_span;
+            let cr = (uv.data[at + 1] as f32 - 128.0) / chroma_span;
+            let r = yy + 2.0 * (1.0 - kr) * cr;
+            let b = yy + 2.0 * (1.0 - kb) * cb;
+            let g = (yy - kr * r - kb * b) / kg;
             let o = (row * width + col) * 4;
             out[o] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
             out[o + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -155,6 +175,31 @@ mod tests {
                 let diff = (back[i] as i32 - src[i] as i32).abs();
                 assert!(diff <= 3, "channel {i} of {rgb:?} off by {diff}");
             }
+        }
+    }
+
+    #[test]
+    fn nv12_is_read_in_the_colour_space_it_names() {
+        let plane = |data: &[u8]| Plane {
+            data: data.to_vec(),
+            stride: data.len(),
+        };
+        let color = |matrix, range| ColorSpace {
+            matrix,
+            range,
+            ..nv12_color(Primaries::Bt709)
+        };
+        let red = |matrix, range, y: u8, uv: [u8; 2]| {
+            nv12_to_rgba_in(color(matrix, range), 1, 1, &plane(&[y]), &plane(&uv))
+        };
+        let cases = [
+            red(Matrix::Bt601, Range::Full, 76, [85, 255]),
+            red(Matrix::Bt601, Range::Limited, 81, [90, 240]),
+            red(Matrix::Bt709, Range::Limited, 63, [102, 240]),
+            red(Matrix::Bt2020, Range::Full, 67, [92, 255]),
+        ];
+        for got in cases {
+            assert!(got[0] >= 253 && got[1] <= 2 && got[2] <= 2, "{got:?}");
         }
     }
 

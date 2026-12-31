@@ -6,7 +6,7 @@ use crate::{
     OutputPreference, PixelFormat, Plane, Primaries, Result,
 };
 
-use crate::android::convert::{nv12_color, nv12_to_rgba, premultiply, rgba_color, rgba_to_nv12};
+use crate::android::convert::{nv12_color, nv12_to_rgba_in, premultiply, rgba_color, rgba_to_nv12};
 use crate::android::ffi::{api, BitmapInfo};
 use crate::android::pipeline::Pipeline;
 
@@ -184,7 +184,7 @@ fn rgba_of(image: &ImageData) -> Result<Vec<u8>> {
             }
             Ok(out)
         }
-        (PixelFormat::Nv12, [y, uv]) => Ok(nv12_to_rgba(w, h, y, uv)),
+        (PixelFormat::Nv12, [y, uv]) => Ok(nv12_to_rgba_in(image.color, w, h, y, uv)),
         _ => Err(Error::unsupported(
             Layer::Backend,
             "the image encoder takes Rgba8 or Nv12",

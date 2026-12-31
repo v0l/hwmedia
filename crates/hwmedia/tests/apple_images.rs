@@ -45,6 +45,148 @@ fn apple_jpeg_conformance() {
     run_codec(Codec::Jpeg);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod hardware_jpeg {
+    use super::*;
+
+    fn virtual_machine() -> bool {
+        let out = std::process::Command::new("sysctl")
+            .args(["-n", "kern.hv_vmm_present"])
+            .output()
+            .unwrap();
+        let virtualized = out.stdout.starts_with(b"1");
+        if virtualized {
+            println!("skipped: a virtual machine has no JPEG engine");
+        }
+        virtualized
+    }
+
+    fn encode(image: hwmedia::ImageData, allow: bool) -> Result<hwmedia::Chunk, hwmedia::Error> {
+        let mut encoder =
+            hwmedia::apple::backend().open_image_encoder(hwmedia::ImageEncoderConfig {
+                codec: Codec::Jpeg,
+                width: image.width,
+                height: image.height,
+                quality: 95,
+                allow_not_hardware: allow,
+            })?;
+        assert!(encoder.submit(image).is_ok());
+        result(encoder.as_mut())
+    }
+
+    fn decode(
+        chunk: hwmedia::Chunk,
+        format: hwmedia::PixelFormat,
+        allow: bool,
+    ) -> Result<hwmedia::ImageData, hwmedia::Error> {
+        let mut decoder =
+            hwmedia::apple::backend().open_image_decoder(hwmedia::ImageDecoderConfig {
+                codec: Codec::Jpeg,
+                output: hwmedia::OutputPreference::Cpu(format),
+                allow_not_hardware: allow,
+            })?;
+        assert!(decoder.submit(chunk).is_ok());
+        result(decoder.as_mut())
+    }
+
+    fn fixture(bytes: &[u8]) -> hwmedia::Chunk {
+        hwmedia::Chunk::new(bytes.to_vec(), 0, true)
+    }
+
+    #[test]
+    fn jpeg_is_reported_as_hardware_both_ways() {
+        if virtual_machine() {
+            return;
+        }
+        let caps = hwmedia::apple::backend().capabilities();
+        for direction in [Direction::Decode, Direction::Encode] {
+            let entries = caps.find(Media::Image, direction, &Codec::Jpeg);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].implementation,
+                Implementation::Hardware,
+                "{direction:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jpeg_round_trips_in_hardware_with_the_right_colours() {
+        if virtual_machine() {
+            return;
+        }
+        for primaries in [hwmedia::Primaries::Bt709, hwmedia::Primaries::DisplayP3] {
+            let mut source = rgba_image(256, 128, primaries, 255);
+            if let hwmedia::FrameData::Cpu { planes, .. } = &mut source.data {
+                for (i, px) in planes[0].data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *px = if i % 256 < 128 {
+                        [220, 30, 40, 255]
+                    } else {
+                        [20, 200, 90, 255]
+                    };
+                }
+            }
+            let want = pixels(&source);
+            let chunk = encode(source, false).unwrap();
+            let decoded = decode(chunk, hwmedia::PixelFormat::Rgba8, false).unwrap();
+            assert_eq!(decoded.color.primaries, primaries);
+            let got = pixels(&decoded);
+            let worst = worst_difference(&want, &got);
+            for x in [0, 64, 126, 127, 128, 129, 192, 255] {
+                let at = (64 * 256 + x) * 4;
+                println!("{x}: {:?} {:?}", &want[at..at + 4], &got[at..at + 4]);
+            }
+            assert!(worst <= 4, "{primaries:?} differs by {worst}");
+        }
+    }
+
+    #[test]
+    fn jpeg_nv12_keeps_its_colours_in_another_codec() {
+        if virtual_machine() {
+            return;
+        }
+        let mut source = rgba_image(256, 128, hwmedia::Primaries::Bt709, 255);
+        if let hwmedia::FrameData::Cpu { planes, .. } = &mut source.data {
+            for px in planes[0].data.as_chunks_mut::<4>().0 {
+                *px = [220, 30, 40, 255];
+            }
+        }
+        let want = pixels(&source);
+        let chunk = encode(source, false).unwrap();
+        let nv12 = decode(chunk, hwmedia::PixelFormat::Nv12, false).unwrap();
+        assert_eq!(nv12.color.matrix, hwmedia::Matrix::Bt601);
+        let worst = worst_difference(&want, &pixels(&png_round_trip(nv12)));
+        assert!(worst <= 4, "differs by {worst}");
+    }
+
+    #[test]
+    fn what_the_jpeg_hardware_cannot_do_is_refused_or_allowed() {
+        if virtual_machine() {
+            return;
+        }
+        let cases: [(&str, &[u8]); 2] = [
+            ("progressive", include_bytes!("fixtures/progressive.jpg")),
+            ("4:4:4", include_bytes!("fixtures/yuv444.jpg")),
+        ];
+        for (name, bytes) in cases {
+            let format = hwmedia::PixelFormat::Rgba8;
+            let error = decode(fixture(bytes), format, false).unwrap_err();
+            assert_eq!(
+                error.kind,
+                hwmedia::ErrorKind::NoHardware,
+                "{name}: {error}"
+            );
+            assert_eq!(decode(fixture(bytes), format, true).unwrap().width, 64);
+        }
+        let nv12 = hwmedia::PixelFormat::Nv12;
+        decode(fixture(include_bytes!("fixtures/yuv444.jpg")), nv12, false).unwrap();
+        let small = rgba_image(2, 2, hwmedia::Primaries::Bt709, 255);
+        let error = encode(small.clone(), false).unwrap_err();
+        assert_eq!(error.kind, hwmedia::ErrorKind::NoHardware, "{error}");
+        encode(small, true).unwrap();
+    }
+}
+
 #[test]
 fn apple_png_conformance() {
     run_codec(Codec::Png);
@@ -98,10 +240,16 @@ fn rgba_image(
 }
 
 fn pump<I, O>(inst: &mut dyn hwmedia::Instance<Input = I, Output = O>) -> O {
+    result(inst).unwrap_or_else(|e| panic!("error event: {e}"))
+}
+
+fn result<I, O>(
+    inst: &mut dyn hwmedia::Instance<Input = I, Output = O>,
+) -> Result<O, hwmedia::Error> {
     for _ in 0..5000 {
         match inst.poll() {
-            Some(hwmedia::Event::Output(o)) => return o,
-            Some(hwmedia::Event::Error(e)) => panic!("error event: {e}"),
+            Some(hwmedia::Event::Output(o)) => return Ok(o),
+            Some(hwmedia::Event::Error(e)) => return Err(e),
             _ => std::thread::sleep(std::time::Duration::from_millis(1)),
         }
     }

@@ -242,7 +242,7 @@ fn describe_nal_video(family: Family, sets: &[Vec<u8>]) -> Result<CFRetained<CMF
     Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
-fn describe_plain_video(
+pub(crate) fn describe_plain_video(
     codec: &Codec,
     width: u32,
     height: u32,
@@ -294,8 +294,7 @@ fn refused_at_create(mut error: Error) -> Error {
 
 pub(crate) fn create_session(
     description: &CMFormatDescription,
-    context: *mut c_void,
-    callback: bool,
+    record: VTDecompressionOutputCallbackRecord,
     pixel_format: Option<u32>,
     low_latency: bool,
 ) -> Result<CFRetained<VTDecompressionSession>> {
@@ -323,14 +322,6 @@ pub(crate) fn create_session(
         pairs.push((unsafe { kCVPixelBufferPixelFormatTypeKey }, number.as_ref()));
     }
     let attrs = dict(&pairs);
-    let record = VTDecompressionOutputCallbackRecord {
-        decompressionOutputCallback: if callback {
-            Some(on_frame)
-        } else {
-            Some(ignore)
-        },
-        decompressionOutputRefCon: context,
-    };
     let mut raw: *mut VTDecompressionSession = ptr::null_mut();
     let status = unsafe {
         VTDecompressionSession::create(
@@ -352,6 +343,70 @@ pub(crate) fn create_session(
         unsafe { VTSessionSetProperty(session_type, key, Some(yes)) };
     }
     Ok(session)
+}
+
+pub(crate) fn sample_buffer(
+    description: &CMFormatDescription,
+    bytes: &[u8],
+    pts: CMTime,
+    duration: CMTime,
+    dts: CMTime,
+) -> Result<CFRetained<CMSampleBuffer>> {
+    let length = bytes.len();
+    let mut block_raw: *mut CMBlockBuffer = ptr::null_mut();
+    let status = unsafe {
+        CMBlockBuffer::create_with_memory_block(
+            None,
+            ptr::null_mut(),
+            length,
+            None,
+            ptr::null(),
+            0,
+            length,
+            kCMBlockBufferAssureMemoryNowFlag,
+            out_ptr(&mut block_raw),
+        )
+    };
+    check("CMBlockBufferCreateWithMemoryBlock", status)?;
+    let block: CFRetained<CMBlockBuffer> = unsafe {
+        CFRetained::from_raw(
+            NonNull::new(block_raw).ok_or_else(|| Error::invalid_state("block was null"))?,
+        )
+    };
+    let status = unsafe {
+        CMBlockBuffer::replace_data_bytes(
+            NonNull::new(bytes.as_ptr() as *mut c_void).unwrap(),
+            &block,
+            0,
+            length,
+        )
+    };
+    check("CMBlockBufferReplaceDataBytes", status)?;
+    let timing = CMSampleTimingInfo {
+        duration,
+        presentationTimeStamp: pts,
+        decodeTimeStamp: dts,
+    };
+    let mut sample_raw: *mut CMSampleBuffer = ptr::null_mut();
+    let status = unsafe {
+        CMSampleBuffer::create_ready(
+            None,
+            Some(&block),
+            Some(description),
+            1,
+            1,
+            &timing,
+            1,
+            &length,
+            out_ptr(&mut sample_raw),
+        )
+    };
+    check("CMSampleBufferCreateReady", status)?;
+    Ok(unsafe {
+        CFRetained::from_raw(
+            NonNull::new(sample_raw).ok_or_else(|| Error::invalid_state("sample was null"))?,
+        )
+    })
 }
 
 unsafe extern "C-unwind" fn ignore(
@@ -448,7 +503,11 @@ pub(crate) fn trial_description(
 pub(crate) fn open_trial_session(
     description: &CMFormatDescription,
 ) -> Option<CFRetained<VTDecompressionSession>> {
-    create_session(description, ptr::null_mut(), false, None, false).ok()
+    let record = VTDecompressionOutputCallbackRecord {
+        decompressionOutputCallback: Some(ignore),
+        decompressionOutputRefCon: ptr::null_mut(),
+    };
+    create_session(description, record, None, false).ok()
 }
 
 pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
@@ -480,8 +539,10 @@ impl Core {
             .declare_depth(reorder_depth(&self.codec, &parameter_sets));
         let session = create_session(
             &description,
-            context,
-            true,
+            VTDecompressionOutputCallbackRecord {
+                decompressionOutputCallback: Some(on_frame),
+                decompressionOutputRefCon: context,
+            },
             self.pixel_format(),
             self.low_latency,
         )?;
@@ -550,61 +611,13 @@ impl Core {
         let state = guard
             .as_ref()
             .ok_or_else(|| Error::invalid_state("no decode session"))?;
-        let length = prepared.sample.len();
-        let mut block_raw: *mut CMBlockBuffer = ptr::null_mut();
-        let status = unsafe {
-            CMBlockBuffer::create_with_memory_block(
-                None,
-                ptr::null_mut(),
-                length,
-                None,
-                ptr::null(),
-                0,
-                length,
-                kCMBlockBufferAssureMemoryNowFlag,
-                out_ptr(&mut block_raw),
-            )
-        };
-        check("CMBlockBufferCreateWithMemoryBlock", status)?;
-        let block: CFRetained<CMBlockBuffer> = unsafe {
-            CFRetained::from_raw(
-                NonNull::new(block_raw).ok_or_else(|| Error::invalid_state("block was null"))?,
-            )
-        };
-        let status = unsafe {
-            CMBlockBuffer::replace_data_bytes(
-                NonNull::new(prepared.sample.as_ptr() as *mut c_void).unwrap(),
-                &block,
-                0,
-                length,
-            )
-        };
-        check("CMBlockBufferReplaceDataBytes", status)?;
-        let timing = CMSampleTimingInfo {
-            duration: prepared.duration_us.map_or_else(invalid_time, time_us),
-            presentationTimeStamp: time_us(prepared.pts_us),
-            decodeTimeStamp: time_us(prepared.dts_us),
-        };
-        let mut sample_raw: *mut CMSampleBuffer = ptr::null_mut();
-        let status = unsafe {
-            CMSampleBuffer::create_ready(
-                None,
-                Some(&block),
-                Some(&state.description),
-                1,
-                1,
-                &timing,
-                1,
-                &length,
-                out_ptr(&mut sample_raw),
-            )
-        };
-        check("CMSampleBufferCreateReady", status)?;
-        let sample: CFRetained<CMSampleBuffer> = unsafe {
-            CFRetained::from_raw(
-                NonNull::new(sample_raw).ok_or_else(|| Error::invalid_state("sample was null"))?,
-            )
-        };
+        let sample = sample_buffer(
+            &state.description,
+            &prepared.sample,
+            time_us(prepared.pts_us),
+            prepared.duration_us.map_or_else(invalid_time, time_us),
+            time_us(prepared.dts_us),
+        )?;
         let mut info = VTDecodeInfoFlags(0);
         let status = unsafe {
             state.session.decode_frame(
