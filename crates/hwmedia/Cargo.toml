@@ -363,6 +363,10 @@ name = "conformance_nvidia"
 required-features = ["conformance", "nvidia"]
 
 [[test]]
+name = "conformance_v4l2"
+required-features = ["conformance", "v4l2"]
+
+[[test]]
 name = "conformance_vaapi"
 required-features = ["conformance", "vaapi"]
 

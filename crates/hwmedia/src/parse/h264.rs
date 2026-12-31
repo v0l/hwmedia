@@ -37,6 +37,32 @@ const ZIGZAG_8X8: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
+pub fn level_for(width: u32, height: u32, fps: f64, bitrate: u32) -> u8 {
+    let mbs = (width.div_ceil(16) * height.div_ceil(16)) as f64;
+    let rate = mbs * fps;
+    let table: [(u8, f64, f64, u32); 13] = [
+        (10, 396.0, 1485.0, 64_000),
+        (11, 900.0, 3000.0, 192_000),
+        (12, 2376.0, 6000.0, 384_000),
+        (13, 2376.0, 11880.0, 768_000),
+        (20, 2376.0, 11880.0, 2_000_000),
+        (21, 4752.0, 19800.0, 4_000_000),
+        (22, 8100.0, 20250.0, 4_000_000),
+        (30, 8100.0, 40500.0, 10_000_000),
+        (31, 18000.0, 108000.0, 14_000_000),
+        (32, 20480.0, 216000.0, 20_000_000),
+        (40, 32768.0, 245760.0, 20_000_000),
+        (42, 34816.0, 522240.0, 50_000_000),
+        (50, 110400.0, 589824.0, 135_000_000),
+    ];
+    for (level, max_mbs, max_rate, max_bitrate) in table {
+        if mbs <= max_mbs && rate <= max_rate && bitrate <= max_bitrate {
+            return level;
+        }
+    }
+    51
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListState {
     Absent,

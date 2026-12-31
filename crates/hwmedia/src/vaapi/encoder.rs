@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use crate::frame::{semi_planar, SemiPlanar};
+use crate::parse::h264::level_for;
 use crate::{
     Chunk, Error, FrameData, Layer, RateControl, Result, VideoEncoderConfig, VideoEncoderInput,
     VideoFrame,
@@ -59,32 +61,6 @@ pub fn encode_profile(profile: Option<u32>) -> (i32, u8) {
         Some(77) => (PROFILE_H264_MAIN, 77),
         _ => (PROFILE_H264_HIGH, 100),
     }
-}
-
-fn level_for(width: u32, height: u32, fps: f64, bitrate: u32) -> u8 {
-    let mbs = (width.div_ceil(16) * height.div_ceil(16)) as f64;
-    let rate = mbs * fps;
-    let table: [(u8, f64, f64, u32); 13] = [
-        (10, 396.0, 1485.0, 64_000),
-        (11, 900.0, 3000.0, 192_000),
-        (12, 2376.0, 6000.0, 384_000),
-        (13, 2376.0, 11880.0, 768_000),
-        (20, 2376.0, 11880.0, 2_000_000),
-        (21, 4752.0, 19800.0, 4_000_000),
-        (22, 8100.0, 20250.0, 4_000_000),
-        (30, 8100.0, 40500.0, 10_000_000),
-        (31, 18000.0, 108000.0, 14_000_000),
-        (32, 20480.0, 216000.0, 20_000_000),
-        (40, 32768.0, 245760.0, 20_000_000),
-        (42, 34816.0, 522240.0, 50_000_000),
-        (50, 110400.0, 589824.0, 135_000_000),
-    ];
-    for (level, max_mbs, max_rate, max_bitrate) in table {
-        if mbs <= max_mbs && rate <= max_rate && bitrate <= max_bitrate {
-            return level;
-        }
-    }
-    51
 }
 
 pub fn build_sps(
@@ -311,21 +287,12 @@ pub fn upload_frame(
         let (w, h) = (frame.width as usize * sample, frame.height as usize);
         let chroma_w = (frame.width as usize).div_ceil(2) * 2 * sample;
         let chroma_h = h.div_ceil(2);
-        let (luma, luma_stride, chroma, chroma_stride) = match planes.as_slice() {
-            [one] => {
-                let stride = one.stride;
-                let split = stride * h;
-                if one.data.len() < split + stride * chroma_h {
-                    return Err(Error::invalid_config("a frame plane is too small"));
-                }
-                (&one.data[..split], stride, &one.data[split..], stride)
-            }
-            [y, uv] => (&y.data[..], y.stride, &uv.data[..], uv.stride),
-            _ => return Err(Error::invalid_config("the frame needs one or two planes")),
-        };
-        if luma.len() < luma_stride * h || chroma.len() < chroma_stride * chroma_h {
-            return Err(Error::invalid_config("a frame plane is too small"));
-        }
+        let SemiPlanar {
+            luma,
+            luma_stride,
+            chroma,
+            chroma_stride,
+        } = semi_planar(planes, h)?;
         let (coded_w, coded_h) = (coded.0 as usize * sample, coded.1 as usize);
         let mut image = MappedImage::create(dev, surface, coded.0, coded.1)?;
         let pitch = image.image.pitches[0] as usize;

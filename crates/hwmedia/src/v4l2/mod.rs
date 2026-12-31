@@ -2,6 +2,7 @@
 
 mod decoder;
 mod device;
+mod encoder;
 mod hevc_controls;
 mod hevc_sys;
 mod lease;
@@ -15,14 +16,15 @@ use std::sync::Arc;
 
 use crate::{
     Backend, Capabilities, Codec, CodecCaps, Direction, Error, Media, Result, VideoDecoder,
-    VideoDecoderConfig,
+    VideoDecoderConfig, VideoEncoder, VideoEncoderConfig,
 };
 
 use device::Device;
-use probe::{entries_of, NodeProbe, StatelessNode};
+use probe::{encoder_entries, entries_of, NodeProbe, StatelessNode};
 use sys::*;
 
 pub use decoder::V4l2Decoder;
+pub use encoder::V4l2Encoder;
 
 pub const DEVICE_ENV: &str = "HWMEDIA_V4L2_DEVICE";
 
@@ -46,7 +48,10 @@ impl Node {
     }
 
     fn from_probe(path: &str, probe: &NodeProbe) -> std::result::Result<Self, String> {
-        let (entries, stateless) = entries_of(probe, codec_of)?;
+        let (entries, stateless) = match encoder_entries(probe) {
+            Some(entries) => (entries, None),
+            None => entries_of(probe, codec_of)?,
+        };
         Ok(Self {
             path: path.to_string(),
             entries,
@@ -72,7 +77,12 @@ fn codec_of(pixel_format: u32) -> Option<Codec> {
     }
 }
 
-fn decoder_nodes() -> Vec<String> {
+fn is_codec_node_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("dec") || name.contains("enc")
+}
+
+fn codec_nodes() -> Vec<String> {
     let Ok(dir) = std::fs::read_dir("/sys/class/video4linux") else {
         return Vec::new();
     };
@@ -80,7 +90,7 @@ fn decoder_nodes() -> Vec<String> {
     for entry in dir.flatten() {
         let node = entry.file_name().to_string_lossy().into_owned();
         let name = std::fs::read_to_string(entry.path().join("name")).unwrap_or_default();
-        if name.to_ascii_lowercase().contains("dec") && node.starts_with("video") {
+        if is_codec_node_name(&name) && node.starts_with("video") {
             found.push(format!("/dev/{node}"));
         }
     }
@@ -93,7 +103,7 @@ impl V4l2Backend {
         if let Ok(path) = std::env::var(DEVICE_ENV) {
             return Self::with_device(&path);
         }
-        Self::from_nodes(decoder_nodes().iter().map(|path| Node::open(path)))
+        Self::from_nodes(codec_nodes().iter().map(|path| Node::open(path)))
     }
 
     fn from_nodes(found: impl Iterator<Item = Result<Node>>) -> Result<Self> {
@@ -106,13 +116,16 @@ impl V4l2Backend {
             }
         }
         if nodes.is_empty() {
-            return Err(last.unwrap_or_else(|| Error::no_hardware("no V4L2 decoder node found")));
+            return Err(last.unwrap_or_else(|| Error::no_hardware("no V4L2 codec node found")));
         }
         Ok(Self { nodes })
     }
 
     fn node_for(&self, config: &VideoDecoderConfig) -> Result<&Node> {
-        let check = |caps: Capabilities| caps.check(Media::Video, Direction::Decode, config);
+        self.node_where(|caps| caps.check(Media::Video, Direction::Decode, config))
+    }
+
+    fn node_where(&self, check: impl Fn(Capabilities) -> Result<()>) -> Result<&Node> {
         check(self.capabilities())?;
         let mut refusal = None;
         for node in &self.nodes {
@@ -121,7 +134,7 @@ impl V4l2Backend {
                 Err(e) => refusal = Some(e),
             }
         }
-        Err(refusal.unwrap_or_else(|| Error::no_hardware("no V4L2 decoder node found")))
+        Err(refusal.unwrap_or_else(|| Error::no_hardware("no V4L2 codec node found")))
     }
 
     pub fn with_device(path: &str) -> Result<Self> {
@@ -131,7 +144,13 @@ impl V4l2Backend {
     }
 
     pub fn device(&self) -> &str {
-        &self.nodes[0].path
+        let decodes = |n: &&Node| n.entries.iter().any(|e| e.direction == Direction::Decode);
+        &self
+            .nodes
+            .iter()
+            .find(decodes)
+            .unwrap_or(&self.nodes[0])
+            .path
     }
 
     pub fn media_device(&self) -> Option<&str> {
@@ -171,6 +190,11 @@ impl Backend for V4l2Backend {
         }
         Ok(Box::new(V4l2Decoder::open(&found.path, &config)?))
     }
+
+    fn open_video_encoder(&self, config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
+        let node = self.node_where(|caps| caps.check(Media::Video, Direction::Encode, &config))?;
+        Ok(Box::new(V4l2Encoder::open(&node.path, &config)?))
+    }
 }
 
 pub fn backend() -> Arc<dyn Backend> {
@@ -194,6 +218,10 @@ impl Backend for AbsentBackend {
     }
 
     fn open_video_decoder(&self, _config: VideoDecoderConfig) -> Result<Box<VideoDecoder>> {
+        Err(self.reason.clone())
+    }
+
+    fn open_video_encoder(&self, _config: VideoEncoderConfig) -> Result<Box<VideoEncoder>> {
         Err(self.reason.clone())
     }
 }

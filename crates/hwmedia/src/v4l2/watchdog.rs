@@ -1,7 +1,5 @@
 use std::time::{Duration, Instant};
 
-use crate::{Error, Layer};
-
 const MAX_DPB_FRAMES: u32 = 16;
 const CHUNKS_WITHOUT_PICTURE: u32 = 2 * (MAX_DPB_FRAMES + 1);
 const SILENCE: Duration = Duration::from_secs(5);
@@ -38,7 +36,7 @@ impl Watchdog {
         self.moved = now;
     }
 
-    pub fn verdict(&self, now: Instant, waiting_on_driver: bool) -> Option<Error> {
+    pub fn verdict(&self, now: Instant, waiting_on_driver: bool) -> Option<String> {
         let starved = self.consumed > CHUNKS_WITHOUT_PICTURE
             && now.duration_since(self.starved_since) > SILENCE;
         let why = if starved {
@@ -52,10 +50,7 @@ impl Watchdog {
         } else {
             return None;
         };
-        Some(Error::unsupported(
-            Layer::Backend,
-            format!("the V4L2 decoder cannot decode this stream, it {why}"),
-        ))
+        Some(why)
     }
 }
 
