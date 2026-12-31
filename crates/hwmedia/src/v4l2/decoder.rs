@@ -44,6 +44,8 @@ struct CaptureLayout {
 
 pub struct V4l2Decoder {
     dev: Device,
+    path: String,
+    config: VideoDecoderConfig,
     pixel_format: u32,
     outputs: Vec<OutputBuffer>,
     captures: Vec<CaptureBuffer>,
@@ -118,6 +120,8 @@ impl V4l2Decoder {
             announced: None,
             watchdog: Watchdog::new(Instant::now()),
             dev,
+            path: path.to_string(),
+            config: cfg.clone(),
             pixel_format,
             outputs: Vec::new(),
             captures: Vec::new(),
@@ -411,6 +415,7 @@ impl V4l2Decoder {
 
     fn reconfigure_capture(&mut self) -> Result<()> {
         if self.capture_on {
+            self.take_hidden_frames();
             let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
             self.dev
                 .check("VIDIOC_STREAMOFF (capture)", VIDIOC_STREAMOFF, &mut kind)?;
@@ -424,6 +429,15 @@ impl V4l2Decoder {
                 .check("VIDIOC_REQBUFS (capture release)", VIDIOC_REQBUFS, &mut req)?;
         }
         self.setup_capture()
+    }
+
+    fn take_hidden_frames(&mut self) {
+        let mut cmd: DecoderCmd = zeroed();
+        cmd.cmd = DEC_CMD_START;
+        if self.dev.call(VIDIOC_DECODER_CMD, &mut cmd).is_err() {
+            return;
+        }
+        while self.failed.is_none() && self.take_frame() {}
     }
 
     fn take_frame(&mut self) -> bool {
@@ -441,13 +455,7 @@ impl V4l2Decoder {
         buf.m.planes = planes.as_mut_ptr();
         match self.dev.call(VIDIOC_DQBUF, &mut buf) {
             Ok(()) => {}
-            Err(e) if e == EAGAIN => return false,
-            Err(e) if e == EPIPE => {
-                if self.flushing.is_some() {
-                    self.finish_flush();
-                }
-                return false;
-            }
+            Err(e) if e == EAGAIN || e == EPIPE => return false,
             Err(e) => {
                 let err = self.dev.fail("VIDIOC_DQBUF (capture)", e);
                 self.fail(err);
@@ -785,39 +793,19 @@ impl Instance for V4l2Decoder {
         if self.closed {
             return Err(Error::invalid_state("the decoder is closed"));
         }
-        for kind in [BUF_TYPE_OUTPUT_MPLANE, BUF_TYPE_CAPTURE_MPLANE] {
-            let mut k = kind as i32;
-            let _ = self.dev.call(VIDIOC_STREAMOFF, &mut k);
-        }
-        self.output_on = false;
-        self.capture_on = false;
-        self.events.clear();
-        self.flushing = None;
-        self.failed = None;
-        self.queued = 0;
-        self.need_key = true;
-        self.need_more_sent = false;
-        for o in &mut self.outputs {
-            o.free = true;
-        }
-        let mut kind = BUF_TYPE_OUTPUT_MPLANE as i32;
-        self.dev
-            .check("VIDIOC_STREAMON (output)", VIDIOC_STREAMON, &mut kind)?;
-        self.output_on = true;
-        if self.layout.is_some() {
-            for index in 0..self.captures.len() {
-                if !self.captures[index].leased {
-                    self.queue_capture(index as u32)?;
-                }
+        self.release();
+        let next_flush = self.next_flush;
+        match Self::open(&self.path, &self.config) {
+            Ok(fresh) => {
+                *self = fresh;
+                self.next_flush = next_flush;
+                Ok(())
             }
-            let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
-            self.dev
-                .check("VIDIOC_STREAMON (capture)", VIDIOC_STREAMON, &mut kind)?;
-            self.capture_on = true;
-            self.requeue_released();
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(e)
+            }
         }
-        self.watchdog.picture(Instant::now());
-        Ok(())
     }
 
     fn close(&mut self) {
@@ -825,6 +813,12 @@ impl Instance for V4l2Decoder {
             return;
         }
         self.closed = true;
+        self.release();
+    }
+}
+
+impl V4l2Decoder {
+    fn release(&mut self) {
         for (on, kind) in [
             (self.output_on, BUF_TYPE_OUTPUT_MPLANE),
             (self.capture_on, BUF_TYPE_CAPTURE_MPLANE),
@@ -837,6 +831,9 @@ impl Instance for V4l2Decoder {
         self.output_on = false;
         self.capture_on = false;
         self.events.clear();
+        self.outputs.clear();
+        self.captures.clear();
+        self.layout = None;
     }
 }
 
