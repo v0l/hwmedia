@@ -7,9 +7,8 @@ use ash::vk;
 use crate::parse::bits::{split_annex_b, split_length_prefixed};
 use crate::parse::h264::*;
 use crate::{
-    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, Matrix, NativeFrame,
-    NativeKind, OutputFormat, Packaging, Range, Result, SideData, SubmitError, VideoDecoderConfig,
-    VideoFrame,
+    Chunk, ColorSpace, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame, NativeKind,
+    OutputFormat, Packaging, Result, SideData, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 use super::context::{unsupported, Context};
@@ -251,22 +250,6 @@ impl H264Decoder {
         Ok(())
     }
 
-    fn color_of(&self, sps: &Sps) -> ColorSpace {
-        let mut color = self.cfg.color;
-        if let Some(full) = sps.full_range {
-            color.range = if full { Range::Full } else { Range::Limited };
-        }
-        if let Some(m) = sps.matrix_coefficients {
-            color.matrix = match m {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-        }
-        color
-    }
-
     fn ensure_engine(&mut self, sps: &Sps) -> Result<()> {
         let (w, h) = sps.coded_size();
         let key = (w, h, sps.max_num_ref_frames.max(1));
@@ -319,7 +302,7 @@ impl H264Decoder {
         self.params_dirty = true;
         self.dpb_size = sps.dpb_frames() as usize;
         let display = sps.display_size();
-        let color = self.color_of(sps);
+        let color = sps.colour.color_over(self.cfg.color);
         self.display = display;
         self.color = color;
         self.events

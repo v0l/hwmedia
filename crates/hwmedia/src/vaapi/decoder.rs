@@ -3,8 +3,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::{
-    Chunk, ColorSpace, DmaBufPlane, Error, FrameData, Layer, Matrix, NativeFrame, NativeKind,
-    OutputPreference, Packaging, PixelFormat, Plane, Range, Result, SideData, VideoDecoderConfig,
+    Chunk, ColorSpace, DmaBufPlane, Error, FrameData, Layer, NativeFrame, NativeKind,
+    OutputPreference, Packaging, PixelFormat, Plane, Result, SideData, VideoDecoderConfig,
 };
 
 use super::bits::{split_annex_b, split_length_prefixed};
@@ -227,27 +227,11 @@ impl H264Decoder {
         self.active = Some(key);
         self.dpb_size = sps.dpb_frames() as usize;
         let display = sps.display_size();
-        let color = self.color_of(sps);
+        let color = sps.colour.color_over(self.cfg.color);
         self.display = display;
         self.color = color;
         self.queue.format_changed(display, color);
         Ok(())
-    }
-
-    fn color_of(&self, sps: &Sps) -> ColorSpace {
-        let mut color = self.cfg.color;
-        if let Some(full) = sps.full_range {
-            color.range = if full { Range::Full } else { Range::Limited };
-        }
-        if let Some(m) = sps.matrix_coefficients {
-            color.matrix = match m {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-        }
-        color
     }
 
     fn frame_poc(&mut self, sps: &Sps, sh: &SliceHeader) -> i32 {

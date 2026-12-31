@@ -123,7 +123,7 @@ impl HevcDecoder {
         self.pool = Some(pool);
         self.active = Some(key);
         self.display = sps.display_size();
-        self.color = sps.color_over(self.cfg.color);
+        self.color = sps.colour.color_over(self.cfg.color);
         self.queue.format_changed(self.display, self.color);
         Ok(())
     }

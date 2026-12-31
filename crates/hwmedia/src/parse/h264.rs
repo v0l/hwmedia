@@ -1,4 +1,5 @@
 use super::bits::{unescape, BitReader};
+use super::colour::{parse_vui_colour, Colour};
 
 pub const NAL_SLICE: u8 = 1;
 pub const NAL_IDR: u8 = 5;
@@ -198,8 +199,7 @@ pub struct Sps {
     pub crop: [u32; 4],
     pub num_reorder_frames: Option<u32>,
     pub max_dec_frame_buffering: Option<u32>,
-    pub full_range: Option<bool>,
-    pub matrix_coefficients: Option<u8>,
+    pub colour: Colour,
 }
 
 impl Sps {
@@ -342,15 +342,13 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     }
     let mut num_reorder_frames = None;
     let mut max_dec_frame_buffering = None;
-    let mut full_range = None;
-    let mut matrix_coefficients = None;
+    let mut colour = Colour::default();
     if r.flag()? {
         parse_vui(
             &mut r,
             &mut num_reorder_frames,
             &mut max_dec_frame_buffering,
-            &mut full_range,
-            &mut matrix_coefficients,
+            &mut colour,
         );
     }
     Some(Sps {
@@ -379,8 +377,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
         crop,
         num_reorder_frames,
         max_dec_frame_buffering,
-        full_range,
-        matrix_coefficients,
+        colour,
     })
 }
 
@@ -388,23 +385,9 @@ fn parse_vui(
     r: &mut BitReader,
     reorder: &mut Option<u32>,
     max_dec: &mut Option<u32>,
-    full_range: &mut Option<bool>,
-    matrix: &mut Option<u8>,
+    colour: &mut Colour,
 ) -> Option<()> {
-    if r.flag()? && r.bits(8)? == 255 {
-        r.skip(32)?;
-    }
-    if r.flag()? {
-        r.skip(1)?;
-    }
-    if r.flag()? {
-        r.skip(3)?;
-        *full_range = Some(r.flag()?);
-        if r.flag()? {
-            r.skip(16)?;
-            *matrix = Some(r.bits(8)? as u8);
-        }
-    }
+    parse_vui_colour(r, colour)?;
     if r.flag()? {
         r.ue()?;
         r.ue()?;

@@ -4,10 +4,12 @@ mod decoder;
 mod device;
 mod hevc_controls;
 mod hevc_sys;
+mod lease;
 mod probe;
 mod request;
 mod stateless;
 mod sys;
+mod watchdog;
 
 use std::sync::Arc;
 

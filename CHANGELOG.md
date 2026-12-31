@@ -7,6 +7,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - `CodecCaps::max_short_side` and `EncoderLimits::max_short_side` (0 means no extra limit) for hardware whose size limit is not a box.
+- The stateful V4L2 decoder gives `OutputPreference::Native` DMABuf frames (linear NV12) and lists H.264 and HEVC profiles and max level.
 
 ### Changed
 
@@ -14,6 +15,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- The stateful V4L2 decoder reports colour from the SPS, sends `FormatChanged` only for sizes that carry pictures, refuses a stream larger than the device takes, and fails a stream the driver gives no picture for after 5 s.
+- H.264 colour primaries and transfer are read from the SPS on VA-API and Vulkan Video, and HEVC ones on every Linux backend.
 - VideoToolbox HEVC takes shapes up to 16384 on the long edge and 8192 on the short one, in both orientations, instead of stopping at 8192x8192.
 - VideoToolbox answers `Unsupported` for chroma it cannot deliver (4:2:2 and 4:4:4 streams, ProRes 4444) instead of downsampling it.
 

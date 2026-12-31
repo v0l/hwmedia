@@ -1,4 +1,5 @@
 use super::bits::{unescape, BitReader};
+use super::colour::{parse_vui_colour, Colour};
 
 pub const NAL_RASL_R: u8 = 9;
 pub const NAL_BLA_W_LP: u8 = 16;
@@ -307,8 +308,7 @@ pub struct Sps {
     pub lt_ref_pics: Vec<(u32, bool)>,
     pub temporal_mvp: bool,
     pub strong_intra_smoothing: bool,
-    pub full_range: Option<bool>,
-    pub matrix_coefficients: Option<u8>,
+    pub colour: Colour,
 }
 
 impl Sps {
@@ -327,23 +327,6 @@ impl Sps {
         } else {
             self.chroma_format_idc
         }
-    }
-
-    pub fn color_over(&self, base: crate::ColorSpace) -> crate::ColorSpace {
-        use crate::{Matrix, Range};
-        let mut color = base;
-        if let Some(full) = self.full_range {
-            color.range = if full { Range::Full } else { Range::Limited };
-        }
-        if let Some(m) = self.matrix_coefficients {
-            color.matrix = match m {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-        }
-        color
     }
 
     pub fn display_origin(&self) -> (u32, u32) {
@@ -472,10 +455,9 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     }
     let temporal_mvp = r.flag()?;
     let strong_intra_smoothing = r.flag()?;
-    let mut full_range = None;
-    let mut matrix_coefficients = None;
+    let mut colour = Colour::default();
     if r.flag()? {
-        parse_vui_colour(&mut r, &mut full_range, &mut matrix_coefficients);
+        parse_vui_colour(&mut r, &mut colour);
     }
     Some(Sps {
         id,
@@ -514,31 +496,8 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
         lt_ref_pics,
         temporal_mvp,
         strong_intra_smoothing,
-        full_range,
-        matrix_coefficients,
+        colour,
     })
-}
-
-fn parse_vui_colour(
-    r: &mut BitReader,
-    full_range: &mut Option<bool>,
-    matrix: &mut Option<u8>,
-) -> Option<()> {
-    if r.flag()? && r.bits(8)? == 255 {
-        r.skip(32)?;
-    }
-    if r.flag()? {
-        r.skip(1)?;
-    }
-    if r.flag()? {
-        r.skip(3)?;
-        *full_range = Some(r.flag()?);
-        if r.flag()? {
-            r.skip(16)?;
-            *matrix = Some(r.bits(8)? as u8);
-        }
-    }
-    Some(())
 }
 
 #[derive(Clone, Debug)]

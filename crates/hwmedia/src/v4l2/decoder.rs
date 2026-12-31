@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::parse::bits::split_annex_b;
+use crate::parse::colour::Colour;
 use crate::parse::{h264, hevc};
 use crate::picture_size::{H264_SPS, HEVC_SPS};
 use crate::{
@@ -10,8 +13,11 @@ use crate::{
 };
 
 use crate::v4l2::device::{Device, Mapped, EAGAIN, EPIPE};
+use crate::v4l2::lease::{dma_frame, DmaExport, Pool};
 use crate::v4l2::sys::*;
+use crate::v4l2::watchdog::Watchdog;
 
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const OUTPUT_BUFFERS: u32 = 4;
 const OUTPUT_BUFFER_BYTES: u32 = 2 * 1024 * 1024;
 const EXTRA_CAPTURE_BUFFERS: u32 = 4;
@@ -23,6 +29,7 @@ struct OutputBuffer {
 
 struct CaptureBuffer {
     maps: Vec<Mapped>,
+    leased: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +57,13 @@ pub struct V4l2Decoder {
     closed: bool,
     capture_on: bool,
     output_on: bool,
+    native: bool,
+    pool: Arc<Pool>,
+    max_size: (u32, u32),
+    base_color: ColorSpace,
+    color: ColorSpace,
+    announced: Option<(u32, u32, ColorSpace)>,
+    watchdog: Watchdog,
 }
 
 fn pixel_format_of(codec: &crate::Codec) -> Option<u32> {
@@ -74,12 +88,6 @@ impl V4l2Decoder {
                 ));
             }
         }
-        if cfg.output == OutputPreference::Native {
-            return Err(Error::unsupported(
-                Layer::Backend,
-                "the V4L2 decoder does not export native frames yet",
-            ));
-        }
         if cfg.packaging != Packaging::AnnexB {
             return Err(Error::unsupported(
                 Layer::Backend,
@@ -90,7 +98,15 @@ impl V4l2Decoder {
             Error::unsupported(Layer::Backend, format!("no V4L2 format for {}", cfg.codec))
         })?;
         let dev = Device::open(path)?;
+        let max_size = dev.size_range(pixel_format).1;
         let mut me = Self {
+            native: cfg.output == OutputPreference::Native,
+            pool: Pool::new(0),
+            max_size,
+            base_color: cfg.color,
+            color: cfg.color,
+            announced: None,
+            watchdog: Watchdog::new(Instant::now()),
             dev,
             pixel_format,
             outputs: Vec::new(),
@@ -270,8 +286,12 @@ impl V4l2Decoder {
                     p.length as usize,
                 )?);
             }
-            self.captures.push(CaptureBuffer { maps });
+            self.captures.push(CaptureBuffer {
+                maps,
+                leased: false,
+            });
         }
+        self.pool = Pool::new(0);
         for index in 0..self.captures.len() as u32 {
             self.queue_capture(index)?;
         }
@@ -286,12 +306,7 @@ impl V4l2Decoder {
             padded_height,
             crop,
         });
-        self.events
-            .push_back(Event::FormatChanged(OutputFormat::Video {
-                width: crop.width,
-                height: crop.height,
-                color: ColorSpace::default(),
-            }));
+        self.announced = None;
         Ok(())
     }
 
@@ -306,6 +321,60 @@ impl V4l2Decoder {
         buf.m.planes = planes.as_mut_ptr();
         self.dev
             .check("VIDIOC_QBUF (capture)", VIDIOC_QBUF, &mut buf)
+    }
+
+    fn requeue_released(&mut self) {
+        for index in self.pool.drain() {
+            self.captures[index].leased = false;
+            if self.capture_on {
+                if let Err(e) = self.queue_capture(index as u32) {
+                    self.fail(e);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn announce(&mut self, width: u32, height: u32) {
+        let format = (width, height, self.color);
+        if self.announced != Some(format) {
+            self.announced = Some(format);
+            self.events
+                .push_back(Event::FormatChanged(OutputFormat::Video {
+                    width,
+                    height,
+                    color: self.color,
+                }));
+        }
+    }
+
+    fn export_frame(&mut self, index: usize, layout: &CaptureLayout) -> Result<FrameData> {
+        if layout.crop.left != 0 || layout.crop.top != 0 {
+            return Err(Error::unsupported(
+                Layer::Backend,
+                format!(
+                    "the picture is cropped at {},{} and a DMABuf frame carries no crop origin, ask for CPU frames",
+                    layout.crop.left, layout.crop.top
+                ),
+            ));
+        }
+        let exports = dma_layout(layout)
+            .into_iter()
+            .map(|(plane, offset, stride)| {
+                Ok(DmaExport {
+                    fd: self.dev.export_capture(index as u32, plane)?,
+                    offset,
+                    stride,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.captures[index].leased = true;
+        Ok(dma_frame(
+            crate::sand::DRM_FORMAT_NV12,
+            DRM_FORMAT_MOD_LINEAR,
+            exports,
+            self.pool.lease(index),
+        ))
     }
 
     fn fail(&mut self, error: Error) {
@@ -378,21 +447,36 @@ impl V4l2Decoder {
         let used = u64::from(planes[0].bytesused) + u64::from(planes[1].bytesused);
         let last = buf.flags & BUF_FLAG_LAST != 0;
         let errored = buf.flags & BUF_FLAG_ERROR != 0;
+        let index = buf.index as usize;
         if used > 0 && !errored {
-            let data = copy_nv12(&self.captures[buf.index as usize], &layout);
+            self.watchdog.picture(Instant::now());
+            self.announce(layout.crop.width, layout.crop.height);
+            let data = if self.native {
+                match self.export_frame(index, &layout) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        self.fail(e);
+                        return false;
+                    }
+                }
+            } else {
+                copy_nv12(&self.captures[index], &layout)
+            };
             self.events.push_back(Event::Output(VideoFrame {
                 width: layout.crop.width,
                 height: layout.crop.height,
                 pts_us: pts_of(&buf.timestamp),
                 duration_us: None,
-                color: ColorSpace::default(),
+                color: self.color,
                 hdr: None,
                 data,
             }));
         }
-        if let Err(e) = self.queue_capture(buf.index) {
-            if !last {
-                self.fail(e);
+        if !self.captures[index].leased {
+            if let Err(e) = self.queue_capture(buf.index) {
+                if !last {
+                    self.fail(e);
+                }
             }
         }
         if last {
@@ -429,6 +513,7 @@ impl V4l2Decoder {
             if let Some(o) = self.outputs.get_mut(buf.index as usize) {
                 o.free = true;
                 self.queued = self.queued.saturating_sub(1);
+                self.watchdog.consumed(Instant::now());
             }
         }
     }
@@ -436,21 +521,61 @@ impl V4l2Decoder {
 
 const CAPTURE_FORMAT_ORDER: [u32; 2] = [PIX_NM12, PIX_NV12];
 
-fn check_parameter_sets(pixel_format: u32, annex_b: &[u8]) -> Result<()> {
+fn dma_layout(l: &CaptureLayout) -> [(u32, u32, u32); 2] {
+    if l.planes == 2 {
+        [(0, 0, l.stride[0]), (1, 0, l.stride[1])]
+    } else {
+        [
+            (0, 0, l.stride[0]),
+            (0, l.stride[0] * l.padded_height, l.stride[0]),
+        ]
+    }
+}
+
+fn check_parameter_sets(
+    pixel_format: u32,
+    annex_b: &[u8],
+    max_size: (u32, u32),
+) -> Result<Option<Colour>> {
+    let mut colour = None;
     for nal in split_annex_b(annex_b) {
         let Some(&header) = nal.first() else {
             continue;
         };
         let layout = if pixel_format == PIX_H264 && header & 0x1f == H264_SPS {
-            h264::parse_sps(nal)
-                .map(|s| (s.chroma_format_idc, s.bit_depth_luma, s.bit_depth_chroma))
+            h264::parse_sps(nal).map(|s| {
+                (
+                    s.chroma_format_idc,
+                    s.bit_depth_luma,
+                    s.bit_depth_chroma,
+                    s.display_size(),
+                    s.colour,
+                )
+            })
         } else if pixel_format == PIX_HEVC && hevc::nal_type(nal) == HEVC_SPS {
-            hevc::parse_sps(nal)
-                .map(|s| (s.chroma_format_idc, s.bit_depth_luma, s.bit_depth_chroma))
+            hevc::parse_sps(nal).map(|s| {
+                (
+                    s.chroma_format_idc,
+                    s.bit_depth_luma,
+                    s.bit_depth_chroma,
+                    s.display_size(),
+                    s.colour,
+                )
+            })
         } else {
             None
         };
-        if let Some((chroma, luma_bits, chroma_bits)) = layout {
+        if let Some((chroma, luma_bits, chroma_bits, (width, height), found)) = layout {
+            let (max_width, max_height) = max_size;
+            if (max_width > 0 && width > max_width) || (max_height > 0 && height > max_height) {
+                return Err(Error::unsupported(
+                    Layer::Backend,
+                    format!(
+                        "the stream is {width}x{height}, the V4L2 decoder takes at most {max_width}x{max_height}"
+                    ),
+                ));
+            }
+            colour = Some(found);
             if chroma > 1 || luma_bits != 8 || chroma_bits != 8 {
                 return Err(Error::unsupported(
                     Layer::Backend,
@@ -461,7 +586,7 @@ fn check_parameter_sets(pixel_format: u32, annex_b: &[u8]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(colour)
 }
 
 fn copy_nv12(buffer: &CaptureBuffer, l: &CaptureLayout) -> FrameData {
@@ -521,8 +646,10 @@ impl Instance for V4l2Decoder {
             ));
         }
         if input.key {
-            if let Err(e) = check_parameter_sets(self.pixel_format, &input.data) {
-                return Err(SubmitError::Failed(e, input));
+            match check_parameter_sets(self.pixel_format, &input.data, self.max_size) {
+                Ok(Some(colour)) => self.color = colour.color_over(self.base_color),
+                Ok(None) => {}
+                Err(e) => return Err(SubmitError::Failed(e, input)),
             }
         }
         self.reclaim_outputs();
@@ -556,6 +683,7 @@ impl Instance for V4l2Decoder {
         }
         self.outputs[index].free = false;
         self.queued += 1;
+        self.watchdog.moved(Instant::now());
         self.need_key = false;
         self.need_more_sent = false;
         Ok(())
@@ -567,8 +695,20 @@ impl Instance for V4l2Decoder {
         }
         if self.events.is_empty() && self.failed.is_none() {
             self.drain_events();
+            self.requeue_released();
             self.reclaim_outputs();
             while self.failed.is_none() && self.events.len() < 8 && self.take_frame() {}
+            let now = Instant::now();
+            let held = self.captures.iter().filter(|c| c.leased).count();
+            if held >= EXTRA_CAPTURE_BUFFERS as usize {
+                self.watchdog.picture(now);
+            }
+            if self.events.is_empty() && self.failed.is_none() {
+                let waiting = self.queued >= self.outputs.len() || self.flushing.is_some();
+                if let Some(e) = self.watchdog.verdict(now, waiting) {
+                    self.fail(e);
+                }
+            }
             if self.events.is_empty()
                 && self.failed.is_none()
                 && self.flushing.is_none()
@@ -596,6 +736,7 @@ impl Instance for V4l2Decoder {
         self.dev
             .check("VIDIOC_DECODER_CMD (stop)", VIDIOC_DECODER_CMD, &mut cmd)?;
         self.flushing = Some(id);
+        self.watchdog.moved(Instant::now());
         Ok(id)
     }
 
@@ -623,14 +764,18 @@ impl Instance for V4l2Decoder {
             .check("VIDIOC_STREAMON (output)", VIDIOC_STREAMON, &mut kind)?;
         self.output_on = true;
         if self.layout.is_some() {
-            for index in 0..self.captures.len() as u32 {
-                self.queue_capture(index)?;
+            for index in 0..self.captures.len() {
+                if !self.captures[index].leased {
+                    self.queue_capture(index as u32)?;
+                }
             }
             let mut kind = BUF_TYPE_CAPTURE_MPLANE as i32;
             self.dev
                 .check("VIDIOC_STREAMON (capture)", VIDIOC_STREAMON, &mut kind)?;
             self.capture_on = true;
+            self.requeue_released();
         }
+        self.watchdog.picture(Instant::now());
         Ok(())
     }
 
@@ -718,7 +863,7 @@ mod tests {
             (PIX_HEVC, HEVC_10_BIT, false),
         ] {
             let unit = [&[0, 0, 0, 1][..], set].concat();
-            let got = check_parameter_sets(format, &unit);
+            let got = check_parameter_sets(format, &unit, (4096, 4096));
             if supported {
                 assert!(got.is_ok(), "{got:?}");
             } else {
@@ -728,6 +873,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_stream_larger_than_the_node_takes_is_refused_from_its_sps() {
+        for (format, set) in [(PIX_H264, H264_8_BIT), (PIX_HEVC, HEVC_8_BIT)] {
+            let unit = [&[0, 0, 0, 1][..], set].concat();
+            let got = check_parameter_sets(format, &unit, (32, 32));
+            assert!(
+                matches!(&got, Err(e) if e.kind == crate::ErrorKind::Unsupported),
+                "{got:?}"
+            );
+            assert!(check_parameter_sets(format, &unit, (0, 0))
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[test]
+    fn a_single_plane_dmabuf_puts_chroma_after_the_padded_rows_of_the_same_buffer() {
+        let mut layout = tv_layout();
+        assert_eq!(dma_layout(&layout), [(0, 0, 640), (1, 0, 640)]);
+        layout.planes = 1;
+        assert_eq!(dma_layout(&layout), [(0, 0, 640), (0, 640 * 368, 640)]);
     }
 
     #[test]

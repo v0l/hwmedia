@@ -1,4 +1,5 @@
 use std::ffi::{c_int, c_void, CString};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr;
 
 use crate::{Error, Layer, Result};
@@ -93,6 +94,16 @@ impl Device {
             cap.capabilities
         };
         caps & CAP_M2M_MPLANE != 0 && caps & CAP_STREAMING != 0
+    }
+
+    pub fn export_capture(&self, index: u32, plane: u32) -> Result<OwnedFd> {
+        let mut e: ExportBuffer = zeroed();
+        e.kind = BUF_TYPE_CAPTURE_MPLANE;
+        e.index = index;
+        e.plane = plane;
+        e.flags = (O_CLOEXEC | O_RDWR) as u32;
+        self.check("VIDIOC_EXPBUF", VIDIOC_EXPBUF, &mut e)?;
+        Ok(unsafe { OwnedFd::from_raw_fd(e.fd) })
     }
 
     pub fn output_formats(&self) -> Vec<u32> {
@@ -203,6 +214,8 @@ impl Device {
             min_sizes,
             max_sizes,
             controls,
+            h264_profile_menu: self.menu_items(CID_H264_PROFILE),
+            h264_level_menu: self.menu_items(CID_H264_LEVEL),
             hevc_profile_menu: self.menu_items(CID_HEVC_PROFILE),
             hevc_level_menu: self.menu_items(CID_HEVC_LEVEL),
             decode_modes: self.menu_items(CID_HEVC_DECODE_MODE),

@@ -1,5 +1,6 @@
 use super::bits::BitReader;
-use crate::{ColorSpace, Matrix, Primaries, Range, Transfer};
+use super::colour::Colour;
+use crate::ColorSpace;
 
 pub const OBU_SEQUENCE_HEADER: u8 = 1;
 pub const OBU_FRAME_HEADER: u8 = 3;
@@ -136,33 +137,14 @@ pub struct SequenceHeader {
 
 impl SequenceHeader {
     pub fn color_over(&self, base: ColorSpace) -> ColorSpace {
-        let mut color = base;
-        color.range = if self.color_range {
-            Range::Full
-        } else {
-            Range::Limited
-        };
-        if self.color_description_present {
-            color.matrix = match self.matrix_coefficients {
-                1 => Matrix::Bt709,
-                5 | 6 => Matrix::Bt601,
-                9 => Matrix::Bt2020,
-                _ => color.matrix,
-            };
-            color.primaries = match self.color_primaries {
-                1 => Primaries::Bt709,
-                9 => Primaries::Bt2020,
-                _ => color.primaries,
-            };
-            color.transfer = match self.transfer_characteristics {
-                1 => Transfer::Bt709,
-                13 => Transfer::Srgb,
-                16 => Transfer::Pq,
-                18 => Transfer::Hlg,
-                _ => color.transfer,
-            };
+        let described = |value| self.color_description_present.then_some(value);
+        Colour {
+            full_range: Some(self.color_range),
+            primaries: described(self.color_primaries),
+            transfer: described(self.transfer_characteristics),
+            matrix: described(self.matrix_coefficients),
         }
-        color
+        .color_over(base)
     }
 
     pub fn num_planes(&self) -> usize {

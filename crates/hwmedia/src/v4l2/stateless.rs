@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::parse::hevc::{Pps, Sps};
@@ -9,10 +8,10 @@ use crate::parse::hevc_stream::{HevcStream, Unit};
 use crate::sand::{self, Crop, SandLayout};
 use crate::v4l2::hevc_controls::{has_explicit_weights, picture_controls, PictureControls};
 use crate::v4l2::hevc_sys::HevcSps;
+use crate::v4l2::lease::{dma_frame, DmaExport, Lease, Pool};
 use crate::{
-    Chunk, ColorSpace, DmaBufPlane, Error, Event, FlushId, FrameData, Instance, Layer, NativeFrame,
-    NativeKind, OutputFormat, OutputPreference, PixelFormat, Result, SubmitError,
-    VideoDecoderConfig, VideoFrame,
+    Chunk, ColorSpace, Error, Event, FlushId, Instance, Layer, OutputFormat, OutputPreference,
+    PixelFormat, Result, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 pub const STAGES_ENV: &str = "HWMEDIA_V4L2_STAGES";
@@ -45,12 +44,6 @@ pub struct CaptureFormat {
     pub width: u32,
     pub stride: u32,
     pub buffers: usize,
-}
-
-pub struct DmaExport {
-    pub fd: OwnedFd,
-    pub offset: u32,
-    pub stride: u32,
 }
 
 pub trait Kernel: Send {
@@ -89,41 +82,6 @@ impl StageTimes {
     }
 }
 
-struct Pool {
-    free: Mutex<Vec<usize>>,
-}
-
-struct Lease {
-    pool: Arc<Pool>,
-    index: usize,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.pool.free.lock().expect("pool lock").push(self.index);
-    }
-}
-
-impl Pool {
-    fn new(count: usize) -> Arc<Self> {
-        Arc::new(Self {
-            free: Mutex::new((0..count).rev().collect()),
-        })
-    }
-
-    fn take(self: &Arc<Self>) -> Option<Arc<Lease>> {
-        let index = self.free.lock().expect("pool lock").pop()?;
-        Some(Arc::new(Lease {
-            pool: self.clone(),
-            index,
-        }))
-    }
-
-    fn available(&self) -> usize {
-        self.free.lock().expect("pool lock").len()
-    }
-}
-
 #[derive(Clone)]
 struct Pic {
     id: u64,
@@ -132,11 +90,6 @@ struct Pic {
     duration: Option<i64>,
     crop: Crop,
     color: ColorSpace,
-}
-
-struct DmaOwner {
-    _lease: Arc<Lease>,
-    _fds: Vec<OwnedFd>,
 }
 
 struct Active {
@@ -322,7 +275,7 @@ impl<K: Kernel> StatelessDecoder<K> {
             width: w as usize,
             height: h as usize,
         };
-        self.color = sps.color_over(self.cfg.color);
+        self.color = sps.colour.color_over(self.cfg.color);
         self.events
             .push_back(Event::FormatChanged(OutputFormat::Video {
                 width: w,
@@ -423,26 +376,12 @@ impl<K: Kernel> StatelessDecoder<K> {
                     ));
                 }
                 let exports = self.kernel.export(index)?;
-                let dma_planes = exports
-                    .iter()
-                    .map(|e| DmaBufPlane {
-                        fd: std::os::fd::AsRawFd::as_raw_fd(&e.fd),
-                        offset: e.offset,
-                        stride: e.stride,
-                    })
-                    .collect();
-                FrameData::Native(NativeFrame {
-                    kind: NativeKind::DmaBuf,
-                    handle: index,
-                    drm_fourcc: sand::drm_fourcc(format.layout.bit_depth),
-                    drm_modifier: sand::drm_modifier(format.layout.col_height),
-                    dma_planes,
-                    device: None,
-                    owner: Some(Arc::new(DmaOwner {
-                        _lease: pic.lease.clone(),
-                        _fds: exports.into_iter().map(|e| e.fd).collect(),
-                    })),
-                })
+                dma_frame(
+                    sand::drm_fourcc(format.layout.bit_depth),
+                    sand::drm_modifier(format.layout.col_height),
+                    exports,
+                    pic.lease.clone(),
+                )
             }
             _ => {
                 let (luma, chroma) = self.kernel.planes(index);
@@ -598,7 +537,7 @@ impl<K: Kernel> Drop for StatelessDecoder<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Codec, Packaging};
+    use crate::{Codec, FrameData, Packaging};
     use std::sync::Mutex as StdMutex;
 
     const STREAM: &[u8] = include_bytes!("../../tests/fixtures/hevc_b.h265");

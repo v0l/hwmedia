@@ -295,7 +295,7 @@ impl HevcDecoder {
         self.params_dirty = true;
         self.dpb_size = sps.max_dec_pic_buffering as usize;
         self.display = sps.display_size();
-        self.color = sps.color_over(self.cfg.color);
+        self.color = sps.colour.color_over(self.cfg.color);
         self.events
             .push_back(Event::FormatChanged(OutputFormat::Video {
                 width: self.display.0,

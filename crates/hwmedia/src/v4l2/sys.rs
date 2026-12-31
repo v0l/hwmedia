@@ -43,6 +43,8 @@ pub const PIX_NV15: u32 = fourcc(b"NV15");
 pub const PIX_NV12_COL128_MP: u32 = fourcc(b"Nc12");
 pub const PIX_NV12_10_COL128_MP: u32 = fourcc(b"Nc30");
 
+pub const CID_H264_LEVEL: u32 = 0x0099_0a67;
+pub const CID_H264_PROFILE: u32 = 0x0099_0a6b;
 pub const CID_HEVC_PROFILE: u32 = 0x0099_0b67;
 pub const CID_HEVC_LEVEL: u32 = 0x0099_0b68;
 pub const CID_STATELESS_BASE: u32 = 0x00a4_0900;

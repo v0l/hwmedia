@@ -32,6 +32,8 @@ pub struct NodeProbe {
     pub min_sizes: HashMap<u32, (u32, u32)>,
     pub max_sizes: HashMap<u32, (u32, u32)>,
     pub controls: Vec<u32>,
+    pub h264_profile_menu: Vec<u32>,
+    pub h264_level_menu: Vec<u32>,
     pub hevc_profile_menu: Vec<u32>,
     pub hevc_level_menu: Vec<u32>,
     pub decode_modes: Vec<u32>,
@@ -103,6 +105,47 @@ pub fn hevc_profile_of_menu(index: u32) -> Option<u32> {
 pub fn hevc_level_idc_of_menu(index: u32) -> Option<u32> {
     const LEVEL_IDC: [u32; 13] = [30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186];
     LEVEL_IDC.get(index as usize).copied()
+}
+
+pub fn h264_profile_of_menu(index: u32) -> Option<u32> {
+    match index {
+        0 | 1 => Some(66),
+        2 => Some(77),
+        3 => Some(88),
+        4 => Some(100),
+        _ => None,
+    }
+}
+
+pub fn h264_level_idc_of_menu(index: u32) -> Option<u32> {
+    const LEVEL_IDC: [u32; 20] = [
+        10, 9, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62,
+    ];
+    LEVEL_IDC.get(index as usize).copied()
+}
+
+fn profiles_of(
+    menu: &[u32],
+    levels: &[u32],
+    profile_of: fn(u32) -> Option<u32>,
+    level_of: fn(u32) -> Option<u32>,
+    usable: impl Fn(u32) -> bool,
+) -> Vec<ProfileCaps> {
+    let max_level = levels
+        .iter()
+        .filter_map(|m| level_of(*m))
+        .max()
+        .unwrap_or(u32::MAX);
+    let mut profiles: Vec<u32> = menu
+        .iter()
+        .filter_map(|m| profile_of(*m))
+        .filter(|p| usable(*p))
+        .collect();
+    profiles.dedup();
+    profiles
+        .into_iter()
+        .map(|profile| ProfileCaps { profile, max_level })
+        .collect()
 }
 
 fn profile_depth(profile: u32) -> u8 {
@@ -177,11 +220,6 @@ fn stateless_hevc_entry(probe: &NodeProbe) -> Result<(CodecCaps, StatelessNode),
             probe.hevc_profile_menu
         ));
     }
-    let max_level = probe
-        .hevc_level_menu
-        .iter()
-        .filter_map(|m| hevc_level_idc_of_menu(*m))
-        .max();
     let mut entry = CodecCaps::new(
         Media::Video,
         Direction::Decode,
@@ -197,16 +235,13 @@ fn stateless_hevc_entry(probe: &NodeProbe) -> Result<(CodecCaps, StatelessNode),
     entry.max_instances = 1;
     entry.bit_depths = depths.clone();
     entry.chroma_formats = vec![ChromaFormat::Yuv420];
-    entry.profiles = probe
-        .hevc_profile_menu
-        .iter()
-        .filter_map(|m| hevc_profile_of_menu(*m))
-        .filter(|p| depths.contains(&profile_depth(*p)))
-        .map(|profile| ProfileCaps {
-            profile,
-            max_level: max_level.unwrap_or(u32::MAX),
-        })
-        .collect();
+    entry.profiles = profiles_of(
+        &probe.hevc_profile_menu,
+        &probe.hevc_level_menu,
+        hevc_profile_of_menu,
+        hevc_level_idc_of_menu,
+        |p| depths.contains(&profile_depth(p)),
+    );
     Ok((
         entry,
         StatelessNode {
@@ -240,6 +275,24 @@ fn stateful_entry(probe: &NodeProbe, format: u32, codec: Codec) -> Option<CodecC
     entry.max_instances = 1;
     entry.bit_depths = bit_depths;
     entry.chroma_formats = vec![ChromaFormat::Yuv420];
+    entry.native = vec![NativeKind::DmaBuf];
+    entry.profiles = match format {
+        PIX_H264 => profiles_of(
+            &probe.h264_profile_menu,
+            &probe.h264_level_menu,
+            h264_profile_of_menu,
+            h264_level_idc_of_menu,
+            |_| true,
+        ),
+        PIX_HEVC => profiles_of(
+            &probe.hevc_profile_menu,
+            &probe.hevc_level_menu,
+            hevc_profile_of_menu,
+            hevc_level_idc_of_menu,
+            |p| entry.bit_depths.contains(&profile_depth(p)),
+        ),
+        _ => Vec::new(),
+    };
     Some(entry)
 }
 
@@ -332,6 +385,8 @@ mod tests {
                 CID_HEVC_DECODE_MODE,
                 CID_HEVC_START_CODE,
             ],
+            h264_profile_menu: Vec::new(),
+            h264_level_menu: Vec::new(),
             hevc_profile_menu: vec![0, 1, 2],
             hevc_level_menu: (0..=8).collect(),
             decode_modes: vec![DECODE_MODE_FRAME_BASED],
@@ -490,6 +545,22 @@ mod tests {
         assert_eq!(media_node_of(&dir).as_deref(), Some("/dev/media7"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(media_node_of(&dir), None);
+    }
+
+    #[test]
+    fn a_stateful_h264_node_lists_its_profiles_and_level_and_exports_dmabuf() {
+        let mut p = stateful(&[PIX_NM12]);
+        p.output_formats = vec![PIX_H264];
+        p.h264_profile_menu = vec![0, 1, 2, 4];
+        p.h264_level_menu = (0..=15).collect();
+        let (entries, _) = entries_of(&p, |_| Some(Codec::H264)).unwrap();
+        let found: Vec<(u32, u32)> = entries[0]
+            .profiles
+            .iter()
+            .map(|p| (p.profile, p.max_level))
+            .collect();
+        assert_eq!(found, [(66, 51), (77, 51), (100, 51)]);
+        assert_eq!(entries[0].native, vec![NativeKind::DmaBuf]);
     }
 
     #[test]

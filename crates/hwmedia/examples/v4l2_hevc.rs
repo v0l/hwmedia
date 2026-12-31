@@ -1,4 +1,8 @@
 #[cfg(target_os = "linux")]
+#[path = "support/dmabuf.rs"]
+mod dmabuf;
+
+#[cfg(target_os = "linux")]
 mod run {
     use std::io::Write;
     use std::time::{Duration, Instant};
@@ -9,18 +13,7 @@ mod run {
         SubmitError, VideoDecoderConfig,
     };
 
-    extern "C" {
-        fn mmap(
-            addr: *mut std::ffi::c_void,
-            len: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            offset: i64,
-        ) -> *mut std::ffi::c_void;
-        fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
-        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
-    }
+    use super::dmabuf::with_dmabuf;
 
     fn access_units(data: &[u8]) -> Vec<(Vec<u8>, bool)> {
         let mut starts = Vec::new();
@@ -86,19 +79,10 @@ mod run {
             return;
         }
         for (i, p) in nf.dma_planes.iter().enumerate() {
-            let len = unsafe { lseek(p.fd, 0, 2) };
-            if len <= 0 {
-                println!("  plane {i}: dma buf size unknown");
-                continue;
+            match with_dmabuf(p.fd, |bytes| (bytes.len(), fnv(bytes))) {
+                Ok((len, hash)) => println!("  plane {i}: {len} bytes fnv {hash:016x}"),
+                Err(e) => println!("  plane {i}: {e}"),
             }
-            let ptr = unsafe { mmap(std::ptr::null_mut(), len as usize, 1, 1, p.fd, 0) };
-            if ptr as isize == -1 {
-                println!("  plane {i}: mmap of the dma buf failed");
-                continue;
-            }
-            let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
-            println!("  plane {i}: {len} bytes fnv {:016x}", fnv(bytes));
-            unsafe { munmap(ptr, len as usize) };
         }
     }
 

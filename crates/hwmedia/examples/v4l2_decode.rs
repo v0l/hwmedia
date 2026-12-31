@@ -1,5 +1,10 @@
 #[cfg(target_os = "linux")]
+#[path = "support/dmabuf.rs"]
+mod dmabuf;
+
+#[cfg(target_os = "linux")]
 mod run {
+    use super::dmabuf::with_dmabuf;
     use std::io::Write;
     use std::time::{Duration, Instant};
 
@@ -64,7 +69,8 @@ mod run {
         let out_path = args.get(2).cloned().unwrap_or_else(|| "out.nv12".into());
         let width: u32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(640);
         let height: u32 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(360);
-        let backend = match args.get(5) {
+        let native = args.get(5).map(String::as_str) == Some("native");
+        let backend = match args.get(if native { 6 } else { 5 }) {
             Some(path) => V4l2Backend::with_device(path),
             None => V4l2Backend::probe(),
         };
@@ -96,7 +102,11 @@ mod run {
             codec: Codec::H264,
             width,
             height,
-            output: OutputPreference::Cpu(PixelFormat::Nv12),
+            output: if native {
+                OutputPreference::Native
+            } else {
+                OutputPreference::Cpu(PixelFormat::Nv12)
+            },
             allow_not_hardware: true,
             ..Default::default()
         };
@@ -127,10 +137,30 @@ mod run {
                           ok: &mut bool,
                           flushed: &mut bool| match event {
             Event::Output(f) => {
-                if let FrameData::Cpu { planes, .. } = &f.data {
-                    for p in planes {
-                        let _ = out.write_all(&p.data);
-                        *bytes += p.data.len();
+                match &f.data {
+                    FrameData::Cpu { planes, .. } => {
+                        for p in planes {
+                            let _ = out.write_all(&p.data);
+                            *bytes += p.data.len();
+                        }
+                    }
+                    FrameData::Native(nf) => {
+                        let (width, height) = (f.width as usize, f.height as usize);
+                        for (p, rows) in nf.dma_planes.iter().zip([height, height.div_ceil(2)]) {
+                            let read = with_dmabuf(p.fd, |buffer| {
+                                for row in 0..rows {
+                                    let start = p.offset as usize + row * p.stride as usize;
+                                    let _ = out.write_all(&buffer[start..start + width]);
+                                }
+                            });
+                            match read {
+                                Ok(()) => *bytes += width * rows,
+                                Err(e) => {
+                                    println!("error event: {e}");
+                                    *ok = false;
+                                }
+                            }
+                        }
                     }
                 }
                 if first_ms.is_none() {
@@ -208,6 +238,8 @@ mod run {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        let inputs: Vec<i64> = pts_list.iter().take(16).map(|p| p / 33_333).collect();
+        println!("first outputs came from access units {inputs:?}");
         let sorted = pts_list.windows(2).all(|w| w[0] <= w[1]);
         println!(
             "summary: frames {frames} bytes {bytes} flushed {flushed} clean {ok} pts_ascending {sorted} total {} ms",

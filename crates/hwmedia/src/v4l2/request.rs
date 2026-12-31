@@ -8,8 +8,9 @@ use crate::v4l2::hevc_controls::PictureControls;
 use crate::v4l2::hevc_sys::{
     HevcDecodeParams, HevcPps, HevcScalingMatrix, HevcSliceParams, HevcSps,
 };
+use crate::v4l2::lease::DmaExport;
 use crate::v4l2::probe::{capture_bit_depth, DECODE_MODE_FRAME_BASED, STATELESS_CAPTURE_FORMATS};
-use crate::v4l2::stateless::{CaptureFormat, DmaExport, Kernel, Plan};
+use crate::v4l2::stateless::{CaptureFormat, Kernel, Plan};
 use crate::v4l2::sys::*;
 use crate::{Error, Layer, Result};
 
@@ -446,14 +447,8 @@ impl Kernel for RequestKernel {
     fn export(&self, capture: usize) -> Result<Vec<DmaExport>> {
         (0..2u32)
             .map(|plane| {
-                let mut e: ExportBuffer = zeroed();
-                e.kind = BUF_TYPE_CAPTURE_MPLANE;
-                e.index = capture as u32;
-                e.plane = plane;
-                e.flags = (O_CLOEXEC | O_RDWR) as u32;
-                self.dev.check("VIDIOC_EXPBUF", VIDIOC_EXPBUF, &mut e)?;
                 Ok(DmaExport {
-                    fd: unsafe { OwnedFd::from_raw_fd(e.fd) },
+                    fd: self.dev.export_capture(capture as u32, plane)?,
                     offset: 0,
                     stride: self.plane_stride[plane as usize],
                 })
