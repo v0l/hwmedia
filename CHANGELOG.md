@@ -4,12 +4,17 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `CodecCaps::max_short_side` and `EncoderLimits::max_short_side` (0 means no extra limit) for hardware whose size limit is not a box.
+
 ### Changed
 
 - VideoToolbox decodes ProRes 422 to `PixelFormat::P210` with full chroma, no longer P010.
 
 ### Fixed
 
+- VideoToolbox HEVC takes shapes up to 16384 on the long edge and 8192 on the short one, in both orientations, instead of stopping at 8192x8192.
 - VideoToolbox answers `Unsupported` for chroma it cannot deliver (4:2:2 and 4:4:4 streams, ProRes 4444) instead of downsampling it.
 
 ## [0.3.1] - 2026-12-31

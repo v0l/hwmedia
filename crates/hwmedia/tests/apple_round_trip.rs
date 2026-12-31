@@ -644,9 +644,30 @@ fn reset_then_new_key_chunk_decodes_again() {
 #[test]
 fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
     let shapes = [
-        (Codec::H264, 8, [(4096, 4096), (2160, 3840), (2304, 4096)]),
-        (Codec::Hevc, 10, [(8192, 8192), (4320, 7680), (4096, 4112)]),
-        (Codec::Hevc, 8, [(8192, 8192), (4320, 7680), (4096, 4112)]),
+        (
+            Codec::H264,
+            8,
+            vec![(4096, 4096), (2160, 3840), (2304, 4096)],
+        ),
+        (
+            Codec::Hevc,
+            10,
+            vec![(8192, 8192), (4320, 7680), (4096, 4112), (16384, 4320)],
+        ),
+        (
+            Codec::Hevc,
+            8,
+            vec![
+                (8192, 8192),
+                (4320, 7680),
+                (4096, 4112),
+                (8704, 4320),
+                (12288, 4320),
+                (4320, 16384),
+                (16384, 8192),
+                (8192, 16384),
+            ],
+        ),
     ];
     for (codec, depth, sizes) in shapes {
         if !available(&codec) {
@@ -691,6 +712,31 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             assert_eq!(frames.len(), 1, "{codec} {width}x{height}");
             assert_eq!((frames[0].width, frames[0].height), (width, height));
         }
+    }
+}
+
+#[test]
+fn hevc_shapes_past_the_short_edge_limit_are_unsupported() {
+    if !available(&Codec::Hevc) {
+        println!("skipped hevc");
+        return;
+    }
+    for (width, height) in [(16384, 8640), (8640, 8640), (16400, 4320)] {
+        let decoder = backend().open_video_decoder(VideoDecoderConfig {
+            codec: Codec::Hevc,
+            width,
+            height,
+            ..Default::default()
+        });
+        let error = decoder.err().expect("decoder opened");
+        assert_eq!(error.kind, hwmedia::ErrorKind::Unsupported, "{error}");
+        let encoder = backend().open_video_encoder(VideoEncoderConfig {
+            width,
+            height,
+            ..encoder_config(Codec::Hevc, 8, Packaging::AnnexB)
+        });
+        let error = encoder.err().expect("encoder opened");
+        assert_eq!(error.kind, hwmedia::ErrorKind::Unsupported, "{error}");
     }
 }
 

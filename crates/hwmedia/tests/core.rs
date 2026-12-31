@@ -46,6 +46,32 @@ fn not_hardware_path_needs_opt_in() {
 }
 
 #[test]
+fn short_side_above_capability_is_unsupported_in_either_orientation() {
+    let mut caps = Capabilities::empty("fake");
+    let mut entry = CodecCaps::new(
+        Media::Video,
+        Direction::Decode,
+        Codec::H264,
+        Implementation::Hardware,
+    );
+    entry.max_width = 640;
+    entry.max_height = 640;
+    entry.max_short_side = 320;
+    caps.entries.push(entry);
+    let check = |width, height| {
+        let mut asked = config(Codec::H264);
+        asked.width = width;
+        asked.height = height;
+        caps.check(Media::Video, Direction::Decode, &asked)
+    };
+    assert!(check(640, 320).is_ok());
+    assert!(check(320, 640).is_ok());
+    let error = check(640, 336).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+    assert!(caps.table().contains("short side <= 320"));
+}
+
+#[test]
 fn size_above_capability_is_unsupported() {
     let mut caps = Capabilities::empty("fake");
     let mut entry = CodecCaps::new(

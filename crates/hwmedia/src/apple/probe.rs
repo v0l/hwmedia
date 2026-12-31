@@ -22,9 +22,10 @@ use objc2_video_toolbox::{
 use crate::apple::cf::{dict, out_ptr};
 use crate::apple::formats;
 
-pub const SIZE_LADDER: [(u32, u32); 15] = [
+pub const SIZE_LADDER: [(u32, u32); 16] = [
     (16384, 16384),
     (16384, 8640),
+    (16384, 8192),
     (8192, 8192),
     (8192, 4320),
     (7680, 4320),
@@ -184,11 +185,28 @@ fn property_accepted(session: &VTCompressionSession, key: &CFString, value: &CFT
     unsafe { VTSessionSetProperty(session, key, Some(value)) == 0 }
 }
 
-fn largest_encoder_size(codec_type: CMVideoCodecType) -> Option<(u32, u32)> {
-    SIZE_LADDER
-        .iter()
-        .copied()
-        .find(|(w, h)| trial_encoder(codec_type, *w, *h, false).is_some())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeLimit {
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_short_side: u32,
+}
+
+pub fn largest_size(opens: impl Fn(u32, u32) -> bool) -> Option<SizeLimit> {
+    let (width, height) = SIZE_LADDER.iter().copied().find(|(w, h)| opens(*w, *h))?;
+    Some(if width != height && opens(height, width) {
+        SizeLimit {
+            max_width: width.max(height),
+            max_height: width.max(height),
+            max_short_side: width.min(height),
+        }
+    } else {
+        SizeLimit {
+            max_width: width,
+            max_height: height,
+            max_short_side: 0,
+        }
+    })
 }
 
 fn encoder_rate_controls(session: &VTCompressionSession) -> Vec<RateControl> {
@@ -262,7 +280,7 @@ fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
         return None;
     }
     let codec_type = video_codec_type(&codec)?;
-    let (width, height) = largest_encoder_size(codec_type)?;
+    let size = largest_size(|w, h| trial_encoder(codec_type, w, h, false).is_some())?;
     let session = trial_encoder(codec_type, 640, 360, false)?;
     let mut caps = CodecCaps::new(
         Media::Video,
@@ -270,8 +288,9 @@ fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
         codec.clone(),
         Implementation::Hardware,
     );
-    caps.max_width = width;
-    caps.max_height = height;
+    caps.max_width = size.max_width;
+    caps.max_height = size.max_height;
+    caps.max_short_side = size.max_short_side;
     caps.rate_control = encoder_rate_controls(&session);
     caps.max_temporal_layers = encoder_temporal_layers(&session);
     caps.low_latency = trial_encoder(codec_type, 640, 360, true).is_some();
@@ -331,11 +350,10 @@ fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
         Implementation::Hardware,
     );
     let ladder = formats::decoder_trials(&codec);
-    if ladder.max_width == 0 {
-        return None;
-    }
-    caps.max_width = ladder.max_width;
-    caps.max_height = ladder.max_height;
+    let size = ladder.size?;
+    caps.max_width = size.max_width;
+    caps.max_height = size.max_height;
+    caps.max_short_side = size.max_short_side;
     caps.bit_depths = ladder.bit_depths;
     caps.profiles = ladder.profiles;
     caps.chroma_formats = ladder.chroma_formats;

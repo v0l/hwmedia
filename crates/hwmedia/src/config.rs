@@ -146,6 +146,12 @@ fn within(name: &str, value: u32, max: u32) -> Result<()> {
     }
 }
 
+fn size_fits(width: u32, height: u32, entry: &CodecCaps) -> Result<()> {
+    within("width", width, entry.max_width)?;
+    within("height", height, entry.max_height)?;
+    within("short side", width.min(height), entry.max_short_side)
+}
+
 fn listed<T: PartialEq + std::fmt::Debug>(name: &str, value: &T, list: &[T]) -> Result<()> {
     if list.is_empty() || list.contains(value) {
         Ok(())
@@ -203,8 +209,7 @@ impl ConfigInfo for VideoDecoderConfig {
         nonzero("height", self.height)
     }
     fn fits(&self, entry: &CodecCaps) -> Result<()> {
-        within("width", self.width, entry.max_width)?;
-        within("height", self.height, entry.max_height)?;
+        size_fits(self.width, self.height, entry)?;
         profile_fits(self.profile, self.level, entry)?;
         let chroma = match (&self.codec, self.chroma) {
             (Codec::ProRes, ChromaFormat::Yuv420) => ChromaFormat::Yuv422,
@@ -236,8 +241,7 @@ impl ConfigInfo for VideoEncoderConfig {
         nonzero("bitrate_bps", self.bitrate_bps)
     }
     fn fits(&self, entry: &CodecCaps) -> Result<()> {
-        within("width", self.width, entry.max_width)?;
-        within("height", self.height, entry.max_height)?;
+        size_fits(self.width, self.height, entry)?;
         if entry.max_frame_rate != 0
             && self.frame_rate_num > entry.max_frame_rate * self.frame_rate_den
         {
@@ -336,7 +340,6 @@ impl ConfigInfo for ImageEncoderConfig {
         nonzero("height", self.height)
     }
     fn fits(&self, entry: &CodecCaps) -> Result<()> {
-        within("width", self.width, entry.max_width)?;
-        within("height", self.height, entry.max_height)
+        size_fits(self.width, self.height, entry)
     }
 }

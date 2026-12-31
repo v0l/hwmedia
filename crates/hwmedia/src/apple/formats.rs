@@ -72,8 +72,7 @@ pub fn profile_ladders(codec: &Codec) -> Vec<ProfileLadder> {
 }
 
 pub struct DecoderTrials {
-    pub max_width: u32,
-    pub max_height: u32,
+    pub size: Option<crate::apple::probe::SizeLimit>,
     pub bit_depths: Vec<u8>,
     pub profiles: Vec<crate::ProfileCaps>,
     pub chroma_formats: Vec<crate::ChromaFormat>,
@@ -84,13 +83,9 @@ pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
         return DecoderTrials::none();
     };
     let mut out = DecoderTrials::none();
-    for (w, h) in crate::apple::probe::SIZE_LADDER {
-        if crate::apple::decoder::probe_decode_size(codec, w, h) {
-            out.max_width = w;
-            out.max_height = h;
-            break;
-        }
-    }
+    out.size = crate::apple::probe::largest_size(|w, h| {
+        crate::apple::decoder::probe_decode_size(codec, w, h)
+    });
     out.bit_depths = match codec {
         Codec::Hevc | Codec::Av1 | Codec::ProRes => vec![8, 10],
         _ => vec![8],
@@ -133,8 +128,7 @@ const H264_HIGH_10: u32 = 110;
 impl DecoderTrials {
     fn none() -> Self {
         Self {
-            max_width: 0,
-            max_height: 0,
+            size: None,
             bit_depths: Vec::new(),
             profiles: Vec::new(),
             chroma_formats: Vec::new(),

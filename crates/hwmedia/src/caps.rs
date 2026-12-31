@@ -38,6 +38,7 @@ pub struct CodecCaps {
     pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
+    pub max_short_side: u32,
     pub max_frame_rate: u32,
     pub profiles: Vec<ProfileCaps>,
     pub bit_depths: Vec<u8>,
@@ -75,6 +76,7 @@ impl CodecCaps {
             min_height: 0,
             max_width: 0,
             max_height: 0,
+            max_short_side: 0,
             max_frame_rate: 0,
             profiles: Vec::new(),
             bit_depths: Vec::new(),
@@ -254,9 +256,13 @@ impl Capabilities {
                     HdrFormat::DolbyVision => "dv",
                 })
                 .collect();
+            let short_side = match e.max_short_side {
+                0 => String::new(),
+                side => format!(" short side <= {side}"),
+            };
             let _ = writeln!(
                 out,
-                "{:<6} {:<7} {:<8} {:<13} {:<8} {:>5}x{:<5} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
+                "{:<6} {:<7} {:<8} {:<13} {:<8} {:>5}x{:<5} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}{short_side}",
                 format!("{:?}", e.media),
                 format!("{:?}", e.direction),
                 e.codec.name(),
