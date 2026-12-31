@@ -186,6 +186,11 @@ fn av1_has_a_capability_table_row() {
     let capabilities = backend.capabilities();
     let rows = capabilities.find(Media::Video, Direction::Decode, &Codec::Av1);
     let row = rows.first().expect("an AV1 row");
+    for entry in &capabilities.entries {
+        println!("{} {}x{}", entry.codec, entry.min_width, entry.min_height);
+        assert!(entry.min_width > 0 && entry.min_width <= streams::WIDTH);
+        assert!(entry.min_height > 0 && entry.min_height <= streams::HEIGHT);
+    }
     assert_eq!(row.provider, "vulkan-video");
     assert!(row.bit_depths.contains(&8));
     assert!(row.max_width >= streams::WIDTH && row.max_height >= streams::HEIGHT);

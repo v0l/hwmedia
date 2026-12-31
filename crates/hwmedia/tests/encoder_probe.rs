@@ -60,6 +60,17 @@ fn accepted_size_reports_limits_and_measured_throughput() {
 }
 
 #[test]
+fn candidate_limits_report_the_smallest_size() {
+    let mut entry = encode_entry(Codec::Av1, 1920, 1080, 60);
+    (entry.min_width, entry.min_height) = (192, 128);
+    let backend = fake(vec![entry]);
+    let cfg = config(Codec::Av1, 192, 128, 30);
+    let found = backend.probe_video_encoder(&cfg, None);
+    let limits = first_accepted(&found).unwrap().limits.clone().unwrap();
+    assert_eq!((limits.min_width, limits.min_height), (192, 128));
+}
+
+#[test]
 fn oversize_is_rejected_with_the_width_reason_and_no_open() {
     let backend = fake(vec![encode_entry(Codec::H264, 1920, 1080, 60)]);
     let cfg = config(Codec::H264, 3840, 2160, 30);

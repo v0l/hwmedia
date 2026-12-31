@@ -145,6 +145,8 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
                 if status.0 != 0 || caps.bIsSupported == 0 {
                     continue;
                 }
+                let smallest = (u32::from(caps.nMinWidth), u32::from(caps.nMinHeight));
+                entry.include_minimum(!found, smallest);
                 found = true;
                 entry.max_width = entry.max_width.max(caps.nMaxWidth);
                 entry.max_height = entry.max_height.max(caps.nMaxHeight);
@@ -224,6 +226,8 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
             Implementation::Hardware,
         );
         let cap = |c: NV_ENC_CAPS| session.cap(guid, c).unwrap_or(0);
+        entry.min_width = cap(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MIN).max(0) as u32;
+        entry.min_height = cap(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MIN).max(0) as u32;
         entry.max_width = cap(NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MAX).max(0) as u32;
         entry.max_height = cap(NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MAX).max(0) as u32;
         let level_max = cap(NV_ENC_CAPS::NV_ENC_CAPS_LEVEL_MAX).max(0) as u32;

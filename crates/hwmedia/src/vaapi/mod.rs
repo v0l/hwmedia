@@ -330,6 +330,8 @@ mod tests {
             entrypoint: ENTRYPOINT_VLD,
             rt_formats: rt,
             rate_control: 0,
+            min_width: 0,
+            min_height: 0,
             max_width: w,
             max_height: h,
             dmabuf_formats: RT_YUV420 | RT_YUV420_10,
@@ -360,6 +362,20 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_is_the_smallest_any_profile_reports() {
+        let sized = |profile, width, height| ProbedConfig {
+            min_width: width,
+            min_height: height,
+            ..decode(profile, RT_YUV420, 1920, 1080)
+        };
+        let entries = build_entries(&[
+            sized(PROFILE_HEVC_MAIN, 144, 128),
+            sized(PROFILE_HEVC_MAIN10, 130, 144),
+        ]);
+        assert_eq!((entries[0].min_width, entries[0].min_height), (130, 128));
+    }
+
+    #[test]
     fn an_encoder_lists_no_native_output() {
         let mut config = decode(PROFILE_H264_HIGH, RT_YUV420, 1920, 1080);
         config.entrypoint = ENTRYPOINT_ENC_SLICE;
@@ -376,6 +392,8 @@ mod tests {
                 entrypoint: ENTRYPOINT_ENC_SLICE_LP,
                 rt_formats: RT_YUV420,
                 rate_control: RC_CBR | RC_VBR | RC_CQP,
+                min_width: 0,
+                min_height: 0,
                 max_width: 4096,
                 max_height: 4096,
                 dmabuf_formats: 0,
@@ -389,6 +407,7 @@ mod tests {
         assert_eq!(hevc.profiles.len(), 2);
         assert_eq!(hevc.bit_depths, vec![8, 10]);
         assert_eq!(hevc.max_height, 8192);
+        assert_eq!((hevc.min_width, hevc.min_height), (0, 0));
         let h264 = entries
             .iter()
             .find(|e| e.codec == Codec::H264 && e.direction == Direction::Encode)

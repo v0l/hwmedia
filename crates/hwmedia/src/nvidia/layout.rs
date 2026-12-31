@@ -12,7 +12,7 @@ pub(crate) fn pixel_for(chroma: ChromaFormat, deep: bool) -> Option<PixelFormat>
 
 pub(crate) fn bytes_per_sample(pixel: PixelFormat) -> usize {
     match pixel {
-        PixelFormat::P010 | PixelFormat::I444P16 => 2,
+        PixelFormat::P010 | PixelFormat::P210 | PixelFormat::I444P16 => 2,
         _ => 1,
     }
 }

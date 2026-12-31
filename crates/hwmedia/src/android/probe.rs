@@ -39,6 +39,7 @@ pub struct Candidate {
     pub name: String,
     pub implementation: Implementation,
     pub max_instances: u32,
+    pub min_size: (u32, u32),
     pub size: Option<(u32, u32, u32)>,
     pub tunneled: bool,
     pub secure: bool,
@@ -104,7 +105,8 @@ fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> 
         let max_instances = a
             .info_max_instances
             .map_or(0, |f| unsafe { f(info) }.max(0) as u32);
-        let size = video_ranges(info);
+        let (min_size, size) =
+            video_ranges(info).map_or(((0, 0), None), |(min, max)| (min, Some(max)));
         let tunneled = feature(info, "tunneled-playback");
         let secure = feature(info, "secure-playback") || name.ends_with(".secure");
         let profiles = supported_profiles(info, mime);
@@ -112,6 +114,7 @@ fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> 
             name,
             implementation,
             max_instances,
+            min_size,
             size,
             tunneled,
             secure,
@@ -121,7 +124,9 @@ fn store_candidates(mime: &str, direction: Direction) -> Option<Vec<Candidate>> 
     Some(found)
 }
 
-fn video_ranges(info: *const c_void) -> Option<(u32, u32, u32)> {
+type VideoRanges = ((u32, u32), (u32, u32, u32));
+
+fn video_ranges(info: *const c_void) -> Option<VideoRanges> {
     let a = api();
     let caps_of = a.info_video_caps?;
     let mut caps: *const c_void = ptr::null();
@@ -136,7 +141,10 @@ fn video_ranges(info: *const c_void) -> Option<(u32, u32, u32)> {
         (a.caps_heights?)(caps, &mut h);
         (a.caps_rates?)(caps, &mut r);
     }
-    Some((w[1].max(0) as u32, h[1].max(0) as u32, r[1].max(0) as u32))
+    Some((
+        (w[0].max(0) as u32, h[0].max(0) as u32),
+        (w[1].max(0) as u32, h[1].max(0) as u32, r[1].max(0) as u32),
+    ))
 }
 
 fn default_candidate(mime: &str, direction: Direction) -> Option<Candidate> {
@@ -150,6 +158,7 @@ fn default_candidate(mime: &str, direction: Direction) -> Option<Candidate> {
         implementation: implementation_of(&name),
         name,
         max_instances: 0,
+        min_size: (0, 0),
         size: None,
         tunneled: false,
         secure: false,
@@ -217,6 +226,7 @@ fn video_entry(
         codec.clone(),
         candidate.implementation,
     );
+    (entry.min_width, entry.min_height) = candidate.min_size;
     entry.max_width = width;
     entry.max_height = height;
     entry.max_frame_rate = candidate.size.map_or(0, |(_, _, r)| r);

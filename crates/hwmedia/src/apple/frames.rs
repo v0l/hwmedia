@@ -10,7 +10,8 @@ use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFTyp
 use objc2_core_video::{
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
     CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
     CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
@@ -26,6 +27,7 @@ unsafe impl Sync for PixelBuffer {}
 
 pub(crate) const NV12: u32 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 pub(crate) const P010: u32 = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+pub(crate) const P210: u32 = kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
 
 pub(crate) fn pixel_format_for_depth(bit_depth: u8) -> u32 {
     if bit_depth > 8 {
@@ -39,6 +41,7 @@ pub(crate) fn format_of(code: u32) -> Option<PixelFormat> {
     match code {
         NV12 => Some(PixelFormat::Nv12),
         P010 => Some(PixelFormat::P010),
+        P210 => Some(PixelFormat::P210),
         _ => None,
     }
 }
@@ -47,6 +50,7 @@ pub(crate) fn code_of(format: PixelFormat) -> Option<u32> {
     match format {
         PixelFormat::Nv12 => Some(NV12),
         PixelFormat::P010 => Some(P010),
+        PixelFormat::P210 => Some(P210),
         _ => None,
     }
 }
@@ -108,7 +112,11 @@ pub(crate) fn fill_from_cpu(
     let flat = planes.len() == 1 && count == 2;
     let _lock = Locked::new(target, false)?;
     let height = CVPixelBufferGetHeight(target);
-    let bytes_per_sample = if format == PixelFormat::P010 { 2 } else { 1 };
+    let bytes_per_sample = if matches!(format, PixelFormat::P010 | PixelFormat::P210) {
+        2
+    } else {
+        1
+    };
     for index in 0..count {
         let rows = CVPixelBufferGetHeightOfPlane(target, index);
         let dst_stride = CVPixelBufferGetBytesPerRowOfPlane(target, index);

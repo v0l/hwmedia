@@ -10,8 +10,8 @@ use super::decoder::export_dma;
 use super::ffi::{
     ConfigAttrib, SurfaceAttrib, Va, VaConfigId, VaDisplay, ATTRIB_MAX_PICTURE_HEIGHT,
     ATTRIB_MAX_PICTURE_WIDTH, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, SURFACE_ATTRIB_MAX_HEIGHT,
-    SURFACE_ATTRIB_MAX_WIDTH, SURFACE_ATTRIB_PIXEL_FORMAT, VA_ATTRIB_NOT_SUPPORTED,
-    VA_STATUS_SUCCESS,
+    SURFACE_ATTRIB_MAX_WIDTH, SURFACE_ATTRIB_MIN_HEIGHT, SURFACE_ATTRIB_MIN_WIDTH,
+    SURFACE_ATTRIB_PIXEL_FORMAT, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
 };
 use super::va::{Config, SurfaceFormat, SurfacePool, NV12, P010};
 
@@ -187,7 +187,12 @@ impl Device {
         (status == VA_STATUS_SUCCESS).then_some(attribs)
     }
 
-    fn surface_limits(&self, profile: i32, entrypoint: i32, rt_format: u32) -> Option<(u32, u32)> {
+    fn surface_limits(
+        &self,
+        profile: i32,
+        entrypoint: i32,
+        rt_format: u32,
+    ) -> Option<SurfaceLimits> {
         let mut attrib = ConfigAttrib {
             kind: ATTRIB_RT_FORMAT,
             value: rt_format,
@@ -206,18 +211,19 @@ impl Device {
         if status != VA_STATUS_SUCCESS {
             return None;
         }
-        let (mut width, mut height) = (0u32, 0u32);
+        let mut limits = SurfaceLimits::default();
         for item in self.surface_attributes(config) {
             let value = item.value.value as u32;
-            if item.kind == SURFACE_ATTRIB_MAX_WIDTH {
-                width = value;
-            } else if item.kind == SURFACE_ATTRIB_MAX_HEIGHT {
-                height = value;
+            match item.kind {
+                SURFACE_ATTRIB_MIN_WIDTH => limits.min.0 = value,
+                SURFACE_ATTRIB_MIN_HEIGHT => limits.min.1 = value,
+                SURFACE_ATTRIB_MAX_WIDTH => limits.max.0 = value,
+                SURFACE_ATTRIB_MAX_HEIGHT => limits.max.1 = value,
+                _ => {}
             }
         }
-        let result = (width != 0 && height != 0).then_some((width, height));
         unsafe { (self.va.destroy_config)(self.display, config) };
-        result
+        Some(limits)
     }
 
     fn surface_attributes(&self, config: VaConfigId) -> Vec<SurfaceAttrib> {
@@ -296,9 +302,11 @@ impl Device {
                 } else {
                     attribs[3].value
                 };
-                if let Some((w, h)) =
-                    self.surface_limits(profile, entrypoint, rt & rt.wrapping_neg())
-                {
+                let surface = self
+                    .surface_limits(profile, entrypoint, rt & rt.wrapping_neg())
+                    .unwrap_or_default();
+                let (w, h) = surface.max;
+                if w != 0 && h != 0 {
                     width = if width == 0 { w } else { width.min(w) };
                     height = if height == 0 { h } else { height.min(h) };
                 }
@@ -307,6 +315,8 @@ impl Device {
                     entrypoint,
                     rt_formats: rt,
                     rate_control: rate,
+                    min_width: surface.min.0,
+                    min_height: surface.min.1,
                     max_width: width,
                     max_height: height,
                     dmabuf_formats: exported,
@@ -315,6 +325,12 @@ impl Device {
         }
         out
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SurfaceLimits {
+    min: (u32, u32),
+    max: (u32, u32),
 }
 
 #[cfg(test)]

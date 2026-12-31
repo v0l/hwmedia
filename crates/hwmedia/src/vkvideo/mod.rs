@@ -46,6 +46,8 @@ fn probe(ctx: &Arc<Context>) -> Capabilities {
             Implementation::Hardware,
         );
         entry.provider = "vulkan-video".into();
+        entry.min_width = limits.min_extent.width;
+        entry.min_height = limits.min_extent.height;
         entry.max_width = limits.max_extent.width;
         entry.max_height = limits.max_extent.height;
         entry.profiles = [66, 77, 100]
@@ -69,6 +71,8 @@ fn probe(ctx: &Arc<Context>) -> Capabilities {
             Implementation::Hardware,
         );
         entry.provider = "vulkan-video".into();
+        entry.min_width = limits.min_extent.width;
+        entry.min_height = limits.min_extent.height;
         entry.max_width = limits.max_extent.width;
         entry.max_height = limits.max_extent.height;
         entry.profiles = vec![ProfileCaps {
@@ -89,6 +93,8 @@ fn probe(ctx: &Arc<Context>) -> Capabilities {
             Implementation::Hardware,
         );
         entry.provider = "vulkan-video".into();
+        entry.min_width = limits.min_extent.width;
+        entry.min_height = limits.min_extent.height;
         entry.max_width = limits.max_extent.width;
         entry.max_height = limits.max_extent.height;
         entry.profiles = vec![ProfileCaps {

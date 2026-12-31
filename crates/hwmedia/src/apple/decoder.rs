@@ -37,6 +37,7 @@ use crate::apple::nal::{self, Family};
 use crate::apple::probe::video_codec_type;
 use crate::apple::reorder::Reorder;
 use crate::apple::worker::Worker;
+use crate::parse::stream_format;
 
 pub(crate) const QUEUE_DEPTH: usize = 16;
 const LENGTH_SIZE: usize = 4;
@@ -519,7 +520,7 @@ pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool 
 impl Core {
     fn pixel_format(&self) -> Option<u32> {
         match self.codec {
-            Codec::ProRes => Some(frames::P010),
+            Codec::ProRes => Some(frames::P210),
             _ => Some(frames::pixel_format_for_depth(self.bit_depth)),
         }
     }
@@ -656,21 +657,29 @@ pub(crate) struct VtVideoDecoder {
     closed: bool,
 }
 
-fn cpu_preference(output: OutputPreference) -> Result<Option<PixelFormat>> {
+fn cpu_preference(codec: &Codec, output: OutputPreference) -> Result<Option<PixelFormat>> {
+    let given: &[PixelFormat] = match codec {
+        Codec::ProRes => &[PixelFormat::P210],
+        _ => &[PixelFormat::Nv12, PixelFormat::P010],
+    };
     match output {
         OutputPreference::Any | OutputPreference::Native => Ok(None),
-        OutputPreference::Cpu(PixelFormat::Nv12) => Ok(Some(PixelFormat::Nv12)),
-        OutputPreference::Cpu(PixelFormat::P010) => Ok(Some(PixelFormat::P010)),
+        OutputPreference::Cpu(format) if given.contains(&format) => Ok(Some(format)),
         OutputPreference::Cpu(other) => Err(Error::unsupported(
             crate::Layer::Backend,
-            format!("VideoToolbox decode gives CPU frames as NV12 or P010, not {other:?}"),
+            format!("VideoToolbox gives {codec} CPU frames as {given:?}, not {other:?}"),
         )),
     }
 }
 
+fn check_parameter_sets(codec: &Codec, sets: &[Vec<u8>]) -> Result<()> {
+    let nals: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+    stream_format::check_chroma(codec, &nal::to_annex_b(&nals))
+}
+
 impl VtVideoDecoder {
     pub(crate) fn open(config: VideoDecoderConfig) -> Result<Self> {
-        let cpu = cpu_preference(config.output)?;
+        let cpu = cpu_preference(&config.codec, config.output)?;
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             generation: AtomicU64::new(1),
@@ -692,6 +701,7 @@ impl VtVideoDecoder {
                 SideData::SequenceHeader(_) | SideData::AudioSpecificConfig(_) => {}
             }
         }
+        check_parameter_sets(&config.codec, &parameter_sets)?;
         let core = Arc::new(Core {
             shared,
             state: Mutex::new(None),
@@ -722,6 +732,7 @@ impl VtVideoDecoder {
         let dts_us = self.next_dts;
         self.next_dts += 1;
         let Some(family) = family_of(&self.core.codec) else {
+            stream_format::check_chroma(&self.core.codec, &chunk.data)?;
             return Ok(Prepared {
                 sample: chunk.data.clone(),
                 parameter_sets: Vec::new(),
@@ -748,6 +759,7 @@ impl VtVideoDecoder {
                 parameter_sets.extend(sets.iter().flat_map(|s| split_parameter_set(s)));
             }
         }
+        check_parameter_sets(&self.core.codec, &parameter_sets)?;
         let slices: Vec<&[u8]> = nals
             .iter()
             .copied()

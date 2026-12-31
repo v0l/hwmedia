@@ -25,6 +25,8 @@ pub struct Rejection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncoderLimits {
+    pub min_width: u32,
+    pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
     pub max_frame_rate: u32,
@@ -37,6 +39,8 @@ pub struct EncoderLimits {
 impl EncoderLimits {
     pub fn from_entry(entry: &CodecCaps) -> Self {
         Self {
+            min_width: entry.min_width,
+            min_height: entry.min_height,
             max_width: entry.max_width,
             max_height: entry.max_height,
             max_frame_rate: entry.max_frame_rate,

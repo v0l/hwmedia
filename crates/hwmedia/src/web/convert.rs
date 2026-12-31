@@ -81,9 +81,9 @@ pub fn pixel_format_to_web(format: PixelFormat) -> Result<VideoPixelFormat> {
         PixelFormat::Rgba8 => Ok(VideoPixelFormat::Rgba),
         PixelFormat::Nv12 => Ok(VideoPixelFormat::Nv12),
         PixelFormat::I420 => Ok(VideoPixelFormat::I420),
-        PixelFormat::P010 => Err(Error::unsupported(
+        PixelFormat::P010 | PixelFormat::P210 => Err(Error::unsupported(
             Layer::Backend,
-            "WebCodecs has no P010 frame format",
+            "WebCodecs has no 10 bit biplanar frame format",
         )),
         PixelFormat::I444 | PixelFormat::I444P16 => Err(Error::unsupported(
             Layer::Backend,

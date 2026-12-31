@@ -117,24 +117,28 @@ impl Device {
         out
     }
 
-    pub fn max_size(&self, pixel_format: u32) -> (u32, u32) {
+    fn try_size(&self, pixel_format: u32, asked: u32) -> Option<(u32, u32)> {
+        let mut fmt: Format = zeroed();
+        fmt.kind = BUF_TYPE_OUTPUT_MPLANE;
+        fmt.fmt.pix_mp.pixelformat = pixel_format;
+        fmt.fmt.pix_mp.width = asked;
+        fmt.fmt.pix_mp.height = asked;
+        fmt.fmt.pix_mp.num_planes = 1;
+        self.call(VIDIOC_TRY_FMT, &mut fmt).ok()?;
+        let got = unsafe { fmt.fmt.pix_mp };
+        (got.pixelformat == pixel_format).then_some((got.width, got.height))
+    }
+
+    pub fn size_range(&self, pixel_format: u32) -> ((u32, u32), (u32, u32)) {
         let mut s: FrmSizeEnum = zeroed();
         s.index = 0;
         s.pixel_format = pixel_format;
         if self.call(VIDIOC_ENUM_FRAMESIZES, &mut s).is_ok() {
-            return max_size_of(&s);
+            return (min_size_of(&s), max_size_of(&s));
         }
-        clamped_size(|asked| {
-            let mut fmt: Format = zeroed();
-            fmt.kind = BUF_TYPE_OUTPUT_MPLANE;
-            fmt.fmt.pix_mp.pixelformat = pixel_format;
-            fmt.fmt.pix_mp.width = asked;
-            fmt.fmt.pix_mp.height = asked;
-            fmt.fmt.pix_mp.num_planes = 1;
-            self.call(VIDIOC_TRY_FMT, &mut fmt).ok()?;
-            let got = unsafe { fmt.fmt.pix_mp };
-            (got.pixelformat == pixel_format).then_some((got.width, got.height))
-        })
+        let max = clamped_size(|asked| self.try_size(pixel_format, asked));
+        let min = self.try_size(pixel_format, 1).unwrap_or((0, 0));
+        (min, max)
     }
 
     pub fn control_range(&self, id: u32) -> Option<(i64, i64)> {
@@ -165,10 +169,13 @@ impl Device {
 
     pub fn probe_node(&self) -> NodeProbe {
         let output_formats = self.output_formats();
-        let max_sizes = output_formats
+        let (min_sizes, max_sizes) = output_formats
             .iter()
-            .map(|f| (*f, self.max_size(*f)))
-            .collect();
+            .map(|f| {
+                let (min, max) = self.size_range(*f);
+                ((*f, min), (*f, max))
+            })
+            .unzip();
         let controls = [
             CID_HEVC_SPS,
             CID_HEVC_PPS,
@@ -193,6 +200,7 @@ impl Device {
             driver,
             output_formats,
             capture_formats: self.capture_formats(),
+            min_sizes,
             max_sizes,
             controls,
             hevc_profile_menu: self.menu_items(CID_HEVC_PROFILE),
@@ -218,6 +226,13 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe { close(self.fd) };
+    }
+}
+
+pub fn min_size_of(s: &FrmSizeEnum) -> (u32, u32) {
+    match s.kind {
+        2 | 3 => (s.u[0], s.u[3]),
+        _ => (0, 0),
     }
 }
 
@@ -294,6 +309,7 @@ mod tests {
     #[test]
     fn a_stepwise_frame_size_range_reports_its_maximum_width_and_height() {
         let s = size_enum(3, [16, 4096, 2, 16, 4096, 2]);
+        assert_eq!(min_size_of(&s), (16, 16));
         assert_eq!(max_size_of(&s), (4096, 4096));
     }
 
