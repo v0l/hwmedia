@@ -14,6 +14,7 @@ use crate::{
 
 use crate::v4l2::device::{Device, Mapped, EAGAIN, EPIPE};
 use crate::v4l2::lease::{dma_frame, DmaExport, Pool};
+use crate::v4l2::probe::h264_profile_of_menu;
 use crate::v4l2::sys::*;
 use crate::v4l2::watchdog::Watchdog;
 
@@ -59,7 +60,7 @@ pub struct V4l2Decoder {
     output_on: bool,
     native: bool,
     pool: Arc<Pool>,
-    max_size: (u32, u32),
+    limits: Limits,
     base_color: ColorSpace,
     color: ColorSpace,
     announced: Option<(u32, u32, ColorSpace)>,
@@ -98,11 +99,20 @@ impl V4l2Decoder {
             Error::unsupported(Layer::Backend, format!("no V4L2 format for {}", cfg.codec))
         })?;
         let dev = Device::open(path)?;
-        let max_size = dev.size_range(pixel_format).1;
+        let mut h264_profiles: Vec<u32> = dev
+            .menu_items(CID_H264_PROFILE)
+            .into_iter()
+            .filter_map(h264_profile_of_menu)
+            .collect();
+        h264_profiles.dedup();
+        let limits = Limits {
+            max_size: dev.size_range(pixel_format).1,
+            h264_profiles,
+        };
         let mut me = Self {
             native: cfg.output == OutputPreference::Native,
             pool: Pool::new(0),
-            max_size,
+            limits,
             base_color: cfg.color,
             color: cfg.color,
             announced: None,
@@ -532,18 +542,46 @@ fn dma_layout(l: &CaptureLayout) -> [(u32, u32, u32); 2] {
     }
 }
 
+#[derive(Default)]
+struct Limits {
+    max_size: (u32, u32),
+    h264_profiles: Vec<u32>,
+}
+
+fn check_h264_profile(sps: &h264::Sps, listed: &[u32]) -> Result<()> {
+    let conforms = |profile: u8, flag: u8| {
+        sps.constraint_flags & flag != 0 && listed.contains(&u32::from(profile))
+    };
+    if listed.is_empty()
+        || listed.contains(&u32::from(sps.profile_idc))
+        || conforms(66, 0x80)
+        || conforms(77, 0x40)
+    {
+        return Ok(());
+    }
+    Err(Error::unsupported(
+        Layer::Backend,
+        format!(
+            "the stream is H.264 profile {}, the V4L2 decoder lists {listed:?}",
+            sps.profile_idc
+        ),
+    ))
+}
+
 fn check_parameter_sets(
     pixel_format: u32,
     annex_b: &[u8],
-    max_size: (u32, u32),
+    limits: &Limits,
 ) -> Result<Option<Colour>> {
     let mut colour = None;
     for nal in split_annex_b(annex_b) {
         let Some(&header) = nal.first() else {
             continue;
         };
+        let mut h264_sps = None;
         let layout = if pixel_format == PIX_H264 && header & 0x1f == H264_SPS {
-            h264::parse_sps(nal).map(|s| {
+            h264_sps = h264::parse_sps(nal);
+            h264_sps.as_ref().map(|s| {
                 (
                     s.chroma_format_idc,
                     s.bit_depth_luma,
@@ -566,7 +604,7 @@ fn check_parameter_sets(
             None
         };
         if let Some((chroma, luma_bits, chroma_bits, (width, height), found)) = layout {
-            let (max_width, max_height) = max_size;
+            let (max_width, max_height) = limits.max_size;
             if (max_width > 0 && width > max_width) || (max_height > 0 && height > max_height) {
                 return Err(Error::unsupported(
                     Layer::Backend,
@@ -576,6 +614,9 @@ fn check_parameter_sets(
                 ));
             }
             colour = Some(found);
+            if let Some(sps) = &h264_sps {
+                check_h264_profile(sps, &limits.h264_profiles)?;
+            }
             if chroma > 1 || luma_bits != 8 || chroma_bits != 8 {
                 return Err(Error::unsupported(
                     Layer::Backend,
@@ -646,7 +687,7 @@ impl Instance for V4l2Decoder {
             ));
         }
         if input.key {
-            match check_parameter_sets(self.pixel_format, &input.data, self.max_size) {
+            match check_parameter_sets(self.pixel_format, &input.data, &self.limits) {
                 Ok(Some(colour)) => self.color = colour.color_over(self.base_color),
                 Ok(None) => {}
                 Err(e) => return Err(SubmitError::Failed(e, input)),
@@ -863,7 +904,7 @@ mod tests {
             (PIX_HEVC, HEVC_10_BIT, false),
         ] {
             let unit = [&[0, 0, 0, 1][..], set].concat();
-            let got = check_parameter_sets(format, &unit, (4096, 4096));
+            let got = check_parameter_sets(format, &unit, &Limits::default());
             if supported {
                 assert!(got.is_ok(), "{got:?}");
             } else {
@@ -879,12 +920,16 @@ mod tests {
     fn a_stream_larger_than_the_node_takes_is_refused_from_its_sps() {
         for (format, set) in [(PIX_H264, H264_8_BIT), (PIX_HEVC, HEVC_8_BIT)] {
             let unit = [&[0, 0, 0, 1][..], set].concat();
-            let got = check_parameter_sets(format, &unit, (32, 32));
+            let small = Limits {
+                max_size: (32, 32),
+                ..Limits::default()
+            };
+            let got = check_parameter_sets(format, &unit, &small);
             assert!(
                 matches!(&got, Err(e) if e.kind == crate::ErrorKind::Unsupported),
                 "{got:?}"
             );
-            assert!(check_parameter_sets(format, &unit, (0, 0))
+            assert!(check_parameter_sets(format, &unit, &Limits::default())
                 .unwrap()
                 .is_some());
         }
@@ -896,6 +941,25 @@ mod tests {
         assert_eq!(dma_layout(&layout), [(0, 0, 640), (1, 0, 640)]);
         layout.planes = 1;
         assert_eq!(dma_layout(&layout), [(0, 0, 640), (0, 640 * 368, 640)]);
+    }
+
+    #[test]
+    fn an_h264_profile_the_node_does_not_list_is_refused_unless_the_stream_declares_one_it_does() {
+        let mut sps = h264::parse_sps(H264_8_BIT).unwrap();
+        for (profile, flags, taken) in [
+            (66, 0, true),
+            (100, 0, true),
+            (244, 0, false),
+            (88, 0, false),
+            (88, 0x80, true),
+            (88, 0x40, true),
+        ] {
+            sps.profile_idc = profile;
+            sps.constraint_flags = flags;
+            let got = check_h264_profile(&sps, &[66, 77, 100]);
+            assert_eq!(got.is_ok(), taken, "{profile} {flags:#x}");
+        }
+        assert!(check_h264_profile(&sps, &[]).is_ok());
     }
 
     #[test]
