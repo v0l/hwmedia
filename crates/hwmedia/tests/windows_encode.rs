@@ -216,6 +216,56 @@ fn a_full_encoder_is_refused_as_a_resource_limit_and_recovers() {
 }
 
 #[test]
+fn opens_racing_for_the_last_session_never_blame_the_size() {
+    let caps = hwmedia::windows::backend().capabilities();
+    for codec in [Codec::H264, Codec::Hevc] {
+        if caps
+            .find(Media::Video, Direction::Encode, &codec)
+            .is_empty()
+        {
+            continue;
+        }
+        let threads: Vec<_> = (0..MORE_THAN_A_DRIVER_ALLOWS / 2)
+            .map(|_| {
+                let codec = codec.clone();
+                std::thread::spawn(move || {
+                    let backend = hwmedia::windows::backend();
+                    (0..6)
+                        .filter_map(|_| {
+                            backend
+                                .open_video_encoder(VideoEncoderConfig {
+                                    codec: codec.clone(),
+                                    width: 640,
+                                    height: 360,
+                                    frame_rate_num: 30,
+                                    frame_rate_den: 1,
+                                    bitrate_bps: 1_000_000,
+                                    ..Default::default()
+                                })
+                                .err()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let refusals: Vec<_> = threads
+            .into_iter()
+            .flat_map(|t| t.join().expect("open thread"))
+            .collect();
+        let wrong: Vec<_> = refusals
+            .iter()
+            .filter(|e| e.kind != ErrorKind::ResourceLimit)
+            .collect();
+        println!(
+            "{codec}: {} refused, {} for another reason",
+            refusals.len(),
+            wrong.len()
+        );
+        assert!(wrong.is_empty(), "{codec}: {wrong:?}");
+    }
+}
+
+#[test]
 fn rate_control_modes_steer_the_coded_size() {
     let caps = hwmedia::windows::backend().capabilities();
     for codec in [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9] {

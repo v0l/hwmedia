@@ -23,6 +23,15 @@ use crate::windows::samples::{is_clean_point, sample_bytes, sample_duration_us, 
 
 const DEFAULT_GOP: u32 = 60;
 const TARGET_QUALITY: u32 = 70;
+const SIZE_REFUSAL_SIGHTINGS: usize = 4;
+
+fn refuses_only_the_size(
+    mut takes: impl FnMut((u32, u32)) -> bool,
+    asked: (u32, u32),
+    largest: (u32, u32),
+) -> bool {
+    (0..SIZE_REFUSAL_SIGHTINGS).all(|_| !takes(asked) && takes(largest))
+}
 
 pub(crate) struct VideoEncodeStep {
     transform: Transform,
@@ -85,7 +94,7 @@ impl VideoEncodeStep {
         let fresh_takes = |size| fresh().is_some_and(|t| encoder_takes(&config.codec, &t, size));
         let only_other_size = fresh()
             .and_then(|t| encoder_largest(&config.codec, &t))
-            .filter(|&largest| !fresh_takes(asked) && fresh_takes(largest));
+            .filter(|&largest| refuses_only_the_size(fresh_takes, asked, largest));
         match only_other_size {
             Some((w, h)) => unsupported(format!(
                 "the {} encoder takes {w}x{h} but not {}x{}: {cause}",
@@ -304,5 +313,34 @@ impl Step<VideoEncoderInput, Chunk> for VideoEncodeStep {
             let _ = try_u32(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASKED: (u32, u32) = (640, 360);
+    const LARGEST: (u32, u32) = (4096, 4096);
+
+    #[test]
+    fn a_session_freed_between_two_checks_is_not_a_size_refusal() {
+        let mut answers = [false, true, true].into_iter();
+        let takes = |_| answers.next().unwrap_or(true);
+        assert!(!refuses_only_the_size(takes, ASKED, LARGEST));
+    }
+
+    #[test]
+    fn a_full_driver_is_not_a_size_refusal() {
+        assert!(!refuses_only_the_size(|_| false, ASKED, LARGEST));
+    }
+
+    #[test]
+    fn a_size_that_never_opens_beside_one_that_does_is_a_size_refusal() {
+        assert!(refuses_only_the_size(
+            |size| size == LARGEST,
+            ASKED,
+            LARGEST
+        ));
     }
 }
