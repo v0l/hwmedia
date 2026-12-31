@@ -100,22 +100,44 @@ fn collect(list: &IEnumUnknown, decoders: bool) -> Vec<String> {
     out
 }
 
+fn canary(codec: &Codec) -> Option<&'static [u8]> {
+    match codec {
+        Codec::Webp => Some(include_bytes!("stills/flat.webp")),
+        Codec::Avif => Some(include_bytes!("stills/flat.avif")),
+        Codec::Heic => Some(include_bytes!("stills/flat.heic")),
+        _ => None,
+    }
+}
+
 pub(crate) fn entries() -> Vec<CodecCaps> {
-    let decoders = enumerate_mimes(WICDecoder);
-    let encoders = enumerate_mimes(WICEncoder);
+    let factory = factory();
+    offered(
+        &enumerate_mimes(WICDecoder),
+        &enumerate_mimes(WICEncoder),
+        |data| {
+            factory
+                .as_ref()
+                .is_ok_and(|f| decode_still(f, data).is_ok())
+        },
+    )
+}
+
+fn offered(
+    decoders: &[String],
+    encoders: &[String],
+    decodes: impl Fn(&[u8]) -> bool,
+) -> Vec<CodecCaps> {
     let mut out = Vec::new();
     for codec in IMAGE_CODECS {
         let Some(mime) = mime_of_codec(&codec) else {
             continue;
         };
-        for (direction, list) in [
-            (Direction::Decode, &decoders),
-            (Direction::Encode, &encoders),
-        ] {
+        for (direction, list) in [(Direction::Decode, decoders), (Direction::Encode, encoders)] {
             if direction == Direction::Encode && !matches!(codec, Codec::Jpeg | Codec::Png) {
                 continue;
             }
-            if list.iter().any(|m| m.contains(mime)) {
+            let works = direction == Direction::Encode || canary(&codec).is_none_or(&decodes);
+            if list.iter().any(|m| m.contains(mime)) && works {
                 let mut caps = CodecCaps::new(
                     Media::Image,
                     direction,
@@ -155,55 +177,54 @@ impl ImageDecodeStep {
     }
 }
 
+fn decode_still(factory: &IWICImagingFactory, input: &[u8]) -> Result<ImageData, Error> {
+    unsafe {
+        let stream = factory.CreateStream().map_err(|e| os("CreateStream", e))?;
+        stream
+            .InitializeFromMemory(input)
+            .map_err(|e| os("InitializeFromMemory", e))?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(|e| os("CreateDecoderFromStream", e))?;
+        let frame = decoder.GetFrame(0).map_err(|e| os("GetFrame", e))?;
+        let converter = factory
+            .CreateFormatConverter()
+            .map_err(|e| os("CreateFormatConverter", e))?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppRGBA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .map_err(|e| os("format convert", e))?;
+        let (mut w, mut h) = (0u32, 0u32);
+        converter
+            .GetSize(&mut w, &mut h)
+            .map_err(|e| os("GetSize", e))?;
+        let stride = w as usize * 4;
+        let mut data = vec![0u8; stride * h as usize];
+        converter
+            .CopyPixels(std::ptr::null(), stride as u32, &mut data)
+            .map_err(|e| os("CopyPixels", e))?;
+        Ok(ImageData {
+            width: w,
+            height: h,
+            color: Default::default(),
+            data: FrameData::Cpu {
+                format: PixelFormat::Rgba8,
+                planes: vec![Plane { data, stride }],
+            },
+        })
+    }
+}
+
 impl Step<Chunk, ImageData> for ImageDecodeStep {
     fn process(&mut self, input: Chunk, out: &mut Vec<Event<ImageData>>) -> Result<(), Error> {
-        unsafe {
-            let stream = self
-                .factory
-                .CreateStream()
-                .map_err(|e| os("CreateStream", e))?;
-            stream
-                .InitializeFromMemory(&input.data)
-                .map_err(|e| os("InitializeFromMemory", e))?;
-            let decoder = self
-                .factory
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .map_err(|e| os("CreateDecoderFromStream", e))?;
-            let frame = decoder.GetFrame(0).map_err(|e| os("GetFrame", e))?;
-            let converter = self
-                .factory
-                .CreateFormatConverter()
-                .map_err(|e| os("CreateFormatConverter", e))?;
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppRGBA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .map_err(|e| os("format convert", e))?;
-            let (mut w, mut h) = (0u32, 0u32);
-            converter
-                .GetSize(&mut w, &mut h)
-                .map_err(|e| os("GetSize", e))?;
-            let stride = w as usize * 4;
-            let mut data = vec![0u8; stride * h as usize];
-            converter
-                .CopyPixels(std::ptr::null(), stride as u32, &mut data)
-                .map_err(|e| os("CopyPixels", e))?;
-            out.push(Event::Output(ImageData {
-                width: w,
-                height: h,
-                color: Default::default(),
-                data: FrameData::Cpu {
-                    format: PixelFormat::Rgba8,
-                    planes: vec![Plane { data, stride }],
-                },
-            }));
-            Ok(())
-        }
+        out.push(Event::Output(decode_still(&self.factory, &input.data)?));
+        Ok(())
     }
 
     fn drain(&mut self, _out: &mut Vec<Event<ImageData>>) -> Result<(), Error> {
@@ -369,5 +390,25 @@ fn set_quality(bag: &IPropertyBag2, quality: f32) {
     let _ = VT_R4;
     unsafe {
         let _ = bag.Write(1, &option, &value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listed_decoder_that_cannot_decode_its_canary_is_not_offered() {
+        let listed: Vec<String> = IMAGE_CODECS
+            .iter()
+            .filter_map(|c| mime_of_codec(c).map(str::to_string))
+            .collect();
+        let caps = offered(&listed, &listed, |_| false);
+        for codec in IMAGE_CODECS {
+            let decode = caps
+                .iter()
+                .any(|c| c.codec == codec && c.direction == Direction::Decode);
+            assert_eq!(decode, canary(&codec).is_none(), "{codec}");
+        }
     }
 }

@@ -4,8 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Added
 
+- A support table in the README: what was tested on which machine, per codec and direction.
+- `hwmedia::convert`, the CPU RGBA and NV12 conversions, is listed in the documentation.
 - VA-API encodes HEVC Main10 and VP9 profiles 0 and 2. 10 bit encoders take P010 frames.
 - JPEG image decode and encode through VA-API. Decode covers baseline 4:2:0, 4:2:2, 4:4:0, 4:4:4, 4:1:1 and greyscale to Rgba8 or Nv12; progressive is `Unsupported`. Encode writes baseline 4:2:0 from Rgba8 or Nv12. Nv12 output is BT.601 full range.
 
@@ -15,6 +19,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- Windows lists a WebP, AVIF or HEIC decoder only when WIC really decodes a small test picture. A registered codec that cannot start was listed before.
 - Media Foundation decodes 10 bit HEVC. It was listed, but every open was refused.
 - Media Foundation encoders apply the rate control mode and bitrate. CBR, VBR and constant quality all gave the same output before.
 - Dropping an NVIDIA Media Foundation encoder keeps it alive briefly for its late work items, which crashed the process now and then.
@@ -119,6 +124,8 @@ First release. One crate, `hwmedia`, that finds the backend for the machine at r
 - MediaCodec on an emulator only.
 - webOS and V4L2 are not verified on a TV.
 
-[Unreleased]: https://github.com/v0l/hwmedia/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/v0l/hwmedia/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/v0l/hwmedia/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/v0l/hwmedia/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/v0l/hwmedia/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/v0l/hwmedia/releases/tag/v0.1.0
