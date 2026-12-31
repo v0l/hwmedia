@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use hwmedia::wgpu_import::read_frame;
 use hwmedia::{
-    import_to_wgpu, Codec, Direction, ErrorKind, Event, FrameData, Media, NativeFrame, NativeKind,
-    OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoFrame,
+    import_to_wgpu, Chunk, Codec, Direction, ErrorKind, Event, FrameData, Media, NativeFrame,
+    NativeKind, OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 const W: usize = 320;
@@ -207,6 +207,61 @@ fn every_decoded_codec_and_depth_imports_into_metal_with_the_decoders_pixels() {
                 want.pts_us
             );
         }
+    }
+}
+
+#[test]
+fn a_prores_422_frame_imports_into_metal_with_full_height_chroma() {
+    if !hardware_decodes(&Codec::ProRes) {
+        return;
+    }
+    let (device, queue) = metal_device();
+    let decode = |output| {
+        let mut decoder = hwmedia::apple::backend()
+            .open_video_decoder(VideoDecoderConfig {
+                codec: Codec::ProRes,
+                width: 160,
+                height: 96,
+                bit_depth: 10,
+                output,
+                ..Default::default()
+            })
+            .expect("open decoder");
+        let data = include_bytes!("fixtures/f1.prores").to_vec();
+        assert!(decoder.submit(Chunk::new(data, 0, true)).is_ok());
+        let flush = decoder.flush().expect("flush");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut frame = None;
+        loop {
+            assert!(Instant::now() < deadline, "flush never arrived");
+            match decoder.poll() {
+                Some(Event::Output(found)) => frame = Some(found),
+                Some(Event::Flushed(id)) if id == flush => break,
+                Some(Event::Error(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        frame.expect("a frame")
+    };
+    let cpu = decode(OutputPreference::Cpu(PixelFormat::P210));
+    let native = decode(OutputPreference::Native);
+    let FrameData::Cpu { planes, .. } = &cpu.data else {
+        panic!("wanted a CPU frame");
+    };
+    let imported = import_to_wgpu(&device, &native).expect("import");
+    assert_eq!(imported.format, PixelFormat::P210);
+    let read = read_frame(&device, &queue, &imported).expect("read back");
+    for (got, want) in read.iter().zip(planes) {
+        let rows = |plane: &Plane| -> Vec<u8> {
+            plane
+                .data
+                .chunks(plane.stride)
+                .take(96)
+                .flat_map(|line| line[..320].to_vec())
+                .collect()
+        };
+        assert_eq!(rows(got).len(), 320 * 96);
+        assert!(rows(got) == rows(want), "pixels differ");
     }
 }
 
