@@ -2,8 +2,8 @@
 
 use hwmedia::VaapiBackend;
 use hwmedia::{
-    Backend, Chunk, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference,
-    PixelFormat, SubmitError, VideoDecoderConfig, VideoFrame,
+    Backend, Codec, Direction, Event, FrameData, Media, NativeKind, OutputPreference, PixelFormat,
+    SubmitError, VideoDecoderConfig, VideoFrame,
 };
 
 #[path = "support/streams.rs"]

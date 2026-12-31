@@ -1,6 +1,6 @@
 use crate::{
-    Chunk, Codec, Error, Event, FrameData, Packaging, PixelFormat, RateControl, SideData,
-    VideoEncoderConfig, VideoEncoderInput,
+    Chunk, Codec, Error, ErrorKind, Event, FrameData, Packaging, PixelFormat, RateControl,
+    SideData, VideoEncoderConfig, VideoEncoderInput,
 };
 use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
@@ -13,8 +13,10 @@ use windows::Win32::Media::MediaFoundation::{
 use crate::windows::codec_api::{rate_control_value, set_u32, try_u32};
 use crate::windows::com::os;
 use crate::windows::drive::{unsupported, Step};
-use crate::windows::mfprobe::{hardware_encoders, unlock_async, video_subtype};
-use crate::windows::mft::{activate, video_type};
+use crate::windows::mfprobe::{
+    encoder_largest, encoder_takes, hardware_encoders, unlock_async, video_subtype,
+};
+use crate::windows::mft::{activate, video_type, wait_for_retired};
 use crate::windows::mftrun::Transform;
 use crate::windows::samples::{is_clean_point, sample_bytes, sample_duration_us, sample_time_us};
 
@@ -40,6 +42,19 @@ impl VideoEncodeStep {
             return Err(unsupported("only H.264 and HEVC are encoded"));
         }
         let subtype = video_subtype(&config.codec).ok_or_else(|| unsupported("codec"))?;
+        let opened = match Self::try_open(config, subtype) {
+            Err(e) if e.kind != ErrorKind::Unsupported && wait_for_retired() => {
+                Self::try_open(config, subtype)
+            }
+            opened => opened,
+        };
+        opened.map_err(|e| match e.kind {
+            ErrorKind::Platform(_) => Self::size_refusal(config, e),
+            _ => e,
+        })
+    }
+
+    fn try_open(config: &VideoEncoderConfig, subtype: windows::core::GUID) -> Result<Self, Error> {
         let mut last = Error::no_hardware(format!("no hardware {} encoder", config.codec));
         for candidate in hardware_encoders(&config.codec) {
             let transform = match activate(&candidate.activate) {
@@ -57,6 +72,24 @@ impl VideoEncodeStep {
         Err(last)
     }
 
+    fn size_refusal(config: &VideoEncoderConfig, cause: Error) -> Error {
+        let fresh = || {
+            hardware_encoders(&config.codec)
+                .iter()
+                .find_map(|candidate| activate(&candidate.activate).ok())
+        };
+        let largest = fresh().and_then(|t| encoder_largest(&config.codec, &t));
+        let takes_asked = fresh()
+            .is_some_and(|t| encoder_takes(&config.codec, &t, (config.width, config.height)));
+        match largest {
+            Some((w, h)) if !takes_asked => unsupported(format!(
+                "the {} encoder takes {w}x{h} but not {}x{}: {cause}",
+                config.codec, config.width, config.height
+            )),
+            _ => cause,
+        }
+    }
+
     fn configure(
         config: &VideoEncoderConfig,
         subtype: windows::core::GUID,
@@ -71,7 +104,6 @@ impl VideoEncodeStep {
             fps,
             config.bitrate_bps,
         )?;
-        unsafe { transform.SetOutputType(0, &output, 0) }.map_err(|e| os("SetOutputType", e))?;
         let api: Option<ICodecAPI> = transform.cast().ok();
         if let Some(api) = &api {
             set_u32(
@@ -87,6 +119,9 @@ impl VideoEncodeStep {
                     set_u32(api, &CODECAPI_AVEncCommonMeanBitRate, config.bitrate_bps)?;
                 }
             }
+        }
+        unsafe { transform.SetOutputType(0, &output, 0) }.map_err(|e| os("SetOutputType", e))?;
+        if let Some(api) = &api {
             let gop = config.key_interval.unwrap_or(DEFAULT_GOP);
             let _ = try_u32(api, &CODECAPI_AVEncMPVGOPSize, gop);
             let _ = try_u32(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);

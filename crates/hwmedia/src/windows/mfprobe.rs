@@ -216,17 +216,19 @@ pub(crate) fn hardware_encoders(codec: &Codec) -> Vec<EncoderMft> {
     .collect()
 }
 
-pub(crate) fn encoder_largest(codec: &Codec, transform: &IMFTransform) -> Option<(u32, u32)> {
-    let subtype = video_subtype(codec)?;
+pub(crate) fn encoder_takes(codec: &Codec, transform: &IMFTransform, (w, h): (u32, u32)) -> bool {
     unlock_async(transform);
-    let mut best = None;
-    for (w, h) in SIZE_LADDER.iter().rev().copied() {
-        let Ok(t) = video_type(subtype, w, h, (30, 1), 8_000_000) else {
-            continue;
-        };
-        if unsafe { transform.SetOutputType(0, &t, 0) }.is_ok() {
-            best = Some((w, h));
+    video_subtype(codec)
+        .and_then(|subtype| video_type(subtype, w, h, (30, 1), 8_000_000).ok())
+        .is_some_and(|t| unsafe { transform.SetOutputType(0, &t, 0) }.is_ok())
+}
+
+pub(crate) fn encoder_largest(codec: &Codec, transform: &IMFTransform) -> Option<(u32, u32)> {
+    SIZE_LADDER.iter().rev().copied().fold(None, |best, size| {
+        if encoder_takes(codec, transform, size) {
+            Some(size)
+        } else {
+            best
         }
-    }
-    best
+    })
 }

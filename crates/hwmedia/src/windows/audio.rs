@@ -28,9 +28,14 @@ fn sample_rate_index(rate: u32) -> Option<u16> {
     .map(|i| i as u16)
 }
 
-fn default_asc(rate: u32, channels: u16) -> Option<Vec<u8>> {
+pub(crate) fn default_asc(rate: u32, channels: u16) -> Option<Vec<u8>> {
     let sfi = sample_rate_index(rate)?;
-    let value: u16 = (2 << 11) | (sfi << 7) | (channels << 3);
+    let layout = match channels {
+        1..=6 => channels,
+        8 => 7,
+        _ => return None,
+    };
+    let value: u16 = (2 << 11) | (sfi << 7) | (layout << 3);
     Some(value.to_be_bytes().to_vec())
 }
 
@@ -157,6 +162,18 @@ impl AacEncodeStep {
     }
 }
 
+pub(crate) fn decoder_input_type(
+    rate: u32,
+    channels: u16,
+    asc: &[u8],
+) -> Result<IMFMediaType, Error> {
+    let input = audio_type(&MFAudioFormat_AAC, rate, channels, 0)?;
+    let mut user = vec![0u8; HEAAC_INFO_LEN];
+    user.extend_from_slice(asc);
+    unsafe { input.SetBlob(&MF_MT_USER_DATA, &user) }.map_err(|e| os("user data", e))?;
+    Ok(input)
+}
+
 fn user_data_asc(ty: &IMFMediaType) -> Option<Vec<u8>> {
     let size = unsafe { ty.GetBlobSize(&MF_MT_USER_DATA) }.ok()? as usize;
     if size <= HEAAC_INFO_LEN {
@@ -241,31 +258,53 @@ impl AacDecodeStep {
             .ok_or_else(|| {
                 Error::invalid_config("no AudioSpecificConfig and no known sample rate")
             })?;
-        let input = audio_type(&MFAudioFormat_AAC, config.sample_rate, config.channels, 0)?;
-        let mut user = vec![0u8; HEAAC_INFO_LEN];
-        user.extend_from_slice(&asc);
-        unsafe { input.SetBlob(&MF_MT_USER_DATA, &user) }.map_err(|e| os("user data", e))?;
+        let input = decoder_input_type(config.sample_rate, config.channels, &asc)?;
         unsafe { t.SetInputType(0, &input, 0) }.map_err(|e| os("SetInputType", e))?;
-        let mut index = 0;
-        loop {
-            let ty = unsafe { t.GetOutputAvailableType(0, index) }
-                .map_err(|_| unsupported("the AAC decoder offers no 16 bit PCM output"))?;
-            index += 1;
-            if unsafe { ty.GetGUID(&MF_MT_SUBTYPE) }.ok() == Some(MFAudioFormat_PCM) {
-                unsafe { t.SetOutputType(0, &ty, 0) }.map_err(|e| os("SetOutputType", e))?;
-                break;
-            }
-        }
-        let mut transform = Transform::new(t, false)?;
-        transform.start()?;
-        Ok(Self {
-            transform,
+        let mut me = Self {
+            transform: Transform::new(t, false)?,
             sample_rate: config.sample_rate,
             channels: config.channels,
             base_pts: None,
             frames_out: 0,
             float_output,
-        })
+        };
+        me.choose_output_type()?;
+        me.transform.start()?;
+        Ok(me)
+    }
+
+    fn choose_output_type(&mut self) -> Result<(), Error> {
+        let t = &self.transform.t;
+        let mut index = 0;
+        let ty = loop {
+            let ty = unsafe { t.GetOutputAvailableType(0, index) }
+                .map_err(|_| unsupported("the AAC decoder offers no 16 bit PCM output"))?;
+            index += 1;
+            if unsafe { ty.GetGUID(&MF_MT_SUBTYPE) }.ok() == Some(MFAudioFormat_PCM) {
+                break ty;
+            }
+        };
+        unsafe { t.SetOutputType(0, &ty, 0) }.map_err(|e| os("SetOutputType", e))?;
+        let number = |key| unsafe { ty.GetUINT32(key) }.ok().filter(|v| *v != 0);
+        if let Some(rate) = number(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
+            self.sample_rate = rate;
+        }
+        if let Some(channels) = number(&MF_MT_AUDIO_NUM_CHANNELS) {
+            self.channels = channels as u16;
+        }
+        self.transform.refresh_stream_info()
+    }
+
+    fn pull(&mut self, out: &mut Vec<Event<AudioData>>) -> Result<(), Error> {
+        loop {
+            let mut samples = Vec::new();
+            let changed = self.transform.collect(&mut samples)?;
+            self.emit(samples, out)?;
+            if !changed {
+                return Ok(());
+            }
+            self.choose_output_type()?;
+        }
     }
 
     fn emit(
@@ -315,15 +354,19 @@ impl Step<Chunk, AudioData> for AacDecodeStep {
         let pushed = self.transform.push(&sample, &mut samples);
         self.emit(samples, out)?;
         pushed?;
-        let mut more = Vec::new();
-        self.transform.collect(&mut more)?;
-        self.emit(more, out)
+        self.pull(out)
     }
 
     fn drain(&mut self, out: &mut Vec<Event<AudioData>>) -> Result<(), Error> {
-        let mut samples = Vec::new();
-        self.transform.drain(&mut samples)?;
-        self.emit(samples, out)
+        loop {
+            let mut samples = Vec::new();
+            let changed = self.transform.drain(&mut samples)?;
+            self.emit(samples, out)?;
+            if !changed {
+                return Ok(());
+            }
+            self.choose_output_type()?;
+        }
     }
 
     fn reset(&mut self) -> Result<(), Error> {

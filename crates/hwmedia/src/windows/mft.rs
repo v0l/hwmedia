@@ -1,5 +1,5 @@
 use std::sync::mpsc::{channel, SendError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::Error;
@@ -162,6 +162,38 @@ impl std::ops::Deref for Activated {
 
 const LATE_WORK_GRACE: Duration = Duration::from_millis(500);
 
+static RETIRED: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn count_retired(change: impl FnOnce(&mut usize)) {
+    let mut count = RETIRED
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    change(&mut count);
+    RETIRED.1.notify_all();
+}
+
+pub(crate) fn wait_for_retired() -> bool {
+    let mut count = RETIRED
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let waited = *count > 0;
+    let deadline = Instant::now() + LATE_WORK_GRACE * 4;
+    while *count > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        count = RETIRED
+            .1
+            .wait_timeout(count, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+    waited
+}
+
 struct Retired(Instant, IMFTransform, IMFActivate);
 
 impl Drop for Retired {
@@ -189,6 +221,8 @@ fn retire(transform: IMFTransform, activate: IMFActivate) {
                     std::thread::sleep(
                         (retired.0 + LATE_WORK_GRACE).saturating_duration_since(Instant::now()),
                     );
+                    drop(retired);
+                    count_retired(|n| *n -= 1);
                 }
             })
             .ok()
@@ -197,7 +231,9 @@ fn retire(transform: IMFTransform, activate: IMFActivate) {
     let retired = Retired(Instant::now(), transform, activate);
     match reaper {
         Some(tx) => {
+            count_retired(|n| *n += 1);
             if let Err(SendError(unsent)) = tx.send(retired) {
+                count_retired(|n| *n -= 1);
                 std::mem::forget(unsent);
             }
         }

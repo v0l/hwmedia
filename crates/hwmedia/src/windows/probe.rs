@@ -5,24 +5,26 @@ use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVLowLatencyMode, ICodecAPI, MFAudioFormat_AAC,
-    MFAudioFormat_Float, MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER,
+    MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER,
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_ENUM_FLAG_SYNCMFT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
 };
 
+use crate::windows::audio::{decoder_input_type, default_asc};
 use crate::windows::codec_api::rate_control_value;
 use crate::windows::d3d::{adapters, open_gpu};
 use crate::windows::mfprobe::{
     decode_profiles, dxva_formats, dxva_largest, encoder_largest, find_decoder, hardware_encoders,
     software_decoder_exists, video_subtype,
 };
-use crate::windows::mft::{activate, audio_type, enumerate, friendly_name};
+use crate::windows::mft::{activate, enumerate, friendly_name};
 use crate::windows::wic;
 
 const VIDEO_CODECS: [Codec; 4] = [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9];
 const SAMPLE_RATES: [u32; 12] = [
     8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
 ];
+const AAC_CHANNELS: [u16; 7] = [1, 2, 3, 4, 5, 6, 8];
 
 pub(crate) struct Probed {
     pub capabilities: Capabilities,
@@ -230,12 +232,21 @@ fn audio_entries(entries: &mut Vec<CodecCaps>) {
             };
             let mut rates = Vec::new();
             let mut max_channels = 0u16;
-            let mut index = 0;
-            loop {
-                let ty = match direction {
-                    Direction::Decode => unsafe { transform.GetInputAvailableType(0, index) },
-                    Direction::Encode => unsafe { transform.GetOutputAvailableType(0, index) },
+            if direction == Direction::Decode {
+                let takes = |rate, channels| {
+                    default_asc(rate, channels)
+                        .and_then(|asc| decoder_input_type(rate, channels, &asc).ok())
+                        .is_some_and(|ty| unsafe { transform.SetInputType(0, &ty, 0) }.is_ok())
                 };
+                rates.extend(SAMPLE_RATES.into_iter().filter(|rate| takes(*rate, 2)));
+                max_channels = AAC_CHANNELS
+                    .into_iter()
+                    .rfind(|channels| rates.last().is_some_and(|rate| takes(*rate, *channels)))
+                    .unwrap_or(0);
+            }
+            let mut index = 0;
+            while direction == Direction::Encode {
+                let ty = unsafe { transform.GetOutputAvailableType(0, index) };
                 let Ok(ty) = ty else { break };
                 index += 1;
                 let rate = unsafe { ty.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }.unwrap_or(0);
@@ -245,13 +256,7 @@ fn audio_entries(entries: &mut Vec<CodecCaps>) {
                 }
                 max_channels = max_channels.max(ch);
             }
-            if direction == Direction::Decode && rates.is_empty() {
-                rates = SAMPLE_RATES.to_vec();
-                max_channels = 6;
-            }
             rates.sort_unstable();
-            let _ = MFAudioFormat_Float;
-            let _ = audio_type;
             if rates.is_empty() {
                 continue;
             }

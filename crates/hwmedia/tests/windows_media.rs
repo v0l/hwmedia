@@ -219,6 +219,124 @@ fn pixels(image: &ImageData) -> &[u8] {
 }
 
 #[test]
+fn every_offered_still_format_decodes_to_its_colour() {
+    let files: [(Codec, &[u8]); 3] = [
+        (Codec::Webp, include_bytes!("fixtures/flat.webp")),
+        (Codec::Avif, include_bytes!("fixtures/flat.avif")),
+        (Codec::Heic, include_bytes!("fixtures/flat.heic")),
+    ];
+    let caps = backend().capabilities();
+    for (codec, data) in files {
+        let offered = !caps
+            .find(Media::Image, Direction::Decode, &codec)
+            .is_empty();
+        let opened = backend().open_image_decoder(ImageDecoderConfig {
+            codec: codec.clone(),
+            allow_not_hardware: true,
+            ..Default::default()
+        });
+        if !offered {
+            let e = opened.err().expect("a format the probe does not offer");
+            assert_eq!(e.kind, ErrorKind::Unsupported, "{codec}: {e}");
+            continue;
+        }
+        let mut decoder = opened.unwrap_or_else(|e| panic!("{codec}: {e}"));
+        decoder.submit(Chunk::new(data.to_vec(), 0, true)).unwrap();
+        let out: Vec<ImageData> = collect(decoder.as_mut());
+        assert_eq!(out.len(), 1, "{codec}");
+        assert_eq!((out[0].width, out[0].height), (64, 48), "{codec}");
+        let pixel = &pixels(&out[0])[..4];
+        for (got, want) in pixel.iter().zip([0x32u8, 0x64, 0xc8, 0xff]) {
+            assert!(got.abs_diff(want) < 10, "{codec}: {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn aac_round_trips_at_every_offered_rate_and_channel_count() {
+    let b = backend();
+    let caps = b.capabilities();
+    let encode = caps.find(Media::Audio, Direction::Encode, &Codec::Aac);
+    let decode = caps.find(Media::Audio, Direction::Decode, &Codec::Aac);
+    for entry in &encode {
+        for &rate in &entry.sample_rates {
+            assert!(decode.iter().any(|d| d.sample_rates.contains(&rate)));
+            for channels in 1..=entry.max_channels {
+                let label = format!("{rate} Hz {channels} channels");
+                let config = AudioEncoderConfig {
+                    codec: Codec::Aac,
+                    sample_rate: rate,
+                    channels,
+                    bitrate_bps: 96_000 * u32::from(channels),
+                    allow_not_hardware: true,
+                };
+                let mut encoder = match b.open_audio_encoder(config) {
+                    Ok(encoder) => encoder,
+                    Err(e) => {
+                        assert_eq!(e.kind, ErrorKind::Unsupported, "{label}: {e}");
+                        println!("{label}: refused, {e}");
+                        continue;
+                    }
+                };
+                let mono = sine(rate as usize, rate);
+                let Samples::I16(tone) = &mono.samples else {
+                    unreachable!()
+                };
+                let inputs = tone
+                    .chunks(4096)
+                    .map(|piece| AudioData {
+                        channels,
+                        samples: Samples::I16(
+                            piece
+                                .iter()
+                                .flat_map(|s| std::iter::repeat_n(*s, usize::from(channels)))
+                                .collect(),
+                        ),
+                        ..mono.clone()
+                    })
+                    .collect();
+                let chunks: Vec<Chunk> = drive_all(encoder.as_mut(), inputs);
+                if decode.iter().all(|d| d.max_channels < channels) {
+                    println!("{label}: encoded, more channels than the decoder offers");
+                    continue;
+                }
+                let mut decoder = b
+                    .open_audio_decoder(AudioDecoderConfig {
+                        codec: Codec::Aac,
+                        sample_rate: rate,
+                        channels,
+                        side_data: chunks[0].side_data.clone(),
+                        sample_format: None,
+                        allow_not_hardware: true,
+                        object_audio: false,
+                    })
+                    .unwrap_or_else(|e| panic!("{label}: {e}"));
+                let pcm: Vec<AudioData> = drive_all(decoder.as_mut(), chunks);
+                let mut decoded = Vec::new();
+                for part in &pcm {
+                    assert_eq!(
+                        (part.sample_rate, part.channels),
+                        (rate, channels),
+                        "{label}"
+                    );
+                    let Samples::I16(v) = &part.samples else {
+                        panic!("{label}: format")
+                    };
+                    decoded.extend_from_slice(v);
+                }
+                let energy = |v: &[i16]| {
+                    v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64
+                };
+                let quarter = decoded.len() / 4;
+                let ratio = energy(&decoded[quarter..3 * quarter]) / energy(tone);
+                assert!((0.5..2.0).contains(&ratio), "{label}: energy ratio {ratio}");
+                println!("{label}: ok, energy ratio {ratio:.2}");
+            }
+        }
+    }
+}
+
+#[test]
 fn png_round_trip_is_exact() {
     let (a, b) = round_trip(Codec::Png);
     assert_eq!((b.width, b.height), (64, 48));

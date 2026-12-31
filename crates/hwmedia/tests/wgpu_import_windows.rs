@@ -27,6 +27,9 @@ use windows::Win32::Graphics::Dxgi::{
 #[path = "support/windows_hardware.rs"]
 mod windows_hardware;
 
+#[path = "support/streams.rs"]
+mod streams;
+
 const W: usize = 320;
 const H: usize = 240;
 
@@ -172,6 +175,10 @@ struct Gpu {
 }
 
 fn open(test: &str, want_luid: Option<u64>) -> Option<Gpu> {
+    open_with(test, want_luid, wgpu::Features::TEXTURE_FORMAT_NV12)
+}
+
+fn open_with(test: &str, want_luid: Option<u64>, features: wgpu::Features) -> Option<Gpu> {
     let (adapter, luid) = match windows_hardware::hardware_dx12(want_luid) {
         Ok(found) => found,
         Err(reason) => {
@@ -181,7 +188,7 @@ fn open(test: &str, want_luid: Option<u64>) -> Option<Gpu> {
     };
     println!("adapter {} luid {luid:#x}", adapter.get_info().name);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: wgpu::Features::TEXTURE_FORMAT_NV12,
+        required_features: features,
         ..Default::default()
     }))
     .expect("device");
@@ -418,14 +425,21 @@ fn key_chunk() -> Chunk {
 }
 
 fn decode_one(chunk: Chunk, output: OutputPreference) -> VideoFrame {
-    let mut decoder = hwmedia::windows::backend()
-        .open_video_decoder(VideoDecoderConfig {
+    decode_with(
+        VideoDecoderConfig {
             codec: Codec::H264,
             width: 640,
             height: 360,
             output,
             ..Default::default()
-        })
+        },
+        chunk,
+    )
+}
+
+fn decode_with(config: VideoDecoderConfig, chunk: Chunk) -> VideoFrame {
+    let mut decoder = hwmedia::windows::backend()
+        .open_video_decoder(config)
         .expect("open decoder");
     assert!(decoder.submit(chunk).is_ok());
     let id = decoder.flush().unwrap();
@@ -441,6 +455,70 @@ fn decode_one(chunk: Chunk, output: OutputPreference) -> VideoFrame {
     }
     decoder.close();
     frame.expect("a frame")
+}
+
+#[test]
+fn media_foundation_p010_frames_import_and_match_the_cpu_decode() {
+    let test = "media_foundation_p010_frames_import_and_match_the_cpu_decode";
+    let caps = hwmedia::windows::backend().capabilities();
+    for (codec, chunk) in [
+        (
+            Codec::Hevc,
+            streams::hevc_units(include_bytes!("fixtures/hevc_10.h265")).remove(0),
+        ),
+        (
+            Codec::Vp9,
+            streams::ivf_units(include_bytes!("fixtures/vp9_10.ivf")).remove(0),
+        ),
+    ] {
+        let offered = caps
+            .find(hwmedia::Media::Video, hwmedia::Direction::Decode, &codec)
+            .iter()
+            .any(|entry| entry.bit_depths.contains(&10));
+        if !offered {
+            println!("skipped {codec}: no 10 bit hardware decode here");
+            continue;
+        }
+        let Ok(luid) = windows_hardware::media_foundation(&codec) else {
+            continue;
+        };
+        let Some(Gpu { device, queue, .. }) = open_with(
+            test,
+            luid,
+            wgpu::Features::TEXTURE_FORMAT_P010 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+        ) else {
+            continue;
+        };
+        let config = |output| VideoDecoderConfig {
+            codec: codec.clone(),
+            width: 192,
+            height: 160,
+            bit_depth: 10,
+            output,
+            ..Default::default()
+        };
+        let cpu = decode_with(
+            config(OutputPreference::Cpu(PixelFormat::P010)),
+            chunk.clone(),
+        );
+        let native = decode_with(config(OutputPreference::Native), chunk);
+        let imported = import_to_wgpu(&device, &native).expect("import");
+        assert_eq!(imported.format, PixelFormat::P010, "{codec}");
+        let got: Vec<u8> = read_frame(&device, &queue, &imported)
+            .expect("read back")
+            .into_iter()
+            .flat_map(|plane| plane.data)
+            .collect();
+        let FrameData::Cpu { planes, .. } = cpu.data else {
+            panic!("cpu frame expected")
+        };
+        let want: Vec<u8> = planes.into_iter().flat_map(|plane| plane.data).collect();
+        assert!(
+            got == want,
+            "{codec}: imported pixels differ from the CPU decode"
+        );
+        println!("{codec} 10 bit: {} bytes match", got.len());
+    }
 }
 
 #[test]
