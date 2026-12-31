@@ -24,6 +24,7 @@ pub(crate) fn identity(device: &wgpu::Device) -> Option<crate::DeviceIdentity> {
 const NV12_VIDEO: u32 = 0x3432_3076;
 const NV12_FULL: u32 = 0x3432_3066;
 const P010_VIDEO: u32 = 0x7834_3230;
+const P210_VIDEO: u32 = 0x7834_3232;
 
 struct PlaneLayout {
     metal: MTLPixelFormat,
@@ -45,8 +46,12 @@ fn layouts(code: u32) -> Option<(PixelFormat, [PlaneLayout; 2])> {
                 },
             ],
         )),
-        P010_VIDEO => Some((
-            PixelFormat::P010,
+        P010_VIDEO | P210_VIDEO => Some((
+            if code == P210_VIDEO {
+                PixelFormat::P210
+            } else {
+                PixelFormat::P010
+            },
             [
                 PlaneLayout {
                     metal: MTLPixelFormat::R16Unorm,
@@ -82,7 +87,7 @@ pub(crate) fn import(
     let surface = unsafe { surface.as_ref() };
     let (format, layout) = layouts(surface.pixel_format()).ok_or_else(|| {
         unsupported(format!(
-            "IOSurface pixel format {:#x} has no Metal plane import, only NV12 and P010 do",
+            "IOSurface pixel format {:#x} has no Metal plane import, only NV12, P010 and P210 do",
             surface.pixel_format()
         ))
     })?;
@@ -90,7 +95,7 @@ pub(crate) fn import(
         return Err(unsupported("the IOSurface is not a two plane YUV surface"));
     }
     let needed = match format {
-        PixelFormat::P010 => wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+        PixelFormat::P010 | PixelFormat::P210 => wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
         _ => wgpu::Features::empty(),
     };
     if !device.features().contains(needed) {

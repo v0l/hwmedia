@@ -206,7 +206,11 @@ impl ConfigInfo for VideoDecoderConfig {
         within("width", self.width, entry.max_width)?;
         within("height", self.height, entry.max_height)?;
         profile_fits(self.profile, self.level, entry)?;
-        depth_chroma_fit(self.bit_depth, self.chroma, entry)?;
+        let chroma = match (&self.codec, self.chroma) {
+            (Codec::ProRes, ChromaFormat::Yuv420) => ChromaFormat::Yuv422,
+            (_, chroma) => chroma,
+        };
+        depth_chroma_fit(self.bit_depth, chroma, entry)?;
         if self.low_latency && !entry.low_latency {
             return Err(Error::unsupported(
                 crate::error::Layer::Capability,

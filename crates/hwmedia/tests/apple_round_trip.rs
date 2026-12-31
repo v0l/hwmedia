@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use hwmedia::apple::{backend, io_surface_handle, open_encoder_with_options, EncoderOptions};
 use hwmedia::{
-    Chunk, Codec, Direction, Event, FrameData, Instance, Media, NativeKind, OutputPreference,
-    Packaging, PixelFormat, Plane, RateControl, VideoDecoderConfig, VideoEncoderConfig,
-    VideoEncoderInput, VideoFrame,
+    Chunk, Codec, Direction, ErrorKind, Event, FrameData, Instance, Media, NativeKind,
+    OutputPreference, Packaging, PixelFormat, Plane, RateControl, SubmitError, VideoDecoderConfig,
+    VideoEncoderConfig, VideoEncoderInput, VideoFrame,
 };
 
 const W: u32 = 320;
@@ -460,7 +460,7 @@ fn prores_real_frames_decode_and_match_ffmpeg() {
             width: w as u32,
             height: h as u32,
             bit_depth: 10,
-            output: OutputPreference::Cpu(PixelFormat::P010),
+            output: OutputPreference::Cpu(PixelFormat::P210),
             ..Default::default()
         })
         .expect("open prores decoder");
@@ -471,6 +471,8 @@ fn prores_real_frames_decode_and_match_ffmpeg() {
     let frames = drain(dec.as_mut(), id);
     assert_eq!(frames.len(), 4);
     let mut worst = 0u32;
+    let mut worst_chroma = 0u32;
+    let mut total_chroma = 0u64;
     let mut total = 0u64;
     let mut count = 0u64;
     for (n, f) in frames.iter().enumerate() {
@@ -479,30 +481,78 @@ fn prores_real_frames_decode_and_match_ffmpeg() {
         let FrameData::Cpu { format, planes } = &f.data else {
             panic!("wanted CPU frame");
         };
-        assert_eq!(*format, PixelFormat::P010);
+        assert_eq!(*format, PixelFormat::P210);
         for y in 0..h {
             for x in 0..w {
-                let got = u16::from_le_bytes([
-                    planes[0].data[y * planes[0].stride + x * 2],
-                    planes[0].data[y * planes[0].stride + x * 2 + 1],
-                ]) >> 6;
-                let at = n * per_frame + (y * w + x) * 2;
-                let want = u16::from_le_bytes([reference[at], reference[at + 1]]);
-                let diff = u32::from(got.abs_diff(want));
-                worst = worst.max(diff);
-                total += u64::from(diff);
+                let sample = |plane: &Plane, x: usize| {
+                    u16::from_le_bytes([
+                        plane.data[y * plane.stride + x * 2],
+                        plane.data[y * plane.stride + x * 2 + 1],
+                    ]) >> 6
+                };
+                let reference_at = |index: usize| {
+                    let at = n * per_frame + index * 2;
+                    u16::from_le_bytes([reference[at], reference[at + 1]])
+                };
+                let luma = sample(&planes[0], x).abs_diff(reference_at(y * w + x));
+                let interleaved = sample(&planes[1], x);
+                let plane_start = w * h + (x % 2) * (w / 2 * h);
+                let chroma = interleaved.abs_diff(reference_at(plane_start + y * (w / 2) + x / 2));
+                worst = worst.max(u32::from(luma));
+                total += u64::from(luma);
+                worst_chroma = worst_chroma.max(u32::from(chroma));
+                total_chroma += u64::from(chroma);
                 count += 1;
             }
         }
     }
     println!(
-        "prores luma vs ffmpeg: worst {worst} mean {:.4}",
-        total as f64 / count as f64
+        "prores vs ffmpeg: luma worst {worst} mean {:.4}, chroma worst {worst_chroma} mean {:.4}",
+        total as f64 / count as f64,
+        total_chroma as f64 / count as f64
     );
-    assert!(worst <= PRORES_LUMA_TOLERANCE, "worst luma diff {worst}");
+    assert!(worst <= PRORES_TOLERANCE, "worst luma diff {worst}");
+    assert!(
+        worst_chroma <= PRORES_CHROMA_TOLERANCE,
+        "worst chroma diff {worst_chroma}"
+    );
 }
 
-const PRORES_LUMA_TOLERANCE: u32 = 1;
+const PRORES_TOLERANCE: u32 = 1;
+const PRORES_CHROMA_TOLERANCE: u32 = 4;
+
+#[test]
+fn streams_with_chroma_the_decoder_cannot_deliver_are_unsupported() {
+    let ivf = |data: &'static [u8]| &data[32 + 12..];
+    let cases: [(Codec, &[u8]); 5] = [
+        (Codec::H264, include_bytes!("fixtures/h264_422.h264")),
+        (Codec::Hevc, include_bytes!("fixtures/hevc_422.h265")),
+        (Codec::Hevc, include_bytes!("fixtures/hevc_444.h265")),
+        (Codec::Av1, ivf(include_bytes!("fixtures/av1_444.ivf"))),
+        (Codec::ProRes, include_bytes!("fixtures/prores_4444.prores")),
+    ];
+    for (codec, data) in cases {
+        if !available_decode(&codec) {
+            println!("skipped: no hardware {codec} decode");
+            continue;
+        }
+        let mut dec = backend()
+            .open_video_decoder(VideoDecoderConfig {
+                codec: codec.clone(),
+                width: 160,
+                height: 96,
+                packaging: Packaging::AnnexB,
+                ..Default::default()
+            })
+            .expect("open decoder");
+        let refused = match dec.submit(Chunk::new(data.to_vec(), 0, true)) {
+            Err(SubmitError::Failed(error, _)) => error,
+            _ => panic!("{codec} chunk was not refused"),
+        };
+        assert_eq!(refused.kind, ErrorKind::Unsupported, "{codec}: {refused}");
+        println!("{refused}");
+    }
+}
 
 fn available_decode(codec: &Codec) -> bool {
     !backend()

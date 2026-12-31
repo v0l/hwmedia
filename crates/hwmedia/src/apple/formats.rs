@@ -95,7 +95,7 @@ pub fn decoder_trials(codec: &Codec) -> DecoderTrials {
         Codec::Hevc | Codec::Av1 | Codec::ProRes => vec![8, 10],
         _ => vec![8],
     };
-    out.chroma_formats = vec![crate::ChromaFormat::Yuv420];
+    out.chroma_formats = vec![crate::parse::stream_format::decoded_chroma(codec)];
     out.profiles = decoder_profiles(codec);
     if codec == &Codec::H264 {
         add_h264_high_10(&mut out);

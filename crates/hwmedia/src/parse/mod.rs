@@ -1,4 +1,3 @@
-#[cfg(all(target_os = "linux", any(feature = "wgpu", feature = "vaapi")))]
 pub mod av1;
 #[cfg(all(target_os = "linux", any(feature = "wgpu", feature = "vaapi")))]
 pub mod av1_stream;
