@@ -21,6 +21,25 @@ fn vaapi_only_machine_works_without_nvidia() {
 }
 
 #[test]
+fn every_backend_offers_only_the_media_it_is_probed_for() {
+    for entry in LinuxBackend::probe().capabilities().entries {
+        let declared = match entry.provider.as_str() {
+            "nvidia" => hwmedia::NVIDIA_MEDIA,
+            "vaapi" => hwmedia::VAAPI_MEDIA,
+            "v4l2" => hwmedia::V4L2_MEDIA,
+            "webos" => hwmedia::WEBOS_MEDIA,
+            other => panic!("{other} declares no media"),
+        };
+        assert!(
+            declared.contains(&entry.media),
+            "{} offers {:?} and does not declare it",
+            entry.provider,
+            entry.media
+        );
+    }
+}
+
+#[test]
 fn merged_parts_have_no_duplicate_entries() {
     let one = hwmedia::VaapiBackend::probe();
     let alone = one.capabilities().entries.len();

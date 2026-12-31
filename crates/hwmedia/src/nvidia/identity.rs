@@ -6,7 +6,11 @@ use cudarc::driver::CudaContext;
 
 pub(crate) fn visible_buses() -> Vec<Option<String>> {
     use cudarc::driver::sys::{cuDeviceGet, cuDeviceGetCount, cuInit};
-    if unsafe { cuInit(0) } != CUresult::CUDA_SUCCESS {
+    let started = {
+        let _starting = crate::gpu_guard::driver_start_lock();
+        unsafe { cuInit(0) }
+    };
+    if started != CUresult::CUDA_SUCCESS {
         return Vec::new();
     }
     let mut count = 0;
