@@ -136,8 +136,7 @@ fn offered(
             if direction == Direction::Encode && !matches!(codec, Codec::Jpeg | Codec::Png) {
                 continue;
             }
-            let works =
-                direction == Direction::Encode || canary(&codec).is_none_or(&decodes);
+            let works = direction == Direction::Encode || canary(&codec).is_none_or(&decodes);
             if list.iter().any(|m| m.contains(mime)) && works {
                 let mut caps = CodecCaps::new(
                     Media::Image,
@@ -180,9 +179,7 @@ impl ImageDecodeStep {
 
 fn decode_still(factory: &IWICImagingFactory, input: &[u8]) -> Result<ImageData, Error> {
     unsafe {
-        let stream = factory
-            .CreateStream()
-            .map_err(|e| os("CreateStream", e))?;
+        let stream = factory.CreateStream().map_err(|e| os("CreateStream", e))?;
         stream
             .InitializeFromMemory(input)
             .map_err(|e| os("InitializeFromMemory", e))?;
