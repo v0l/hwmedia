@@ -36,12 +36,12 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
         hwmedia::backend()
     }
 
-    #[cfg(feature = "nvidia")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
     fn nvidia() -> Result<std::sync::Arc<dyn Backend>, Failure> {
         Ok(std::sync::Arc::new(hwmedia::NvidiaBackend::probe()?))
     }
 
-    #[cfg(not(feature = "nvidia"))]
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia")))]
     fn nvidia() -> Result<std::sync::Arc<dyn Backend>, Failure> {
         Err(Failure::Usage)
     }
