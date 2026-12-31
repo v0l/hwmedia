@@ -207,6 +207,37 @@ fn check(codec: Codec) {
 }
 
 #[test]
+fn encoders_dropped_with_a_frame_in_flight_do_not_crash() {
+    if !has_hardware(
+        "encoders_dropped_with_a_frame_in_flight_do_not_crash",
+        &Codec::H264,
+    ) {
+        return;
+    }
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let backend = hwmedia::windows::backend();
+                for _ in 0..40 {
+                    let Ok(mut encoder) = backend.open_video_encoder(encoder_config(Codec::H264))
+                    else {
+                        continue;
+                    };
+                    let _ = encoder.submit(VideoEncoderInput {
+                        frame: frame(0),
+                        key_frame: true,
+                    });
+                    let _ = encoder.poll();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("encoder thread");
+    }
+}
+
+#[test]
 fn windows_h264_conformance() {
     check(Codec::H264);
 }

@@ -4,7 +4,7 @@ use crate::{
 };
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSample, IMFTransform, MFAudioFormat_AAC, MFAudioFormat_PCM, MFMediaType_Audio,
+    IMFMediaType, IMFSample, MFAudioFormat_AAC, MFAudioFormat_PCM, MFMediaType_Audio,
     MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MF_MT_USER_DATA,
@@ -12,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
 
 use crate::windows::com::os;
 use crate::windows::drive::{unsupported, Step};
-use crate::windows::mft::{activate, audio_type, enumerate};
+use crate::windows::mft::{activate, audio_type, enumerate, Activated};
 use crate::windows::mftrun::Transform;
 use crate::windows::samples::{make_sample, sample_bytes};
 
@@ -38,7 +38,7 @@ fn first_transform(
     category: GUID,
     input: Option<GUID>,
     output: Option<GUID>,
-) -> Result<IMFTransform, Error> {
+) -> Result<Activated, Error> {
     let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
     let list = enumerate(
         category,

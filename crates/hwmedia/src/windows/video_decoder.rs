@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use crate::{
-    Chunk, ColorSpace, Error, Event, FrameData, Layer, NativeFrame, NativeKind, OutputFormat,
-    OutputPreference, Packaging, PixelFormat, Plane, SideData, VideoDecoderConfig, VideoFrame,
+    Chunk, Codec, ColorSpace, Error, Event, FrameData, Layer, NativeFrame, NativeKind,
+    OutputFormat, OutputPreference, Packaging, PixelFormat, Plane, SideData, VideoDecoderConfig,
+    VideoFrame,
 };
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -15,8 +16,8 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFDXGIBuffer, IMFSample, MFVideoFormat_NV12, MFVideoFormat_P010, MF_MT_FRAME_SIZE,
-    MF_MT_SUBTYPE,
+    eAVEncH265VProfile_Main_420_10, IMFDXGIBuffer, IMFSample, MFVideoFormat_NV12,
+    MFVideoFormat_P010, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_MT_VIDEO_PROFILE,
 };
 
 use crate::windows::com::{get_size, os};
@@ -36,6 +37,8 @@ pub(crate) struct VideoDecodeStep {
     parameter_sets: Vec<u8>,
     need_sets: bool,
     ten_bit: bool,
+    codec: Codec,
+    refused: Option<Error>,
     size: (u32, u32),
     checked_hardware: bool,
     staging: Option<(ID3D11Texture2D, u32, u32, i32)>,
@@ -72,6 +75,15 @@ impl VideoDecodeStep {
             return Err(Error::no_hardware("the decoder refused the D3D11 device"));
         }
         let input = video_type(subtype, config.width, config.height, (0, 1), 0)?;
+        if ten_bit && config.codec == Codec::Hevc {
+            unsafe {
+                input.SetUINT32(
+                    &MF_MT_VIDEO_PROFILE,
+                    eAVEncH265VProfile_Main_420_10.0 as u32,
+                )
+            }
+            .map_err(|e| os("video profile", e))?;
+        }
         unsafe { transform.SetInputType(0, &input, 0) }.map_err(|e| os("SetInputType", e))?;
         if let Ok(api) = transform.cast::<windows::Win32::Media::MediaFoundation::ICodecAPI>() {
             let _ = crate::windows::codec_api::try_u32(
@@ -94,6 +106,8 @@ impl VideoDecodeStep {
             parameter_sets: parameter_sets(&config.side_data),
             need_sets: true,
             ten_bit,
+            codec: config.codec.clone(),
+            refused: None,
             size: (config.width, config.height),
             checked_hardware: false,
             staging: None,
@@ -375,6 +389,17 @@ impl Step<Chunk, VideoFrame> for VideoDecodeStep {
             data = joined;
         }
         self.need_sets = false;
+        if input.key {
+            let opened_depth = if self.ten_bit { 10 } else { 8 };
+            if let Some(verdict) =
+                crate::parse::stream_format::check_stream(&self.codec, opened_depth, &data)
+            {
+                self.refused = verdict.err();
+            }
+        }
+        if let Some(e) = &self.refused {
+            return Err(e.clone());
+        }
         let sample = make_sample(
             &data,
             input.pts_us.saturating_mul(10),

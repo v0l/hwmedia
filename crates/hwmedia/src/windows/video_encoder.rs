@@ -60,7 +60,7 @@ impl VideoEncodeStep {
     fn configure(
         config: &VideoEncoderConfig,
         subtype: windows::core::GUID,
-        transform: windows::Win32::Media::MediaFoundation::IMFTransform,
+        transform: crate::windows::mft::Activated,
     ) -> Result<Self, Error> {
         let asynchronous = unlock_async(&transform);
         let fps = (config.frame_rate_num, config.frame_rate_den);

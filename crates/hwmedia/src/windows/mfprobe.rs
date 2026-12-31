@@ -17,7 +17,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 
 use crate::windows::d3d::Gpu;
-use crate::windows::mft::{activate, enumerate, friendly_name, video_type};
+use crate::windows::mft::{activate, enumerate, friendly_name, video_type, Activated};
 
 pub(crate) const SIZE_LADDER: [(u32, u32); 7] = [
     (8192, 8192),
@@ -108,7 +108,7 @@ fn hardware_flags() -> MFT_ENUM_FLAG {
 }
 
 pub(crate) struct DecoderMft {
-    pub transform: IMFTransform,
+    pub transform: Activated,
     pub name: String,
     pub flagged_hardware: bool,
 }

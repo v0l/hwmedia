@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 use crate::Error;
 use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaEventGenerator, IMFSample, IMFTransform, METransformDrainComplete,
-    METransformHaveOutput, METransformNeedInput, MFCreateMemoryBuffer, MFCreateSample,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    IMFMediaEventGenerator, IMFSample, METransformDrainComplete, METransformHaveOutput,
+    METransformNeedInput, MFCreateMemoryBuffer, MFCreateSample, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MF_EVENT_FLAG_NO_WAIT, MF_E_NOTACCEPTING, MF_E_NO_EVENTS_AVAILABLE,
@@ -14,6 +14,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 
 use crate::windows::com::os;
+use crate::windows::mft::Activated;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(8);
 const WAIT_STEP: Duration = Duration::from_millis(1);
@@ -25,7 +26,7 @@ pub(crate) enum Pull {
 }
 
 pub(crate) struct Transform {
-    pub t: IMFTransform,
+    pub t: Activated,
     events: Option<IMFMediaEventGenerator>,
     need_input: u32,
     drained: bool,
@@ -36,7 +37,7 @@ pub(crate) struct Transform {
 unsafe impl Send for Transform {}
 
 impl Transform {
-    pub(crate) fn new(t: IMFTransform, asynchronous: bool) -> Result<Self, Error> {
+    pub(crate) fn new(t: Activated, asynchronous: bool) -> Result<Self, Error> {
         let events = if asynchronous {
             Some(
                 t.cast::<IMFMediaEventGenerator>()

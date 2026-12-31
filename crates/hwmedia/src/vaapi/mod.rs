@@ -10,11 +10,9 @@ mod probe;
 mod queue;
 mod structs;
 mod va;
-mod vp9;
 mod vp9_decoder;
-mod vp9_quant;
 
-use crate::parse::{bits, h264, hevc};
+use crate::parse::{bits, h264, hevc, vp9};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 

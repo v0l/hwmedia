@@ -1,10 +1,14 @@
+use std::sync::mpsc::{channel, SendError, Sender};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
 use crate::Error;
 use windows::core::{Interface, GUID};
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFAttributes, IMFMediaType, IMFTransform, MFCreateMediaType, MFMediaType_Video,
-    MFTEnumEx, MFVideoInterlace_Progressive, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    IMFActivate, IMFAttributes, IMFMediaType, IMFShutdown, IMFTransform, MFCreateMediaType,
+    MFMediaType_Video, MFTEnumEx, MFVideoInterlace_Progressive, MFT_ENUM_FLAG,
+    MFT_REGISTER_TYPE_INFO, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -146,10 +150,75 @@ pub(crate) fn audio_type(
     }
 }
 
-pub(crate) fn activate(activate: &IMFActivate) -> Result<IMFTransform, Error> {
+pub(crate) struct Activated(Option<(IMFTransform, IMFActivate)>, IMFTransform);
+
+impl std::ops::Deref for Activated {
+    type Target = IMFTransform;
+
+    fn deref(&self) -> &IMFTransform {
+        &self.1
+    }
+}
+
+const LATE_WORK_GRACE: Duration = Duration::from_millis(500);
+
+struct Retired(Instant, IMFTransform, IMFActivate);
+
+impl Drop for Retired {
+    fn drop(&mut self) {
+        unsafe {
+            if let Ok(shutdown) = self.1.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
+            let _ = self.2.ShutdownObject();
+        }
+    }
+}
+
+unsafe impl Send for Retired {}
+
+fn retire(transform: IMFTransform, activate: IMFActivate) {
+    static REAPER: OnceLock<Option<Sender<Retired>>> = OnceLock::new();
+    let reaper = REAPER.get_or_init(|| {
+        let (tx, rx) = channel::<Retired>();
+        std::thread::Builder::new()
+            .name("hwmedia-mft-reaper".into())
+            .spawn(move || {
+                let _ = crate::windows::com::init();
+                for retired in rx {
+                    std::thread::sleep(
+                        (retired.0 + LATE_WORK_GRACE).saturating_duration_since(Instant::now()),
+                    );
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    let retired = Retired(Instant::now(), transform, activate);
+    match reaper {
+        Some(tx) => {
+            if let Err(SendError(unsent)) = tx.send(retired) {
+                std::mem::forget(unsent);
+            }
+        }
+        None => std::mem::forget(retired),
+    }
+}
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        let Some((transform, activate)) = self.0.take() else {
+            return;
+        };
+        retire(transform, activate);
+    }
+}
+
+pub(crate) fn activate(activate: &IMFActivate) -> Result<Activated, Error> {
     unsafe {
         activate
             .ActivateObject::<IMFTransform>()
+            .map(|t| Activated(Some((t.clone(), activate.clone())), t))
             .map_err(|e| os("ActivateObject", e))
     }
 }

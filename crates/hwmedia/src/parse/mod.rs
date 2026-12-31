@@ -7,3 +7,7 @@ pub mod h264;
 pub mod hevc;
 pub mod hevc_dpb;
 pub mod hevc_stream;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod stream_format;
+pub mod vp9;
+pub mod vp9_quant;

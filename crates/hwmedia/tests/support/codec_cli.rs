@@ -1,0 +1,274 @@
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+use hwmedia::{
+    Backend, Chunk, Codec, Error, ErrorKind, Event, FrameData, Instance, OutputPreference,
+    PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoEncoderConfig, VideoEncoderInput,
+    VideoFrame,
+};
+
+#[path = "streams.rs"]
+mod streams;
+
+const USAGE: &str = "decode h264|hevc|vp9|av1 WIDTH HEIGHT nv12|p010|native INPUT [OUTPUT.yuv]
+encode h264|hevc|vp9|av1 WIDTH HEIGHT INPUT.nv12 OUTPUT
+h264 and hevc input is Annex B with access unit delimiters, vp9 and av1 input is IVF";
+
+const STALL: Duration = Duration::from_secs(10);
+
+pub enum Failure {
+    Usage,
+    Codec(Error),
+    Io(std::io::Error),
+}
+
+impl From<Error> for Failure {
+    fn from(e: Error) -> Self {
+        Failure::Codec(e)
+    }
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(e: std::io::Error) -> Self {
+        Failure::Io(e)
+    }
+}
+
+pub fn main(name: &str, status: impl std::fmt::Display, backend: &dyn Backend) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!("{status}");
+    let code = match run(backend, &args) {
+        Ok(()) => 0,
+        Err(Failure::Usage) => {
+            eprintln!("usage: {name}, or {name} with one of\n{USAGE}");
+            64
+        }
+        Err(Failure::Codec(e)) => {
+            eprintln!("{e}");
+            if e.kind == ErrorKind::Unsupported {
+                2
+            } else {
+                1
+            }
+        }
+        Err(Failure::Io(e)) => {
+            eprintln!("{e}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(backend: &dyn Backend, args: &[&str]) -> Result<(), Failure> {
+    match args {
+        [] => {
+            probe(backend);
+            Ok(())
+        }
+        ["decode", codec, width, height, delivery, input, output @ ..] if output.len() <= 1 => {
+            let codec = parse_codec(codec)?;
+            let config = VideoDecoderConfig {
+                codec,
+                bit_depth: if *delivery == "p010" { 10 } else { 0 },
+                width: number(width)?,
+                height: number(height)?,
+                output: match *delivery {
+                    "nv12" => OutputPreference::Cpu(PixelFormat::Nv12),
+                    "p010" => OutputPreference::Cpu(PixelFormat::P010),
+                    "native" => OutputPreference::Native,
+                    _ => return Err(Failure::Usage),
+                },
+                ..Default::default()
+            };
+            decode(backend, config, input, output.first().copied())
+        }
+        ["encode", codec, width, height, input, output] => {
+            let config = VideoEncoderConfig {
+                codec: parse_codec(codec)?,
+                width: number(width)?,
+                height: number(height)?,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                bitrate_bps: number(width)?
+                    .saturating_mul(number(height)?)
+                    .saturating_mul(6),
+                ..Default::default()
+            };
+            encode(backend, config, input, output)
+        }
+        _ => Err(Failure::Usage),
+    }
+}
+
+fn number(text: &str) -> Result<u32, Failure> {
+    text.parse().map_err(|_| Failure::Usage)
+}
+
+fn parse_codec(text: &str) -> Result<Codec, Failure> {
+    match text {
+        "h264" => Ok(Codec::H264),
+        "hevc" => Ok(Codec::Hevc),
+        "vp9" => Ok(Codec::Vp9),
+        "av1" => Ok(Codec::Av1),
+        _ => Err(Failure::Usage),
+    }
+}
+
+fn probe(backend: &dyn Backend) {
+    let capabilities = backend.capabilities();
+    print!("{}", capabilities.table());
+    for e in capabilities.entries {
+        let profiles: Vec<u32> = e.profiles.iter().map(|p| p.profile).collect();
+        println!(
+                "{:?} {}: profiles {profiles:?} depths {:?} chroma {:?} native {:?} rate {:?} max {}x{}",
+                e.direction,
+                e.codec.name(),
+                e.bit_depths,
+                e.chroma_formats,
+                e.native,
+                e.rate_control,
+                e.max_width,
+                e.max_height
+            );
+    }
+}
+
+fn pump<I, O>(
+    instance: &mut dyn Instance<Input = I, Output = O>,
+    inputs: impl Iterator<Item = Result<I, Failure>>,
+    mut output: impl FnMut(O) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let mut flushed = None;
+    let mut moved = Instant::now();
+    let mut inputs = inputs.peekable();
+    let mut held: Option<I> = None;
+    loop {
+        if held.is_none() {
+            held = inputs.next().transpose()?;
+        }
+        match held.take() {
+            Some(input) => match instance.submit(input) {
+                Ok(()) => moved = Instant::now(),
+                Err(SubmitError::Full(back)) => held = Some(back),
+                Err(SubmitError::Failed(e, _)) => return Err(e.into()),
+            },
+            None if flushed.is_none() => flushed = Some(instance.flush()?),
+            None => {}
+        }
+        while let Some(event) = instance.poll() {
+            moved = Instant::now();
+            match event {
+                Event::Output(o) => output(o)?,
+                Event::Flushed(id) if Some(id) == flushed => return Ok(()),
+                Event::Error(e) => return Err(e.into()),
+                _ => {}
+            }
+        }
+        if moved.elapsed() > STALL {
+            return Err(std::io::Error::other("no progress for 10 s").into());
+        }
+        if held.is_some() || flushed.is_some() {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
+
+fn access_units(codec: &Codec, data: &[u8]) -> Vec<Chunk> {
+    match codec {
+        Codec::H264 => streams::annex_b_units(data, |h| h & 0x1f == 9, 1),
+        Codec::Hevc => streams::annex_b_units(data, |h| (h >> 1) & 0x3f == 35, 2),
+        _ => streams::ivf_units(data),
+    }
+}
+
+fn decode(
+    backend: &dyn Backend,
+    config: VideoDecoderConfig,
+    input: &str,
+    path: Option<&str>,
+) -> Result<(), Failure> {
+    let chunks = access_units(&config.codec, &std::fs::read(input)?);
+    let submitted = chunks.len();
+    let mut decoder = backend.open_video_decoder(config)?;
+    let mut file = path.map(std::fs::File::create).transpose()?;
+    let mut frames = 0;
+    let mut shape = String::new();
+    let started = Instant::now();
+    pump(&mut *decoder, chunks.into_iter().map(Ok), |frame| {
+        frames += 1;
+        shape = format!("{}x{} ", frame.width, frame.height);
+        match &frame.data {
+            FrameData::Cpu { format, planes } => {
+                shape += &format!("{format:?}");
+                if let Some(file) = &mut file {
+                    for plane in planes {
+                        file.write_all(&plane.data)?;
+                    }
+                }
+            }
+            FrameData::Native(n) => {
+                shape += &format!(
+                    "{:?} fourcc {} modifier {:#x} planes {}",
+                    n.kind,
+                    String::from_utf8_lossy(&n.drm_fourcc.to_le_bytes()),
+                    n.drm_modifier,
+                    n.dma_planes.len()
+                );
+            }
+        }
+        Ok(())
+    })?;
+    println!(
+        "decoded {frames} frames from {submitted} chunks, {shape}, in {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+fn encode(
+    backend: &dyn Backend,
+    config: VideoEncoderConfig,
+    input: &str,
+    output: &str,
+) -> Result<(), Failure> {
+    let (width, height) = (config.width, config.height);
+    let raw = std::fs::read(input)?;
+    let luma = width as usize * height as usize;
+    let size = luma + width.div_ceil(2) as usize * 2 * height.div_ceil(2) as usize;
+    let mut encoder = backend.open_video_encoder(config)?;
+    let mut file = std::fs::File::create(output)?;
+    let (mut chunks, mut bytes) = (0, 0);
+    let started = Instant::now();
+    let frames = raw.chunks_exact(size.max(1)).enumerate().map(|(n, data)| {
+        Ok(VideoEncoderInput {
+            frame: VideoFrame {
+                width,
+                height,
+                pts_us: n as i64 * streams::FRAME_US,
+                duration_us: None,
+                color: Default::default(),
+                hdr: None,
+                data: FrameData::Cpu {
+                    format: PixelFormat::Nv12,
+                    planes: vec![Plane {
+                        data: data.to_vec(),
+                        stride: width as usize,
+                    }],
+                },
+            },
+            key_frame: n == 0,
+        })
+    });
+    pump(&mut *encoder, frames, |chunk: Chunk| {
+        chunks += 1;
+        bytes += chunk.data.len();
+        file.write_all(&chunk.data)?;
+        Ok(())
+    })?;
+    println!(
+        "encoded {chunks} chunks, {bytes} bytes, in {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}

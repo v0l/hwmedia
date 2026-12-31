@@ -2,50 +2,14 @@
 
 use hwmedia::v4l2::V4l2Backend;
 use hwmedia::{
-    Backend, Chunk, Codec, Event, FrameData, OutputPreference, SubmitError, VideoDecoderConfig,
+    Backend, Codec, Event, FrameData, OutputPreference, SubmitError, VideoDecoderConfig,
 };
 
 const STREAM: &[u8] = include_bytes!("fixtures/hevc_b.h265");
 const REFERENCE: &[u8] = include_bytes!("fixtures/hevc_b.nv12");
 
-fn access_units() -> Vec<Chunk> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= STREAM.len() {
-        if STREAM[i..i + 3] == [0, 0, 1] {
-            starts.push(i);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let mut units: Vec<(Vec<u8>, bool)> = Vec::new();
-    let mut current: Vec<u8> = Vec::new();
-    let (mut key, mut has_slice) = (false, false);
-    for (n, &s) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(STREAM.len());
-        let nal = &STREAM[s + 3..end];
-        let kind = (nal[0] >> 1) & 0x3f;
-        let is_slice = kind <= 21;
-        if has_slice && ((is_slice && nal[2] & 0x80 != 0) || (32..=40).contains(&kind)) {
-            units.push((std::mem::take(&mut current), key));
-            has_slice = false;
-            key = false;
-        }
-        if is_slice {
-            has_slice = true;
-            key |= (16..=21).contains(&kind);
-        }
-        current.extend_from_slice(&[0, 0, 0, 1]);
-        current.extend_from_slice(nal);
-    }
-    units.push((current, key));
-    units
-        .into_iter()
-        .enumerate()
-        .map(|(n, (d, k))| Chunk::new(d, n as i64 * 40_000, k))
-        .collect()
-}
+#[path = "support/streams.rs"]
+mod streams;
 
 #[test]
 fn the_stateless_hevc_decoder_matches_the_reference_decode_bit_for_bit() {
@@ -79,7 +43,7 @@ fn the_stateless_hevc_decoder_matches_the_reference_decode_bit_for_bit() {
             }
         }
     };
-    for chunk in access_units() {
+    for chunk in streams::hevc_units(STREAM) {
         let mut c = chunk;
         loop {
             match decoder.submit(c) {
