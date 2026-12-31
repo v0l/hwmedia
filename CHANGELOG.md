@@ -6,10 +6,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
-- The `linux_probe` example also decodes and encodes files through VA-API. It lives in the repository only.
+- The `linux_probe` and `windows_caps` examples also decode and encode files through VA-API and Media Foundation. They live in the repository only.
 
 ### Fixed
 
+- Media Foundation decodes 10 bit HEVC. It was listed, but every open was refused.
+- Media Foundation encoders apply the rate control mode and bitrate. CBR, VBR and constant quality all gave the same output before.
+- Dropping an NVIDIA Media Foundation encoder keeps it alive briefly for its late work items, which crashed the process now and then.
+- Media Foundation answers `Unsupported` for a stream that is not 4:2:0 or not of the opened bit depth, which hung the decoder, and for an encode size the hardware refuses.
+- The AAC decoder on Windows lists every sample rate it takes, not only 48 kHz, and follows a format change in the stream.
 - VA-API answers `Unsupported`, not a platform error, for a size, profile or format the driver refuses, such as a tiny encode on Intel.
 - Opening an NVIDIA decoder or encoder no longer measures the instance limit, which hung concurrent opens for minutes. The driver's own refusal is reported as `ResourceLimit`. `NvidiaBackend::limits` still measures when asked.
 
