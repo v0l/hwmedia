@@ -52,6 +52,8 @@ pub struct ProbedConfig {
     pub entrypoint: i32,
     pub rt_formats: u32,
     pub rate_control: u32,
+    pub min_width: u32,
+    pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
     pub dmabuf_formats: u32,
@@ -192,6 +194,7 @@ pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
         let position = entries
             .iter()
             .position(|e| e.codec == codec && e.direction == direction && e.native == native);
+        let first = position.is_none();
         let entry = match position {
             Some(i) => &mut entries[i],
             None => {
@@ -202,6 +205,7 @@ pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
                 entries.last_mut().expect("just pushed")
             }
         };
+        entry.include_minimum(first, (config.min_width, config.min_height));
         entry.max_width = entry.max_width.max(config.max_width);
         entry.max_height = entry.max_height.max(config.max_height);
         if let Some(profile) = native_profile(config.va_profile) {

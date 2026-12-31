@@ -10,6 +10,8 @@ pub struct CodecInfo {
     pub hardware: bool,
     pub tunneled: bool,
     pub secure: bool,
+    pub min_width: u32,
+    pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
     pub max_frame_rate: u32,
@@ -58,8 +60,15 @@ fn parse_profile_line(line: &str) -> Option<(String, u32, u32)> {
     Some((name, id, level))
 }
 
+fn parse_range_min(value: &str) -> Option<(u32, u32)> {
+    parse_size(value.split_once('-')?.0)
+}
+
 fn parse_range_max(value: &str) -> Option<(u32, u32)> {
-    let upper = value.rsplit('-').next()?;
+    parse_size(value.rsplit('-').next()?)
+}
+
+fn parse_size(upper: &str) -> Option<(u32, u32)> {
     match upper.split_once('x') {
         Some((w, h)) => Some((w.trim().parse().ok()?, h.trim().parse().ok()?)),
         None => Some((upper.trim().parse().ok()?, 0)),
@@ -72,6 +81,10 @@ fn apply_detail(info: &mut CodecInfo, key: &str, value: &str) {
         "feature-tunneled-playback" => info.tunneled = value == "1",
         "feature-secure-playback" => info.secure |= value == "1",
         "size-range" => {
+            if let Some((w, h)) = parse_range_min(value) {
+                info.min_width = w;
+                info.min_height = h;
+            }
             if let Some((w, h)) = parse_range_max(value) {
                 info.max_width = w;
                 info.max_height = h;
@@ -270,6 +283,7 @@ pub fn capabilities_from_infos(infos: &[CodecInfo]) -> Capabilities {
             caps.entries.len() - 1
         });
         let entry = &mut caps.entries[index];
+        entry.include_minimum(existing.is_none(), (info.min_width, info.min_height));
         entry.max_width = entry.max_width.max(info.max_width);
         entry.max_height = entry.max_height.max(info.max_height);
         entry.max_frame_rate = entry.max_frame_rate.max(info.max_frame_rate);
@@ -344,6 +358,18 @@ mod tests {
         assert_eq!(hevc.max_frame_rate, 60);
         let avc = entry(&caps, Codec::H264, Implementation::Hardware);
         assert_eq!((avc.max_width, avc.max_height), (4096, 2304));
+        for e in [hevc, avc] {
+            assert!(
+                e.min_width > 0 && e.min_width < e.max_width,
+                "{:?}",
+                e.codec
+            );
+            assert!(
+                e.min_height > 0 && e.min_height < e.max_height,
+                "{:?}",
+                e.codec
+            );
+        }
         assert_eq!(hevc.max_instances, 4);
     }
 

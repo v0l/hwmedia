@@ -206,6 +206,7 @@ mod tests {
         let probe = NodeProbe {
             output_formats: vec![format],
             capture_formats: vec![PIX_NV12],
+            min_sizes: HashMap::new(),
             max_sizes: HashMap::from([(format, size)]),
             ..NodeProbe::default()
         };

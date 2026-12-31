@@ -196,13 +196,15 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
         for e in capabilities.entries {
             let profiles: Vec<u32> = e.profiles.iter().map(|p| p.profile).collect();
             println!(
-                "{:?} {}: profiles {profiles:?} depths {:?} chroma {:?} native {:?} rate {:?} max {}x{}",
+                "{:?} {}: profiles {profiles:?} depths {:?} chroma {:?} native {:?} rate {:?} min {}x{} max {}x{}",
                 e.direction,
                 e.codec.name(),
                 e.bit_depths,
                 e.chroma_formats,
                 e.native,
                 e.rate_control,
+                e.min_width,
+                e.min_height,
                 e.max_width,
                 e.max_height
             );

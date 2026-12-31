@@ -29,6 +29,7 @@ pub struct NodeProbe {
     pub driver: String,
     pub output_formats: Vec<u32>,
     pub capture_formats: Vec<u32>,
+    pub min_sizes: HashMap<u32, (u32, u32)>,
     pub max_sizes: HashMap<u32, (u32, u32)>,
     pub controls: Vec<u32>,
     pub hevc_profile_menu: Vec<u32>,
@@ -46,6 +47,10 @@ pub struct StatelessNode {
 }
 
 impl NodeProbe {
+    fn min_size(&self, format: u32) -> (u32, u32) {
+        self.min_sizes.get(&format).copied().unwrap_or((0, 0))
+    }
+
     fn max_size(&self, format: u32) -> (u32, u32) {
         self.max_sizes.get(&format).copied().unwrap_or((0, 0))
     }
@@ -185,6 +190,7 @@ fn stateless_hevc_entry(probe: &NodeProbe) -> Result<(CodecCaps, StatelessNode),
     );
     entry.provider = "v4l2-stateless".into();
     entry.native = vec![NativeKind::DmaBuf];
+    (entry.min_width, entry.min_height) = probe.min_size(PIX_HEVC_SLICE);
     let (w, h) = probe.max_size(PIX_HEVC_SLICE);
     entry.max_width = w;
     entry.max_height = h;
@@ -228,6 +234,7 @@ fn stateful_entry(probe: &NodeProbe, format: u32, codec: Codec) -> Option<CodecC
         },
     );
     entry.provider = "v4l2".into();
+    (entry.min_width, entry.min_height) = probe.min_size(format);
     entry.max_width = w;
     entry.max_height = h;
     entry.max_instances = 1;
@@ -294,6 +301,7 @@ mod tests {
         NodeProbe {
             output_formats: vec![PIX_HEVC],
             capture_formats: capture.to_vec(),
+            min_sizes: HashMap::new(),
             max_sizes: HashMap::from([(PIX_HEVC, (3840, 2160))]),
             ..NodeProbe::default()
         }
@@ -313,6 +321,7 @@ mod tests {
                 PIX_NV12_COL128,
                 PIX_NV12_10_COL128,
             ],
+            min_sizes: HashMap::from([(PIX_HEVC_SLICE, (16, 16))]),
             max_sizes: HashMap::from([(PIX_HEVC_SLICE, (4096, 4096))]),
             controls: vec![
                 CID_HEVC_SPS,
@@ -337,6 +346,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         assert_eq!(e.bit_depths, vec![8, 10]);
+        assert_eq!((e.min_width, e.min_height), (16, 16));
         assert_eq!((e.max_width, e.max_height), (4096, 4096));
         assert_eq!(
             e.profiles.iter().map(|p| p.profile).collect::<Vec<_>>(),

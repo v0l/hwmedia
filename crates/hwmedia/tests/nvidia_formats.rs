@@ -529,6 +529,39 @@ fn a_stream_of_another_depth_than_the_output_is_unsupported() {
 }
 
 #[test]
+fn reported_minimum_sizes_are_where_the_hardware_starts() {
+    let Some(backend) = backend() else { return };
+    for direction in [Direction::Decode, Direction::Encode] {
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            let found = backend.capabilities();
+            for entry in found.find(Media::Video, direction, &codec) {
+                let (width, height) = (entry.min_width, entry.min_height);
+                println!("{direction:?} {codec}: {width}x{height}");
+                assert!(width > 0 && height > 0, "{direction:?} {codec}");
+                if direction == Direction::Decode {
+                    continue;
+                }
+                let (width, height) = (width.next_multiple_of(2), height.next_multiple_of(2));
+                let config = encoder_config(&codec, &Format::new(ChromaFormat::Yuv420, 8));
+                let sized = |width, height| VideoEncoderConfig {
+                    width,
+                    height,
+                    ..config.clone()
+                };
+                backend
+                    .open_video_encoder(sized(width, height))
+                    .map(drop)
+                    .unwrap_or_else(|e| panic!("{codec} {width}x{height}: {e}"));
+                for (w, h) in [(width - 2, height), (width, height - 2)] {
+                    let e = backend.open_video_encoder(sized(w, h)).err();
+                    assert_eq!(e.map(|e| e.kind), Some(ErrorKind::Unsupported), "{w}x{h}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn sizes_below_the_hardware_minimum_are_unsupported() {
     let Some(backend) = backend() else { return };
     for codec in [Codec::H264, Codec::Hevc] {

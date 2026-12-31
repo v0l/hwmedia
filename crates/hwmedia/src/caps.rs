@@ -34,6 +34,8 @@ pub struct CodecCaps {
     pub codec: Codec,
     pub implementation: Implementation,
     pub provider: String,
+    pub min_width: u32,
+    pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
     pub max_frame_rate: u32,
@@ -69,6 +71,8 @@ impl CodecCaps {
             codec,
             implementation,
             provider: String::new(),
+            min_width: 0,
+            min_height: 0,
             max_width: 0,
             max_height: 0,
             max_frame_rate: 0,
@@ -90,6 +94,15 @@ impl CodecCaps {
             unverified: None,
             object_audio: None,
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn include_minimum(&mut self, first: bool, (width, height): (u32, u32)) {
+        (self.min_width, self.min_height) = if first {
+            (width, height)
+        } else {
+            (self.min_width.min(width), self.min_height.min(height))
+        };
     }
 }
 
@@ -217,12 +230,13 @@ impl Capabilities {
         }
         let _ = writeln!(
             out,
-            "{:<6} {:<7} {:<8} {:<13} {:<8} {:>11} {:>4} {:>9} {:<7} {:<6} {:<6} hdr",
+            "{:<6} {:<7} {:<8} {:<13} {:<8} {:>11} {:>11} {:>4} {:>9} {:<7} {:<6} {:<6} hdr",
             "media",
             "dir",
             "codec",
             "implementation",
             "provider",
+            "min size",
             "max size",
             "fps",
             "instances",
@@ -242,7 +256,7 @@ impl Capabilities {
                 .collect();
             let _ = writeln!(
                 out,
-                "{:<6} {:<7} {:<8} {:<13} {:<8} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
+                "{:<6} {:<7} {:<8} {:<13} {:<8} {:>5}x{:<5} {:>5}x{:<5} {:>4} {:>9} {:<7} {:<6} {:<6} {}",
                 format!("{:?}", e.media),
                 format!("{:?}", e.direction),
                 e.codec.name(),
@@ -252,6 +266,8 @@ impl Capabilities {
                 } else {
                     &e.provider
                 },
+                e.min_width,
+                e.min_height,
                 e.max_width,
                 e.max_height,
                 e.max_frame_rate,
