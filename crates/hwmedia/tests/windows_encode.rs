@@ -11,6 +11,7 @@ use hwmedia::{
 const WAIT: Duration = Duration::from_secs(20);
 const FRAMES: i64 = 3;
 const CLOSE_ENOUGH_DB: f64 = 30.0;
+const MORE_THAN_A_DRIVER_ALLOWS: usize = 40;
 
 fn picture(width: u32, height: u32, n: i64) -> VideoFrame {
     let (w, h) = (width as usize, height as usize);
@@ -171,6 +172,47 @@ fn coded_size(codec: &Codec, rate_control: RateControl, bitrate_bps: u32) -> usi
     });
     let chunks: Vec<Chunk> = drive(encoder.as_mut(), inputs).expect("encode");
     chunks.iter().map(|c| c.data.len()).sum()
+}
+
+#[test]
+fn a_full_encoder_is_refused_as_a_resource_limit_and_recovers() {
+    let backend = hwmedia::windows::backend();
+    let caps = backend.capabilities();
+    for codec in [Codec::H264, Codec::Hevc] {
+        if caps
+            .find(Media::Video, Direction::Encode, &codec)
+            .is_empty()
+        {
+            continue;
+        }
+        let config = VideoEncoderConfig {
+            codec: codec.clone(),
+            width: 640,
+            height: 360,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            bitrate_bps: 1_000_000,
+            ..Default::default()
+        };
+        let mut held = Vec::new();
+        let refusal = (0..MORE_THAN_A_DRIVER_ALLOWS).find_map(|_| {
+            match backend.open_video_encoder(config.clone()) {
+                Ok(encoder) => {
+                    held.push(encoder);
+                    None
+                }
+                Err(e) => Some(e),
+            }
+        });
+        println!("{codec}: {} open, then {refusal:?}", held.len());
+        if let Some(e) = refusal {
+            assert_eq!(e.kind, ErrorKind::ResourceLimit, "{codec}: {e}");
+        }
+        drop(held);
+        backend
+            .open_video_encoder(config)
+            .unwrap_or_else(|e| panic!("{codec} after the others closed: {e}"));
+    }
 }
 
 #[test]

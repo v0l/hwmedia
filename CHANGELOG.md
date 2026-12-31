@@ -18,6 +18,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Media Foundation decodes 10 bit HEVC. It was listed, but every open was refused.
 - Media Foundation encoders apply the rate control mode and bitrate. CBR, VBR and constant quality all gave the same output before.
 - Dropping an NVIDIA Media Foundation encoder keeps it alive briefly for its late work items, which crashed the process now and then.
+- Media Foundation reports a full NVIDIA encoder as `ResourceLimit`, not `Platform`.
+- Closing or dropping a Media Foundation codec returns after at most 8 seconds when the driver never answers. It blocked for good before.
 - Media Foundation answers `Unsupported` for a stream that is not 4:2:0 or not of the opened bit depth, which hung the decoder, and for an encode size the hardware refuses.
 - The AAC decoder on Windows lists every sample rate it takes, not only 48 kHz, and follows a format change in the stream.
 - NVDEC no longer scales cropped streams such as 1920x1080 to the coded size.

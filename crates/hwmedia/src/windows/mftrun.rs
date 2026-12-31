@@ -15,8 +15,8 @@ use windows::Win32::Media::MediaFoundation::{
 
 use crate::windows::com::os;
 use crate::windows::mft::Activated;
+use crate::windows::queue::DRIVER_ANSWER_LIMIT;
 
-const WAIT_LIMIT: Duration = Duration::from_secs(8);
 const WAIT_STEP: Duration = Duration::from_millis(1);
 
 pub(crate) enum Pull {
@@ -114,7 +114,7 @@ impl Transform {
         if self.events.is_some() {
             while self.need_input == 0 {
                 if !self.pump_events(out)? {
-                    if started.elapsed() > WAIT_LIMIT {
+                    if started.elapsed() > DRIVER_ANSWER_LIMIT {
                         return Err(Error::platform(0, "the encoder asked for no input in time"));
                     }
                     std::thread::sleep(WAIT_STEP);
@@ -129,7 +129,7 @@ impl Transform {
                     Err(e) if e.code() == MF_E_NOTACCEPTING => {
                         let before = out.len();
                         self.collect(out)?;
-                        if out.len() == before && started.elapsed() > WAIT_LIMIT {
+                        if out.len() == before && started.elapsed() > DRIVER_ANSWER_LIMIT {
                             return Err(os("ProcessInput", e));
                         }
                     }
@@ -197,7 +197,7 @@ impl Transform {
         let started = Instant::now();
         while !self.drained {
             if !self.pump_events(out)? {
-                if started.elapsed() > WAIT_LIMIT {
+                if started.elapsed() > DRIVER_ANSWER_LIMIT {
                     return Err(Error::platform(0, "drain did not complete in time"));
                 }
                 std::thread::sleep(WAIT_STEP);

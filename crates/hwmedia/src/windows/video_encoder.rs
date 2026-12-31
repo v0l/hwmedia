@@ -8,6 +8,7 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
     CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
     ICodecAPI, IMFSample, MFCreateMemoryBuffer, MFCreateSample, MFVideoFormat_NV12,
+    MF_E_UNSUPPORTED_D3D_TYPE,
 };
 
 use crate::windows::codec_api::{rate_control_value, set_u32, try_u32};
@@ -49,7 +50,9 @@ impl VideoEncodeStep {
             opened => opened,
         };
         opened.map_err(|e| match e.kind {
-            ErrorKind::Platform(_) => Self::size_refusal(config, e),
+            ErrorKind::Platform(code) if code == i64::from(MF_E_UNSUPPORTED_D3D_TYPE.0) => {
+                Self::size_or_limit_refusal(config, e)
+            }
             _ => e,
         })
     }
@@ -72,21 +75,26 @@ impl VideoEncodeStep {
         Err(last)
     }
 
-    fn size_refusal(config: &VideoEncoderConfig, cause: Error) -> Error {
+    fn size_or_limit_refusal(config: &VideoEncoderConfig, cause: Error) -> Error {
+        let asked = (config.width, config.height);
         let fresh = || {
             hardware_encoders(&config.codec)
                 .iter()
                 .find_map(|candidate| activate(&candidate.activate).ok())
         };
-        let largest = fresh().and_then(|t| encoder_largest(&config.codec, &t));
-        let takes_asked = fresh()
-            .is_some_and(|t| encoder_takes(&config.codec, &t, (config.width, config.height)));
-        match largest {
-            Some((w, h)) if !takes_asked => unsupported(format!(
+        let fresh_takes = |size| fresh().is_some_and(|t| encoder_takes(&config.codec, &t, size));
+        let only_other_size = fresh()
+            .and_then(|t| encoder_largest(&config.codec, &t))
+            .filter(|&largest| !fresh_takes(asked) && fresh_takes(largest));
+        match only_other_size {
+            Some((w, h)) => unsupported(format!(
                 "the {} encoder takes {w}x{h} but not {}x{}: {cause}",
                 config.codec, config.width, config.height
             )),
-            _ => cause,
+            None => Error::resource_limit(format!(
+                "the driver has no free {} encoder session: {cause}",
+                config.codec
+            )),
         }
     }
 

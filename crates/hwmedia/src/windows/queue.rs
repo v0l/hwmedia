@@ -1,8 +1,12 @@
 use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::{Error, Event, FlushId, SubmitError};
+
+pub(crate) const DRIVER_ANSWER_LIMIT: Duration = Duration::from_secs(8);
 
 pub(crate) enum Command<I> {
     Input(I),
@@ -111,7 +115,16 @@ impl<I, O> Link<I, O> {
 
 pub(crate) struct Worker<I, O> {
     shared: Arc<Shared<I, O>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<(JoinHandle<()>, Receiver<()>)>,
+}
+
+fn join_unless_stuck((thread, ended): (JoinHandle<()>, Receiver<()>)) {
+    match ended.recv_timeout(DRIVER_ANSWER_LIMIT) {
+        Err(RecvTimeoutError::Timeout) => drop(thread),
+        _ => {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
@@ -142,13 +155,17 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
         let link = Link {
             shared: shared.clone(),
         };
+        let (running, ended) = channel();
         let thread = std::thread::Builder::new()
-            .name("hwmedia-nvidia".into())
-            .spawn(move || run(link))
+            .name("hwmedia-windows".into())
+            .spawn(move || {
+                let _running = running;
+                run(link);
+            })
             .map_err(|e| Error::resource_limit(format!("worker thread: {e}")))?;
         Ok(Self {
             shared,
-            thread: Some(thread),
+            thread: Some((thread, ended)),
         })
     }
 
@@ -238,7 +255,7 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
         }
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            join_unless_stuck(thread);
         }
     }
 }
@@ -251,7 +268,59 @@ impl<I, O> Drop for Worker<I, O> {
         }
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            join_unless_stuck(thread);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Sender;
+    use std::time::Instant;
+
+    fn stuck_in_the_driver() -> (Worker<(), ()>, Sender<()>) {
+        let (release, held) = channel::<()>();
+        let worker = Worker::spawn(1, 1, false, move |_link| {
+            let _ = held.recv();
+        })
+        .expect("worker");
+        (worker, release)
+    }
+
+    fn returns_in_time(stop: impl FnOnce(Worker<(), ()>) + Send + 'static) {
+        let (worker, release) = stuck_in_the_driver();
+        let (done, stopped) = channel();
+        std::thread::spawn(move || {
+            stop(worker);
+            let _ = done.send(());
+        });
+        let answer = stopped.recv_timeout(DRIVER_ANSWER_LIMIT * 2);
+        drop(release);
+        assert!(answer.is_ok(), "the caller waits for a stuck driver call");
+    }
+
+    #[test]
+    fn close_returns_when_the_driver_never_answers() {
+        returns_in_time(|mut worker| worker.close());
+    }
+
+    #[test]
+    fn drop_returns_when_the_driver_never_answers() {
+        returns_in_time(drop);
+    }
+
+    #[test]
+    fn close_waits_for_a_worker_that_ends() {
+        let (ended, saw_end) = channel();
+        let mut worker = Worker::<(), ()>::spawn(1, 1, false, move |_link| {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = ended.send(());
+        })
+        .expect("worker");
+        let started = Instant::now();
+        worker.close();
+        assert!(saw_end.try_recv().is_ok());
+        assert!(started.elapsed() < DRIVER_ANSWER_LIMIT);
     }
 }
