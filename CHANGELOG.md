@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- VideoToolbox decodes ProRes 422 to `PixelFormat::P210` with full chroma, no longer P010.
+
+### Fixed
+
+- VideoToolbox answers `Unsupported` for chroma it cannot deliver (4:2:2 and 4:4:4 streams, ProRes 4444) instead of downsampling it.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added
