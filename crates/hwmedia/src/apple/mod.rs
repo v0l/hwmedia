@@ -5,6 +5,7 @@ use crate::Backend;
 pub use crate::convert;
 pub mod image_probe;
 pub mod pipeline;
+pub mod sizes;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod audio;
