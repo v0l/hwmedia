@@ -14,8 +14,8 @@ use crate::windows::audio::{decoder_input_type, default_asc};
 use crate::windows::codec_api::rate_control_value;
 use crate::windows::d3d::{adapters, open_gpu};
 use crate::windows::mfprobe::{
-    decode_profiles, dxva_formats, dxva_largest, encoder_largest, find_decoder, hardware_encoders,
-    software_decoder_exists, video_subtype,
+    decode_profiles, dxva_formats, dxva_largest, encoder_largest, encoder_largest_ten_bit,
+    find_decoder, hardware_encoders, software_decoder_exists, video_subtype,
 };
 use crate::windows::mft::{activate, enumerate, friendly_name};
 use crate::windows::wic;
@@ -168,11 +168,17 @@ fn encode_entry(codec: &Codec, entries: &mut Vec<CodecCaps>, notes: &mut Vec<Str
             }
             low_latency = unsafe { api.IsSupported(&CODECAPI_AVLowLatencyMode) }.is_ok();
         }
-        found = Some((candidate.name.clone(), size, rate_control, low_latency));
+        let mut depths = vec![8];
+        if codec == &Codec::Hevc
+            && encoder_largest_ten_bit(codec, &transform).is_some_and(|(w, h)| w >= size.0 && h >= size.1)
+        {
+            depths.push(10);
+        }
+        found = Some((candidate.name.clone(), size, rate_control, low_latency, depths));
         let _ = unsafe { transform.GetAttributes() };
         break;
     }
-    let Some((name, size, rate_control, low_latency)) = found else {
+    let Some((name, size, rate_control, low_latency, depths)) = found else {
         notes.push(format!("{codec} encode: no hardware encoder MFT"));
         return;
     };
@@ -185,7 +191,7 @@ fn encode_entry(codec: &Codec, entries: &mut Vec<CodecCaps>, notes: &mut Vec<Str
     );
     caps.max_width = size.0;
     caps.max_height = size.1;
-    caps.bit_depths = vec![8];
+    caps.bit_depths = depths;
     caps.chroma_formats = vec![ChromaFormat::Yuv420];
     caps.rate_control = rate_control;
     caps.low_latency = low_latency;
