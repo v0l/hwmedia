@@ -26,21 +26,23 @@ const DECODE_OUTPUT: usize = 8;
 const ENCODE_INPUT: usize = 4;
 const ENCODE_OUTPUT: usize = 8;
 
-fn check_frame(input: &VideoEncoderInput, width: u32, height: u32) -> Result<()> {
+fn check_frame(input: &VideoEncoderInput, width: u32, height: u32, bit_depth: u8) -> Result<()> {
     if input.frame.width != width || input.frame.height != height {
         return Err(Error::invalid_config(format!(
             "frame is {}x{} but the encoder is {}x{}",
             input.frame.width, input.frame.height, width, height
         )));
     }
+    let wanted = if bit_depth > 8 {
+        PixelFormat::P010
+    } else {
+        PixelFormat::Nv12
+    };
     match &input.frame.data {
-        FrameData::Cpu {
-            format: PixelFormat::Nv12,
-            ..
-        } => Ok(()),
+        FrameData::Cpu { format, .. } if *format == wanted => Ok(()),
         FrameData::Cpu { format, .. } => Err(Error::unsupported(
             Layer::Backend,
-            format!("encoder wants Nv12 frames, got {format:?}"),
+            format!("encoder wants {wanted:?} frames, got {format:?}"),
         )),
         FrameData::Native(_) => Err(Error::unsupported(
             Layer::Backend,
@@ -105,7 +107,7 @@ impl Backend for WindowsBackend {
             &config.codec,
             self.limit(Direction::Encode, &config.codec),
         )?;
-        let (width, height) = (config.width, config.height);
+        let (width, height, bit_depth) = (config.width, config.height, config.bit_depth);
         let worker = spawn(
             ENCODE_INPUT,
             ENCODE_OUTPUT,
@@ -116,7 +118,7 @@ impl Backend for WindowsBackend {
         Ok(Box::new(Slotted::new(
             Handle::new(
                 worker,
-                move |i: &VideoEncoderInput| check_frame(i, width, height),
+                move |i: &VideoEncoderInput| check_frame(i, width, height, bit_depth),
                 |_| true,
             ),
             slot,

@@ -192,6 +192,98 @@ fn rate_control_modes_steer_the_coded_size() {
     }
 }
 
+fn picture_p010(width: u32, height: u32, n: i64) -> VideoFrame {
+    let mut frame = picture(width, height, n);
+    let FrameData::Cpu { planes, .. } = &mut frame.data else {
+        unreachable!()
+    };
+    let w = width as usize;
+    let h = height as usize;
+    let row = w * 2;
+    let mut data = Vec::with_capacity(row * (h + h / 2));
+    for byte in &planes[0].data {
+        data.extend_from_slice(&(*byte as u16 * 64).to_le_bytes());
+    }
+    planes[0] = Plane { data, stride: row };
+    let planes = std::mem::take(planes);
+    frame.data = FrameData::Cpu {
+        format: PixelFormat::P010,
+        planes,
+    };
+    frame
+}
+
+#[test]
+fn hevc_main10_round_trips_at_ten_bit() {
+    let caps = hwmedia::windows::backend().capabilities();
+    let Some(_) = caps
+        .find(Media::Video, Direction::Encode, &Codec::Hevc)
+        .into_iter()
+        .find(|entry| entry.bit_depths.contains(&10))
+    else {
+        println!("HEVC encode does not offer 10 bit, skipped");
+        return;
+    };
+    let backend = hwmedia::windows::backend();
+    let (width, height) = (640, 360);
+    let mut encoder = backend
+        .open_video_encoder(VideoEncoderConfig {
+            codec: Codec::Hevc,
+            width,
+            height,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            bit_depth: 10,
+            bitrate_bps: (width * height).saturating_mul(48).max(1_000_000),
+            rate_control: RateControl::Vbr,
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("10 bit HEVC advertised but refused: {e}"));
+    let inputs = (0..FRAMES).map(|n| VideoEncoderInput {
+        frame: picture_p010(width, height, n),
+        key_frame: n == 0,
+    });
+    let chunks: Vec<Chunk> = drive(encoder.as_mut(), inputs).unwrap();
+    assert_eq!(chunks.len() as i64, FRAMES);
+    drop(encoder);
+    let mut decoder = backend
+        .open_video_decoder(VideoDecoderConfig {
+            codec: Codec::Hevc,
+            width,
+            height,
+            bit_depth: 10,
+            output: OutputPreference::Cpu(PixelFormat::P010),
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("10 bit HEVC decoder: {e}"));
+    let frames = drive(decoder.as_mut(), chunks).unwrap();
+    assert_eq!(frames.len() as i64, FRAMES);
+    for (n, frame) in frames.iter().enumerate() {
+        let FrameData::Cpu { format, .. } = &frame.data else {
+            panic!("asked for CPU frames");
+        };
+        assert_eq!(*format, PixelFormat::P010);
+        let got = bytes(frame);
+        let want = bytes(&picture_p010(width, height, n as i64));
+        let u16s = |b: &[u8]| {
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>()
+        };
+        let g = u16s(&got);
+        let w = u16s(&want);
+        let squares: f64 = g
+            .iter()
+            .zip(&w)
+            .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+            .sum();
+        let db = 10.0 * (1023.0f64.powi(2) / (squares / g.len() as f64).max(1e-9)).log10();
+        assert!(db > CLOSE_ENOUGH_DB, "frame {n}: {db:.1} dB");
+    }
+}
+
 #[test]
 fn every_offered_encoder_round_trips_at_every_size_and_rate_control() {
     let caps = hwmedia::windows::backend().capabilities();

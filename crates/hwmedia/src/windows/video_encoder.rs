@@ -7,15 +7,15 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
     CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-    ICodecAPI, IMFSample, MFCreateMemoryBuffer, MFCreateSample, MFVideoFormat_NV12,
-    MF_E_UNSUPPORTED_D3D_TYPE,
+    ICodecAPI, IMFSample, MFCreateMemoryBuffer, MFCreateSample, MF_E_UNSUPPORTED_D3D_TYPE,
 };
 
 use crate::windows::codec_api::{rate_control_value, set_u32, try_u32};
 use crate::windows::com::os;
 use crate::windows::drive::{unsupported, Step};
 use crate::windows::mfprobe::{
-    encoder_largest, encoder_takes, hardware_encoders, unlock_async, video_subtype,
+    encoder_input_subtype, encoder_largest, encoder_output_type, encoder_takes, hardware_encoders,
+    unlock_async,
 };
 use crate::windows::mft::{activate, video_type, wait_for_retired};
 use crate::windows::mftrun::Transform;
@@ -38,6 +38,7 @@ pub(crate) struct VideoEncodeStep {
     api: Option<ICodecAPI>,
     width: u32,
     height: u32,
+    bit_depth: u8,
     packaging: Packaging,
     parameter_sets: Vec<Vec<u8>>,
     family: crate::windows::nal::Family,
@@ -51,10 +52,12 @@ impl VideoEncodeStep {
         if !matches!(config.codec, Codec::H264 | Codec::Hevc) {
             return Err(unsupported("only H.264 and HEVC are encoded"));
         }
-        let subtype = video_subtype(&config.codec).ok_or_else(|| unsupported("codec"))?;
-        let opened = match Self::try_open(config, subtype) {
+        if config.bit_depth > 8 && config.codec != Codec::Hevc {
+            return Err(unsupported("only HEVC encodes above 8 bit"));
+        }
+        let opened = match Self::try_open(config) {
             Err(e) if e.kind != ErrorKind::Unsupported && wait_for_retired() => {
-                Self::try_open(config, subtype)
+                Self::try_open(config)
             }
             opened => opened,
         };
@@ -66,7 +69,7 @@ impl VideoEncodeStep {
         })
     }
 
-    fn try_open(config: &VideoEncoderConfig, subtype: windows::core::GUID) -> Result<Self, Error> {
+    fn try_open(config: &VideoEncoderConfig) -> Result<Self, Error> {
         let mut last = Error::no_hardware(format!("no hardware {} encoder", config.codec));
         for candidate in hardware_encoders(&config.codec) {
             let transform = match activate(&candidate.activate) {
@@ -76,7 +79,7 @@ impl VideoEncodeStep {
                     continue;
                 }
             };
-            match Self::configure(config, subtype, transform) {
+            match Self::configure(config, transform) {
                 Ok(me) => return Ok(me),
                 Err(e) => last = e,
             }
@@ -109,18 +112,19 @@ impl VideoEncodeStep {
 
     fn configure(
         config: &VideoEncoderConfig,
-        subtype: windows::core::GUID,
         transform: crate::windows::mft::Activated,
     ) -> Result<Self, Error> {
         let asynchronous = unlock_async(&transform);
         let fps = (config.frame_rate_num, config.frame_rate_den);
-        let output = video_type(
-            subtype,
+        let output = encoder_output_type(
+            &config.codec,
             config.width,
             config.height,
             fps,
             config.bitrate_bps,
-        )?;
+            config.bit_depth,
+        )
+        .ok_or_else(|| unsupported("codec"))?;
         let api: Option<ICodecAPI> = transform.cast().ok();
         if let Some(api) = &api {
             set_u32(
@@ -146,7 +150,13 @@ impl VideoEncodeStep {
                 let _ = try_u32(api, &CODECAPI_AVLowLatencyMode, 1);
             }
         }
-        let input = video_type(MFVideoFormat_NV12, config.width, config.height, fps, 0)?;
+        let input = video_type(
+            encoder_input_subtype(config.bit_depth),
+            config.width,
+            config.height,
+            fps,
+            0,
+        )?;
         unsafe { transform.SetInputType(0, &input, 0) }.map_err(|e| os("SetInputType", e))?;
         let mut transform = Transform::new(transform, asynchronous)?;
         transform.start()?;
@@ -157,6 +167,11 @@ impl VideoEncodeStep {
             api,
             width: config.width,
             height: config.height,
+            bit_depth: if config.bit_depth == 0 {
+                8
+            } else {
+                config.bit_depth
+            },
             packaging: config.packaging,
             parameter_sets: Vec::new(),
             family: if config.codec == Codec::Hevc {
@@ -168,24 +183,31 @@ impl VideoEncodeStep {
         })
     }
 
-    fn nv12_sample(&self, input: &VideoEncoderInput) -> Result<IMFSample, Error> {
+    fn cpu_sample(&self, input: &VideoEncoderInput) -> Result<IMFSample, Error> {
         let FrameData::Cpu { format, planes } = &input.frame.data else {
             return Err(unsupported(
                 "native frames are not accepted by this encoder",
             ));
         };
-        if *format != PixelFormat::Nv12 {
+        let bytes = if self.bit_depth > 8 { 2usize } else { 1 };
+        let wanted = if self.bit_depth > 8 {
+            PixelFormat::P010
+        } else {
+            PixelFormat::Nv12
+        };
+        if *format != wanted {
             return Err(unsupported(format!(
-                "encoder wants Nv12 frames, got {format:?}"
+                "encoder wants {wanted:?} frames, got {format:?}"
             )));
         }
         let (w, h) = (self.width as usize, self.height as usize);
+        let row = w * bytes;
         let chroma_rows = h.div_ceil(2);
         let (luma, luma_stride, chroma, chroma_stride) = match planes.as_slice() {
             [single] => {
                 let luma_len = single.stride * h;
                 let total = luma_len + single.stride * chroma_rows;
-                if single.stride < w || single.data.len() < total {
+                if single.stride < row || single.data.len() < total {
                     return Err(Error::invalid_config("frame planes are too small"));
                 }
                 (
@@ -196,8 +218,8 @@ impl VideoEncodeStep {
                 )
             }
             [l, c] => {
-                if l.stride < w
-                    || c.stride < w
+                if l.stride < row
+                    || c.stride < row
                     || l.data.len() < l.stride * h
                     || c.data.len() < c.stride * chroma_rows
                 {
@@ -205,9 +227,13 @@ impl VideoEncodeStep {
                 }
                 (&l.data[..], l.stride, &c.data[..], c.stride)
             }
-            _ => return Err(Error::invalid_config("Nv12 frames carry one or two planes")),
+            _ => {
+                return Err(Error::invalid_config(
+                    "Nv12 and P010 frames carry one or two planes",
+                ))
+            }
         };
-        let total = w * h + w * chroma_rows;
+        let total = row * (h + chroma_rows);
         unsafe {
             let buffer =
                 MFCreateMemoryBuffer(total as u32).map_err(|e| os("MFCreateMemoryBuffer", e))?;
@@ -218,15 +244,15 @@ impl VideoEncodeStep {
             for y in 0..h {
                 std::ptr::copy_nonoverlapping(
                     luma.as_ptr().add(y * luma_stride),
-                    target.add(y * w),
-                    w,
+                    target.add(y * row),
+                    row,
                 );
             }
             for y in 0..chroma_rows {
                 std::ptr::copy_nonoverlapping(
                     chroma.as_ptr().add(y * chroma_stride),
-                    target.add((h + y) * w),
-                    w,
+                    target.add((h + y) * row),
+                    row,
                 );
             }
             buffer.Unlock().map_err(|e| os("buffer Unlock", e))?;
@@ -286,7 +312,7 @@ impl Step<VideoEncoderInput, Chunk> for VideoEncodeStep {
         input: VideoEncoderInput,
         out: &mut Vec<Event<Chunk>>,
     ) -> Result<(), Error> {
-        let sample = self.nv12_sample(&input)?;
+        let sample = self.cpu_sample(&input)?;
         if input.key_frame {
             if let Some(api) = &self.api {
                 let _ = try_u32(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
