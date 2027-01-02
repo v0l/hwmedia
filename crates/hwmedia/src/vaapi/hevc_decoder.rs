@@ -29,7 +29,7 @@ pub struct HevcDecoder {
     cfg: VideoDecoderConfig,
     ctx: Option<Context>,
     pool: Option<Arc<SurfacePool>>,
-    active: Option<(u32, u32, u32, u8)>,
+    active: Option<(u32, u32, u32, u8, u32)>,
     stream: HevcStream,
     tracker: Tracker<Pic>,
     queue: Queue,
@@ -94,7 +94,7 @@ impl HevcDecoder {
 
     fn ensure_context(&mut self, sps: &Sps) -> Result<()> {
         let depth = sps.bit_depth_luma as u8;
-        let key = (sps.width, sps.height, sps.max_dec_pic_buffering, depth);
+        let key = (sps.width, sps.height, sps.max_dec_pic_buffering, depth, sps.chroma_format_idc);
         if self.active == Some(key) {
             return Ok(());
         }
