@@ -208,7 +208,7 @@ impl HevcDecoder {
         }
         match result {
             Ok(()) => {}
-            Err(e) if e.kind == crate::ErrorKind::Platform => {
+            Err(e) if matches!(e.kind, crate::ErrorKind::Platform(_)) => {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     format!("driver rejected HEVC profile {} at {} bit chroma_format_idc {}: {e}", sps.profile_idc, sps.bit_depth_luma, sps.chroma_format_idc),
