@@ -1,10 +1,11 @@
 use crate::{DeviceIdentity, DeviceTarget, Error};
 use windows::core::Interface;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4,
+    ID3D11Fence, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FENCE_FLAG_NONE, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
@@ -43,6 +44,27 @@ fn luid_of(adapter: &IDXGIAdapter1) -> u64 {
 }
 
 unsafe impl Send for Gpu {}
+
+impl Gpu {
+    pub fn wait_for_copies(&self) -> Result<(), Error> {
+        let device: ID3D11Device5 = self.device.cast().map_err(|e| os("ID3D11Device5", e))?;
+        let context: ID3D11DeviceContext4 = self
+            .context
+            .cast()
+            .map_err(|e| os("ID3D11DeviceContext4", e))?;
+        let mut fence: Option<ID3D11Fence> = None;
+        unsafe { device.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }
+            .map_err(|e| os("CreateFence", e))?;
+        let fence = fence.ok_or_else(|| Error::platform(0, "no D3D11 fence"))?;
+        unsafe {
+            context.Signal(&fence, 1).map_err(|e| os("Signal", e))?;
+            context.Flush();
+            fence
+                .SetEventOnCompletion(1, HANDLE::default())
+                .map_err(|e| os("SetEventOnCompletion", e))
+        }
+    }
+}
 
 pub(crate) fn adapters() -> Vec<(IDXGIAdapter1, String)> {
     let mut out = Vec::new();

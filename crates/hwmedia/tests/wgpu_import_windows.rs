@@ -100,19 +100,20 @@ fn d3d11_device(luid: u64) -> ID3D11Device {
 }
 
 fn shared_nv12(device: &ID3D11Device, data: &[u8], nt: bool) -> NativeFrame {
-    shared_texture(device, DXGI_FORMAT_NV12, W, data, nt)
+    shared_texture(device, DXGI_FORMAT_NV12, (W, H), W, data, nt)
 }
 
 fn shared_texture(
     device: &ID3D11Device,
     format: DXGI_FORMAT,
+    (width, height): (usize, usize),
     pitch: usize,
     data: &[u8],
     nt: bool,
 ) -> NativeFrame {
     let desc = D3D11_TEXTURE2D_DESC {
-        Width: W as u32,
-        Height: H as u32,
+        Width: width as u32,
+        Height: height as u32,
         MipLevels: 1,
         ArraySize: 1,
         Format: format,
@@ -364,13 +365,60 @@ fn nt_shared_p010_imports_and_reads_back_the_pattern(backend: wgpu::Backend) {
         .into_iter()
         .flat_map(|byte| (u16::from(byte) << 8).to_le_bytes())
         .collect();
-    let native = shared_texture(&d3d11, DXGI_FORMAT_P010, W * 2, &source, true);
+    let native = shared_texture(&d3d11, DXGI_FORMAT_P010, (W, H), W * 2, &source, true);
     let imported = import_to_wgpu(&device, &frame_of(native)).expect("import");
     assert_eq!(imported.format, PixelFormat::P010);
     let planes = read_frame(&device, &queue, &imported).expect("read back");
     assert_eq!(planes.len(), 2);
     assert_eq!(planes[0].data, source[..W * H * 2], "luma");
     assert_eq!(planes[1].data, source[W * H * 2..], "chroma");
+}
+
+fn frames_of_every_size_import_with_exact_planes(backend: wgpu::Backend) {
+    let test = "frames_of_every_size_import_with_exact_planes";
+    let Some(Gpu {
+        device,
+        queue,
+        luid,
+    }) = open_with(
+        test,
+        backend,
+        None,
+        wgpu::Features::TEXTURE_FORMAT_NV12
+            | wgpu::Features::TEXTURE_FORMAT_P010
+            | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+    )
+    else {
+        return;
+    };
+    let d3d11 = d3d11_device(luid);
+    for (w, h) in [
+        (64, 64),
+        (256, 256),
+        (320, 240),
+        (640, 360),
+        (1280, 720),
+        (1920, 1080),
+        (1920, 1088),
+        (3840, 2160),
+    ] {
+        for (format, bytes) in [(DXGI_FORMAT_NV12, 1), (DXGI_FORMAT_P010, 2)] {
+            let source: Vec<u8> = (0..w * h * 3 / 2 * bytes)
+                .map(|i| (i % 251) as u8)
+                .collect();
+            let native = shared_texture(&d3d11, format, (w, h), w * bytes, &source, true);
+            let frame = VideoFrame {
+                width: w as u32,
+                height: h as u32,
+                ..frame_of(native)
+            };
+            let imported = import_to_wgpu(&device, &frame).expect("import");
+            let planes = read_frame(&device, &queue, &imported).expect("read back");
+            let luma = w * h * bytes;
+            assert!(planes[0].data == source[..luma], "{w}x{h} x{bytes} luma");
+            assert!(planes[1].data == source[luma..], "{w}x{h} x{bytes} chroma");
+        }
+    }
 }
 
 fn a_device_without_the_needed_features_is_refused_by_name(backend: wgpu::Backend) {
@@ -660,5 +708,6 @@ on_both_backends!(
     media_foundation_p010_frames_import_and_match_the_cpu_decode,
     media_foundation_native_frame_imports_and_matches_the_cpu_decode,
     nt_shared_p010_imports_and_reads_back_the_pattern,
+    frames_of_every_size_import_with_exact_planes,
     a_device_without_the_needed_features_is_refused_by_name,
 );

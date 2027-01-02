@@ -376,5 +376,9 @@ name = "conformance_android"
 required-features = ["conformance"]
 
 [[test]]
+name = "linux_probe_overlap"
+required-features = ["nvidia", "vaapi"]
+
+[[test]]
 name = "conformance_windows"
 required-features = ["conformance"]

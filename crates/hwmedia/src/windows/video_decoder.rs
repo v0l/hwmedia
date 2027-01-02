@@ -221,8 +221,8 @@ impl VideoDecodeStep {
             self.gpu
                 .context
                 .CopySubresourceRegion(&copy, 0, 0, 0, 0, texture, slice, None);
-            self.gpu.context.Flush();
         }
+        self.gpu.wait_for_copies()?;
         let resource: IDXGIResource1 = copy.cast().map_err(|e| os("IDXGIResource1", e))?;
         let handle = unsafe {
             resource.CreateSharedHandle(

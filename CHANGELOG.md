@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- `import_to_wgpu` takes Windows D3D11 NV12 and P010 shared frames on a wgpu Vulkan device with `VULKAN_EXTERNAL_MEMORY_WIN32`. The two planes are copied apart on the GPU first, and `device_identity` reports the adapter LUID there.
 - V4L2 stateful H.264 encode (Raspberry Pi 4) from CPU NV12 frames, VBR and CBR. The Pi firmware starts CBR with Baseline profile only, so with no profile asked the highest profile that starts is used.
 - VideoToolbox VP9 hardware decode, 8 and 10 bit 4:2:0, where the machine has it.
 - `CodecCaps::max_short_side` and `EncoderLimits::max_short_side` (0 means no extra limit) for hardware whose size limit is not a box.
@@ -17,6 +18,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- A native frame from the Windows decoder is handed out only after its GPU copy has finished, so another device no longer reads an empty or half written texture.
 - The stateful V4L2 decoder reports colour from the SPS, sends `FormatChanged` only for sizes that carry pictures, refuses a stream larger than the device takes, and fails a stream the driver gives no picture for after 5 s.
 - H.264 colour primaries and transfer are read from the SPS on VA-API and Vulkan Video, and HEVC ones on every Linux backend.
 - VideoToolbox HEVC takes shapes up to 16384 on the long edge and 8192 on the short one, in both orientations, instead of stopping at 8192x8192.
