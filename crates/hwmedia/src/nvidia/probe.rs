@@ -9,16 +9,18 @@ use kodecs_nvenc::cuvid::Api as CuvidApi;
 use kodecs_nvenc::sys::cuviddec::{cudaVideoChromaFormat, cudaVideoCodec, CUVIDDECODECAPS};
 use kodecs_nvenc::sys::nvEncodeAPI::{
     GUID, NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_CAPS, NV_ENC_CODEC_AV1_GUID, NV_ENC_CODEC_H264_GUID,
-    NV_ENC_CODEC_HEVC_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID,
-    NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID,
+    NV_ENC_CODEC_HEVC_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID, NV_ENC_HEVC_PROFILE_MAIN10_GUID,
+    NV_ENC_HEVC_PROFILE_MAIN_GUID,
 };
 
 use super::decoder::surface_format;
 use super::encode_api::{library_loads, EncodeApi, Revision, Session, ENCODE_LIBRARIES};
 use super::layout::pixel_for;
 
-const NV12_FORMAT: u32 = kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12.0;
-const P010_FORMAT: u32 = kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT.0;
+const NV12_FORMAT: u32 =
+    kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12.0;
+const P010_FORMAT: u32 =
+    kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT.0;
 pub(crate) use super::sdk13::{CAPS_SUPPORT_YUV422_ENCODE, NV16_FORMAT, P210_FORMAT};
 
 pub(crate) fn guid_eq(a: &GUID, b: &GUID) -> bool {
@@ -180,7 +182,6 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
     }
     out
 }
-
 
 fn hevc_profiles() -> [(GUID, u32); 3] {
     [

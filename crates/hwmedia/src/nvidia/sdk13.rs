@@ -1,6 +1,6 @@
 use kodecs_nvenc::sys::nvEncodeAPI::{
     GUID, NV_ENC_CONFIG_AV1, NV_ENC_CONFIG_H264, NV_ENC_CONFIG_HEVC,
-    NV_ENC_H264_PROFILE_HIGH_444_GUID, NV_ENC_H264_PROFILE_BASELINE_GUID,
+    NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_HIGH_444_GUID,
     NV_ENC_H264_PROFILE_HIGH_GUID, NV_ENC_H264_PROFILE_MAIN_GUID,
 };
 
@@ -11,7 +11,6 @@ pub const STRUCT_EXTENDED: u32 = 1 << 31;
 pub fn version(sdk12: u32, sdk13_struct: u32) -> u32 {
     API_VERSION | (sdk13_struct << 16) | STRUCT_MARK | (sdk12 & STRUCT_EXTENDED)
 }
-
 
 pub const CAPS_SUPPORT_YUV422_ENCODE: u32 = 59;
 
@@ -59,7 +58,6 @@ pub fn set_av1_bit_depths(c: &mut NV_ENC_CONFIG_AV1, depth: u32) {
     c.reserved1[AV1_BIT_DEPTHS..AV1_BIT_DEPTHS + 2].fill(depth);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,7 +65,10 @@ mod tests {
     #[test]
     fn version_matches_the_sdk13_encoding() {
         assert_eq!(version(0, 1), API_VERSION | (1 << 16) | STRUCT_MARK);
-        assert_eq!(version(1 << 31, 9), API_VERSION | (9 << 16) | STRUCT_MARK | (1 << 31));
+        assert_eq!(
+            version(1 << 31, 9),
+            API_VERSION | (9 << 16) | STRUCT_MARK | (1 << 31)
+        );
     }
 
     #[test]
