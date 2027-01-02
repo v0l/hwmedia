@@ -699,6 +699,7 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
         } else {
             PixelFormat::Nv12
         };
+        let mut exercised = 0;
         for (width, height) in sizes {
             let fits = |direction: Direction| {
                 backend()
@@ -713,41 +714,117 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
                                 || width.min(height) <= entry.max_short_side)
                     })
             };
-            if !fits(Direction::Encode) || !fits(Direction::Decode) {
-                println!("skipped {codec} {width}x{height}: not offered by the probed caps");
-                continue;
-            }
-            let mut enc = backend()
-                .open_video_encoder(VideoEncoderConfig {
-                    width,
-                    height,
-                    ..encoder_config(codec.clone(), depth, Packaging::AnnexB)
+            let offered = fits(Direction::Encode) && fits(Direction::Decode);
+            let mut enc = match backend().open_video_encoder(VideoEncoderConfig {
+                width,
+                height,
+                ..encoder_config(codec.clone(), depth, Packaging::AnnexB)
+            }) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    assert!(!offered, "{codec} {width}x{height}: caps offer it but encode refused: {e}");
+                    continue;
+                }
+            };
+            let submitted = enc
+                .submit(VideoEncoderInput {
+                    frame: sized_frame(width, height, 0, format),
+                    key_frame: true,
                 })
-                .unwrap_or_else(|e| panic!("{codec} encode {width}x{height}: {e}"));
-            enc.submit(VideoEncoderInput {
-                frame: sized_frame(width, height, 0, format),
-                key_frame: true,
-            })
-            .map_err(|_| "refused")
-            .unwrap();
+                .is_ok();
             let id = enc.flush().unwrap();
             let chunks = drain(enc.as_mut(), id);
-            let mut dec = backend()
-                .open_video_decoder(VideoDecoderConfig {
-                    codec: codec.clone(),
-                    width,
-                    height,
-                    bit_depth: depth,
-                    ..Default::default()
-                })
-                .unwrap_or_else(|e| panic!("{codec} decode {width}x{height}: {e}"));
+            let mut dec = match backend().open_video_decoder(VideoDecoderConfig {
+                codec: codec.clone(),
+                width,
+                height,
+                bit_depth: depth,
+                ..Default::default()
+            }) {
+                Ok(dec) => dec,
+                Err(e) => {
+                    assert!(!offered, "{codec} {width}x{height}: caps offer it but decode refused: {e}");
+                    continue;
+                }
+            };
+            let mut submitted_all = submitted;
             for chunk in chunks {
-                dec.submit(chunk).map_err(|_| "refused").unwrap();
+                if dec.submit(chunk).is_err() {
+                    submitted_all = false;
+                }
             }
             let id = dec.flush().unwrap();
             let frames = drain(dec.as_mut(), id);
-            assert_eq!(frames.len(), 1, "{codec} {width}x{height}");
-            assert_eq!((frames[0].width, frames[0].height), (width, height));
+            let took = submitted_all && frames.len() == 1 && frames[0].width == width && frames[0].height == height;
+            assert_eq!(
+                took, offered,
+                "{codec} {width}x{height}: round trip {took} but caps offer {offered}"
+            );
+            if took {
+                exercised += 1;
+            }
+        }
+        assert!(
+            exercised > 0,
+            "{codec} {depth} bit: no square or portrait size was exercised"
+        );
+        let caps = backend().capabilities();
+        for direction in [Direction::Encode, Direction::Decode] {
+            let entries = caps.find(Media::Video, direction, &codec);
+            let entry = entries
+                .iter()
+                .find(|entry| entry.bit_depths.contains(&depth));
+            let Some(entry) = entry else {
+                continue;
+            };
+            let (width, height) = (entry.max_width, entry.max_height);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let (width, height) = if entry.max_short_side != 0 && entry.max_short_side < width {
+                (width, entry.max_short_side)
+            } else {
+                (width, height)
+            };
+            let mut enc = match backend().open_video_encoder(VideoEncoderConfig {
+                width,
+                height,
+                ..encoder_config(codec.clone(), depth, Packaging::AnnexB)
+            }) {
+                Ok(enc) => enc,
+                Err(e) => panic!("{codec} {direction:?} caps claim {width}x{height} but open refused: {e}"),
+            };
+            let submitted = enc
+                .submit(VideoEncoderInput {
+                    frame: sized_frame(width, height, 0, format),
+                    key_frame: true,
+                })
+                .is_ok();
+            let id = enc.flush().unwrap();
+            let chunks = drain(enc.as_mut(), id);
+            let mut dec = match backend().open_video_decoder(VideoDecoderConfig {
+                codec: codec.clone(),
+                width,
+                height,
+                bit_depth: depth,
+                ..Default::default()
+            }) {
+                Ok(dec) => dec,
+                Err(e) => panic!("{codec} {direction:?} caps claim {width}x{height} but decode open refused: {e}"),
+            };
+            let mut submitted_all = submitted;
+            for chunk in chunks {
+                if dec.submit(chunk).is_err() {
+                    submitted_all = false;
+                }
+            }
+            let id = dec.flush().unwrap();
+            let frames = drain(dec.as_mut(), id);
+            assert!(
+                submitted_all && frames.len() == 1 && frames[0].width == width && frames[0].height == height,
+                "{codec} {direction:?} caps claim {width}x{height} but the round trip produced {} frames",
+                frames.len()
+            );
         }
     }
 }

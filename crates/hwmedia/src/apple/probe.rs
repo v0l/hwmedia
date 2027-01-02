@@ -23,7 +23,7 @@ use objc2_video_toolbox::{
 
 use crate::apple::cf::{dict, out_ptr};
 use crate::apple::formats;
-pub use crate::apple::sizes::{largest_size, SIZE_LADDER, SizeLimit};
+pub use crate::apple::sizes::{largest_size, SizeLimit};
 use crate::Instance;
 
 pub fn video_codec_type(codec: &Codec) -> Option<CMVideoCodecType> {

@@ -571,6 +571,44 @@ pub(crate) fn open_trial_session(
     .ok()
 }
 
+struct TrialOutcome {
+    status: Status,
+    image: bool,
+    dropped: bool,
+}
+
+unsafe extern "C-unwind" fn record_outcome(
+    refcon: *mut c_void,
+    _source: *mut c_void,
+    status: Status,
+    flags: VTDecodeInfoFlags,
+    image: *mut CVImageBuffer,
+    _pts: CMTime,
+    _duration: CMTime,
+) {
+    let outcome = unsafe { &mut *(refcon as *mut TrialOutcome) };
+    outcome.status = status;
+    outcome.image = !image.is_null();
+    outcome.dropped = flags.contains(VTDecodeInfoFlags::FrameDropped);
+}
+
+fn open_recording_session(
+    description: &CMFormatDescription,
+    outcome: &mut TrialOutcome,
+) -> Option<CFRetained<VTDecompressionSession>> {
+    let record = VTDecompressionOutputCallbackRecord {
+        decompressionOutputCallback: Some(record_outcome),
+        decompressionOutputRefCon: outcome as *mut TrialOutcome as *mut c_void,
+    };
+    create_session(
+        description,
+        record,
+        Some(frames::pixel_format_for_depth(8)),
+        false,
+    )
+    .ok()
+}
+
 pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
     if family_of(codec).is_none() {
         return trial_description(codec, width, height, None, None, 8)
@@ -600,7 +638,12 @@ pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool 
         return false;
     }
     let sample = nal::to_length_prefixed(&slices);
-    let Some(session) = open_trial_session(&description) else {
+    let mut outcome = TrialOutcome {
+        status: 1,
+        image: false,
+        dropped: false,
+    };
+    let Some(session) = open_recording_session(&description, &mut outcome) else {
         return false;
     };
     let buffer = match sample_buffer(
@@ -629,7 +672,8 @@ pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool 
         session.finish_delayed_frames();
         session.wait_for_asynchronous_frames();
     }
-    true
+    drop(session);
+    crate::apple::sizes::decode_accepted(outcome.status, outcome.image, outcome.dropped)
 }
 
 impl Core {

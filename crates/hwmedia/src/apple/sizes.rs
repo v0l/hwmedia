@@ -41,9 +41,29 @@ pub fn largest_size(opens: impl Fn(u32, u32) -> bool) -> Option<SizeLimit> {
     }
 }
 
+pub fn decode_accepted(status: i32, image_present: bool, dropped: bool) -> bool {
+    status == 0 && image_present && !dropped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successful_callback_with_an_image_is_accepted() {
+        assert!(decode_accepted(0, true, false));
+    }
+
+    #[test]
+    fn a_callback_without_an_image_is_refused() {
+        assert!(!decode_accepted(0, false, false));
+    }
+
+    #[test]
+    fn a_failed_or_dropped_callback_is_refused() {
+        assert!(!decode_accepted(1, true, false));
+        assert!(!decode_accepted(0, true, true));
+    }
 
     #[test]
     fn landscape_hit_with_portrait_transpose_does_not_claim_the_square() {
