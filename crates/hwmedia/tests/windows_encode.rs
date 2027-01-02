@@ -202,7 +202,7 @@ fn picture_p010(width: u32, height: u32, n: i64) -> VideoFrame {
     let row = w * 2;
     let mut data = Vec::with_capacity(row * (h + h / 2));
     for byte in &planes[0].data {
-        data.extend_from_slice(&(*byte as u16 * 4).to_le_bytes());
+        data.extend_from_slice(&(*byte as u16 * 64).to_le_bytes());
     }
     planes[0] = Plane { data, stride: row };
     let planes = std::mem::take(planes);
