@@ -105,7 +105,7 @@ impl HevcDecoder {
             return Ok(());
         }
         if sps.bit_depth_chroma != sps.bit_depth_luma
-            || !matches!(sps.chroma_format_idc, 1 | 2 | 3)
+            || !matches!(sps.chroma_format_idc, 1..=3)
             || sps.separate_colour_plane
             || !matches!(depth, 8 | 10 | 12)
         {

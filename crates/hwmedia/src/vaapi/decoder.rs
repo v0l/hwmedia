@@ -818,7 +818,7 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
                 if shift == 0 {
                     data.extend_from_slice(row_bytes);
                 } else {
-                    for pair in row_bytes.chunks_exact(2) {
+                    for pair in row_bytes.as_chunks::<2>().0 {
                         let value = u16::from_le_bytes([pair[0], pair[1]]) >> shift;
                         data.extend_from_slice(&value.to_le_bytes());
                     }
@@ -844,7 +844,7 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
                 if shift == 0 {
                     data.extend_from_slice(row_bytes);
                 } else {
-                    for sample in row_bytes.chunks_exact(2) {
+                    for sample in row_bytes.as_chunks::<2>().0 {
                         let value = u16::from_le_bytes([sample[0], sample[1]]) >> shift;
                         data.extend_from_slice(&value.to_le_bytes());
                     }
