@@ -76,6 +76,7 @@ pub fn hevc_nal_type(nal: &[u8]) -> u8 {
 pub enum Family {
     H264,
     Hevc,
+    ProRes,
 }
 
 impl Family {
@@ -83,6 +84,7 @@ impl Family {
         match self {
             Family::H264 => h264_nal_type(nal),
             Family::Hevc => hevc_nal_type(nal),
+            Family::ProRes => 0,
         }
     }
 
@@ -91,6 +93,7 @@ impl Family {
         match self {
             Family::H264 => t == 7 || t == 8 || t == 13,
             Family::Hevc => (32..=34).contains(&t),
+            Family::ProRes => false,
         }
     }
 
@@ -99,6 +102,7 @@ impl Family {
         match self {
             Family::H264 => matches!(t, 7 | 8 | 9 | 13),
             Family::Hevc => matches!(t, 32..=35),
+            Family::ProRes => false,
         }
     }
 }

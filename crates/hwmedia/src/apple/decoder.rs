@@ -207,6 +207,12 @@ fn family_of(codec: &Codec) -> Option<Family> {
 }
 
 fn describe_nal_video(family: Family, sets: &[Vec<u8>]) -> Result<CFRetained<CMFormatDescription>> {
+    if matches!(family, Family::ProRes) {
+        return Err(Error::unsupported(
+            crate::Layer::Backend,
+            "ProRes has no parameter sets",
+        ));
+    }
     let mut pointers: Vec<NonNull<u8>> = sets
         .iter()
         .filter_map(|s| NonNull::new(s.as_ptr() as *mut u8))
@@ -226,6 +232,7 @@ fn describe_nal_video(family: Family, sets: &[Vec<u8>]) -> Result<CFRetained<CMF
                 LENGTH_SIZE as i32,
                 out_const_ptr(&mut raw),
             ),
+            Family::ProRes => unreachable!(),
             Family::Hevc => CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                 None,
                 pointers.len(),

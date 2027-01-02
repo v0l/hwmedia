@@ -21,7 +21,14 @@ fn frame(index: i64, format: PixelFormat) -> VideoFrame {
 }
 
 fn sized_frame(width: u32, height: u32, index: i64, format: PixelFormat) -> VideoFrame {
-    let bytes = if format == PixelFormat::P010 { 2 } else { 1 };
+    let bytes = if matches!(
+        format,
+        PixelFormat::P010 | PixelFormat::P210 | PixelFormat::I444P16
+    ) {
+        2
+    } else {
+        1
+    };
     let stride = width as usize * bytes;
     let mut luma = vec![0u8; stride * height as usize];
     for y in 0..height as usize {
@@ -36,7 +43,12 @@ fn sized_frame(width: u32, height: u32, index: i64, format: PixelFormat) -> Vide
             }
         }
     }
-    let chroma = vec![128u8; stride * height as usize / 2];
+    let chroma_rows = if matches!(format, PixelFormat::P210 | PixelFormat::I444P16) {
+        height as usize
+    } else {
+        height as usize / 2
+    };
+    let chroma = vec![128u8; stride * chroma_rows];
     let chroma = if bytes == 2 {
         chroma.chunks(2).flat_map(|_| [0x00, 0x80]).collect()
     } else {
@@ -460,6 +472,7 @@ fn prores_real_frames_decode_and_match_ffmpeg() {
             width: w as u32,
             height: h as u32,
             bit_depth: 10,
+            chroma: hwmedia::ChromaFormat::Yuv422,
             output: OutputPreference::Cpu(PixelFormat::P210),
             ..Default::default()
         })
@@ -543,6 +556,11 @@ fn streams_with_chroma_the_decoder_cannot_deliver_are_unsupported() {
                 width: 160,
                 height: 96,
                 packaging: Packaging::AnnexB,
+                chroma: if codec == Codec::ProRes {
+                    hwmedia::ChromaFormat::Yuv422
+                } else {
+                    hwmedia::ChromaFormat::Yuv420
+                },
                 ..Default::default()
             })
             .expect("open decoder");
@@ -577,6 +595,7 @@ fn prores_decoder_opens_on_hardware() {
             codec: Codec::ProRes,
             width: 1920,
             height: 1080,
+            chroma: hwmedia::ChromaFormat::Yuv422,
             ..Default::default()
         })
         .expect("open prores decoder");
@@ -860,6 +879,135 @@ fn h264_ten_bit_is_probed_and_decodes_to_the_reference_p010() {
         decoded == include_bytes!("fixtures/h264_10.p010"),
         "pixels differ"
     );
+}
+
+fn prores_variant_hardware_encode(
+    profile: u32,
+    chroma: hwmedia::ChromaFormat,
+    format: PixelFormat,
+) {
+    let caps = backend().capabilities();
+    if caps
+        .find(Media::Video, Direction::Encode, &Codec::ProRes)
+        .is_empty()
+    {
+        println!("skipped: no hardware prores encoder");
+        return;
+    }
+    let mut enc = backend()
+        .open_video_encoder(VideoEncoderConfig {
+            codec: Codec::ProRes,
+            width: W,
+            height: H,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            profile: Some(profile),
+            bit_depth: 10,
+            chroma,
+            bitrate_bps: 20_000_000,
+            ..Default::default()
+        })
+        .expect("open prores encoder");
+    let mut chunks = Vec::new();
+    for i in 0..4i64 {
+        let mut input = VideoEncoderInput {
+            frame: frame(i, format),
+            key_frame: i == 0,
+        };
+        loop {
+            match enc.submit(input) {
+                Ok(()) => break,
+                Err(e) => {
+                    input = e.into_input();
+                    if let Some(Event::Output(c)) = enc.poll() {
+                        chunks.push(c);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+    let id = enc.flush().unwrap();
+    chunks.extend(drain(enc.as_mut(), id));
+    assert_eq!(
+        chunks.len(),
+        4,
+        "prores {profile} encode produced wrong chunk count"
+    );
+    assert!(chunks[0].key);
+    assert!(chunks.iter().all(|c| !c.data.is_empty()));
+}
+
+#[test]
+fn prores_422_hq_hardware_encode() {
+    prores_variant_hardware_encode(2, hwmedia::ChromaFormat::Yuv422, PixelFormat::P210);
+}
+
+#[test]
+fn prores_422_lt_hardware_encode() {
+    prores_variant_hardware_encode(3, hwmedia::ChromaFormat::Yuv422, PixelFormat::P210);
+}
+
+#[test]
+fn prores_422_proxy_hardware_encode() {
+    prores_variant_hardware_encode(4, hwmedia::ChromaFormat::Yuv422, PixelFormat::P210);
+}
+
+#[test]
+fn prores_4444_hardware_encode() {
+    prores_variant_hardware_encode(5, hwmedia::ChromaFormat::Yuv444, PixelFormat::I444P16);
+}
+
+#[test]
+fn prores_4444_xq_hardware_encode() {
+    prores_variant_hardware_encode(6, hwmedia::ChromaFormat::Yuv444, PixelFormat::I444P16);
+}
+
+#[test]
+fn prores_422_hardware_encode_round_trips() {
+    let caps = backend().capabilities();
+    let entries = caps.find(Media::Video, Direction::Encode, &Codec::ProRes);
+    if entries.is_empty() {
+        println!("skipped: no hardware prores encoder");
+        return;
+    }
+    let mut enc = backend()
+        .open_video_encoder(VideoEncoderConfig {
+            codec: Codec::ProRes,
+            width: W,
+            height: H,
+            frame_rate_num: 30,
+            frame_rate_den: 1,
+            bit_depth: 10,
+            chroma: hwmedia::ChromaFormat::Yuv422,
+            bitrate_bps: 20_000_000,
+            ..Default::default()
+        })
+        .expect("open prores encoder");
+    let mut chunks = Vec::new();
+    for i in 0..4i64 {
+        let mut input = VideoEncoderInput {
+            frame: frame(i, PixelFormat::P210),
+            key_frame: i == 0,
+        };
+        loop {
+            match enc.submit(input) {
+                Ok(()) => break,
+                Err(e) => {
+                    input = e.into_input();
+                    if let Some(Event::Output(c)) = enc.poll() {
+                        chunks.push(c);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+    let id = enc.flush().unwrap();
+    chunks.extend(drain(enc.as_mut(), id));
+    assert_eq!(chunks.len(), 4, "prores encode produced wrong chunk count");
+    assert!(chunks[0].key);
+    assert!(chunks.iter().all(|c| !c.data.is_empty()));
 }
 
 #[test]

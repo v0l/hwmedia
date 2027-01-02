@@ -6,7 +6,9 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_H264,
+    kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_AppleProRes422HQ,
+    kCMVideoCodecType_AppleProRes422LT, kCMVideoCodecType_AppleProRes422Proxy,
+    kCMVideoCodecType_AppleProRes4444, kCMVideoCodecType_AppleProRes4444XQ, kCMVideoCodecType_H264,
     kCMVideoCodecType_HEVC, kCMVideoCodecType_JPEG, kCMVideoCodecType_VP9, CMVideoCodecType,
 };
 use objc2_video_toolbox::{
@@ -49,6 +51,18 @@ pub fn video_codec_type(codec: &Codec) -> Option<CMVideoCodecType> {
         Codec::Vp9 => Some(kCMVideoCodecType_VP9),
         Codec::ProRes => Some(kCMVideoCodecType_AppleProRes422),
         Codec::Jpeg => Some(kCMVideoCodecType_JPEG),
+        _ => None,
+    }
+}
+
+pub fn prores_codec_type(profile: Option<u32>) -> Option<CMVideoCodecType> {
+    match profile.unwrap_or(1) {
+        1 => Some(kCMVideoCodecType_AppleProRes422),
+        2 => Some(kCMVideoCodecType_AppleProRes422HQ),
+        3 => Some(kCMVideoCodecType_AppleProRes422LT),
+        4 => Some(kCMVideoCodecType_AppleProRes422Proxy),
+        5 => Some(kCMVideoCodecType_AppleProRes4444),
+        6 => Some(kCMVideoCodecType_AppleProRes4444XQ),
         _ => None,
     }
 }
@@ -277,28 +291,63 @@ fn encoder_profiles(codec: &Codec, codec_type: CMVideoCodecType) -> Vec<ProfileC
 }
 
 fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
-    if !matches!(codec, Codec::H264 | Codec::Hevc) {
-        return None;
+    match codec {
+        Codec::ProRes => None,
+        Codec::H264 | Codec::Hevc => {
+            let codec_type = video_codec_type(&codec)?;
+            let size = largest_size(|w, h| trial_encoder(codec_type, w, h, false).is_some())?;
+            let session = trial_encoder(codec_type, 640, 360, false)?;
+            let mut caps = CodecCaps::new(
+                Media::Video,
+                Direction::Encode,
+                codec.clone(),
+                Implementation::Hardware,
+            );
+            caps.max_width = size.max_width;
+            caps.max_height = size.max_height;
+            caps.max_short_side = size.max_short_side;
+            caps.rate_control = encoder_rate_controls(&session);
+            caps.max_temporal_layers = encoder_temporal_layers(&session);
+            caps.low_latency = trial_encoder(codec_type, 640, 360, true).is_some();
+            caps.profiles = encoder_profiles(&codec, codec_type);
+            caps.chroma_formats = vec![ChromaFormat::Yuv420];
+            caps.bit_depths = formats::encoder_bit_depths(&codec, codec_type);
+            caps.max_instances = instance_limit(encoder_instance_limit(codec_type));
+            Some(caps)
+        }
+        _ => None,
     }
-    let codec_type = video_codec_type(&codec)?;
-    let size = largest_size(|w, h| trial_encoder(codec_type, w, h, false).is_some())?;
-    let session = trial_encoder(codec_type, 640, 360, false)?;
+}
+
+fn prores_encoder_entries() -> Option<CodecCaps> {
+    let first = prores_codec_type(Some(1))?;
+    let size = largest_size(|w, h| trial_encoder(first, w, h, false).is_some())?;
     let mut caps = CodecCaps::new(
         Media::Video,
         Direction::Encode,
-        codec.clone(),
+        Codec::ProRes,
         Implementation::Hardware,
     );
     caps.max_width = size.max_width;
     caps.max_height = size.max_height;
     caps.max_short_side = size.max_short_side;
-    caps.rate_control = encoder_rate_controls(&session);
-    caps.max_temporal_layers = encoder_temporal_layers(&session);
-    caps.low_latency = trial_encoder(codec_type, 640, 360, true).is_some();
-    caps.profiles = encoder_profiles(&codec, codec_type);
-    caps.chroma_formats = vec![ChromaFormat::Yuv420];
-    caps.bit_depths = formats::encoder_bit_depths(&codec, codec_type);
-    caps.max_instances = instance_limit(encoder_instance_limit(codec_type));
+    caps.profiles = (1..=6)
+        .filter_map(|profile| {
+            let codec_type = prores_codec_type(Some(profile))?;
+            trial_encoder(codec_type, 640, 360, false)
+                .is_some()
+                .then_some(ProfileCaps {
+                    profile,
+                    max_level: 0,
+                })
+        })
+        .collect();
+    if caps.profiles.is_empty() {
+        return None;
+    }
+    caps.chroma_formats = vec![ChromaFormat::Yuv422, ChromaFormat::Yuv444];
+    caps.bit_depths = vec![10];
+    caps.max_instances = instance_limit(encoder_instance_limit(first));
     Some(caps)
 }
 
@@ -382,13 +431,19 @@ fn decoder_entry(codec: Codec) -> Option<CodecCaps> {
 
 pub fn probe() -> Capabilities {
     let mut caps = Capabilities::empty("apple");
-    for codec in [Codec::H264, Codec::Hevc, Codec::Av1, Codec::ProRes] {
+    for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
         if let Some(entry) = decoder_entry(codec.clone()) {
             caps.entries.push(entry);
         }
         if let Some(entry) = encoder_entry(codec) {
             caps.entries.push(entry);
         }
+    }
+    if let Some(entry) = decoder_entry(Codec::ProRes) {
+        caps.entries.push(entry);
+    }
+    if let Some(entry) = prores_encoder_entries() {
+        caps.entries.push(entry);
     }
     if let Some(entry) = decoder_entry(Codec::Vp9) {
         caps.entries.push(entry);
