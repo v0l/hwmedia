@@ -122,6 +122,7 @@ const fn surface(rt: u32, fourcc: u32, bits_per_pixel: u32) -> SurfaceFormat {
         bits_per_pixel,
         bytes_per_sample: 1,
         pixel: PixelFormat::Nv12,
+        byte_order: 1,
     }
 }
 

@@ -79,6 +79,7 @@ pub struct SurfaceFormat {
     pub bits_per_pixel: u32,
     pub bytes_per_sample: usize,
     pub pixel: PixelFormat,
+    pub byte_order: u32,
 }
 
 pub const NV12: SurfaceFormat = SurfaceFormat {
@@ -87,6 +88,7 @@ pub const NV12: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 12,
     bytes_per_sample: 1,
     pixel: PixelFormat::Nv12,
+    byte_order: 1,
 };
 
 pub const P010: SurfaceFormat = SurfaceFormat {
@@ -95,6 +97,7 @@ pub const P010: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 2,
     pixel: PixelFormat::P010,
+    byte_order: 1,
 };
 
 pub const P012: SurfaceFormat = SurfaceFormat {
@@ -103,6 +106,7 @@ pub const P012: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 2,
     pixel: PixelFormat::P012,
+    byte_order: 2,
 };
 
 pub const NV16: SurfaceFormat = SurfaceFormat {
@@ -111,6 +115,7 @@ pub const NV16: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 16,
     bytes_per_sample: 1,
     pixel: PixelFormat::Nv16,
+    byte_order: 1,
 };
 
 pub const P210: SurfaceFormat = SurfaceFormat {
@@ -119,6 +124,7 @@ pub const P210: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 32,
     bytes_per_sample: 2,
     pixel: PixelFormat::P210,
+    byte_order: 1,
 };
 
 pub const P216: SurfaceFormat = SurfaceFormat {
@@ -127,6 +133,7 @@ pub const P216: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 32,
     bytes_per_sample: 2,
     pixel: PixelFormat::P216,
+    byte_order: 2,
 };
 
 pub const I444: SurfaceFormat = SurfaceFormat {
@@ -135,6 +142,7 @@ pub const I444: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 1,
     pixel: PixelFormat::I444,
+    byte_order: 1,
 };
 
 pub const P410: SurfaceFormat = SurfaceFormat {
@@ -143,6 +151,7 @@ pub const P410: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 48,
     bytes_per_sample: 2,
     pixel: PixelFormat::I444P16,
+    byte_order: 1,
 };
 
 pub const P412: SurfaceFormat = SurfaceFormat {
@@ -151,6 +160,7 @@ pub const P412: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 48,
     bytes_per_sample: 2,
     pixel: PixelFormat::I444P12,
+    byte_order: 2,
 };
 
 impl SurfaceFormat {
@@ -485,9 +495,9 @@ pub struct MappedImage<'a> {
 fn image_format(format: SurfaceFormat) -> ImageFormat {
     ImageFormat {
         fourcc: format.fourcc,
-        byte_order: 1,
+        byte_order: format.byte_order,
         bits_per_pixel: format.bits_per_pixel,
-        depth: 0,
+        depth: u32::from(format.depth()),
         red_mask: 0,
         green_mask: 0,
         blue_mask: 0,
