@@ -128,6 +128,7 @@ impl HevcDecoder {
             (4, 10, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN10,
             (4, 12, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN12,
             (3, _, _) => super::caps::PROFILE_HEVC_SCC,
+            (4, _, _) => super::caps::PROFILE_HEVC_REXT,
             _ => {
                 return Err(Error::unsupported(
                     Layer::Capability,
