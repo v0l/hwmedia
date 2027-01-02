@@ -110,9 +110,27 @@ impl Vp9Decoder {
             kind: ATTRIB_RT_FORMAT,
             value: format.rt,
         }];
-        let config = Config::new(&self.dev, profile, 1, &mut attribs)?;
+        let config = match Config::new(&self.dev, profile, 1, &mut attribs) {
+            Ok(config) => config,
+            Err(e) if e.kind == crate::ErrorKind::Unsupported => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    format!("driver refuses VP9 profile {profile} at {depth} bit {:?}: {e}", chroma),
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         let count = 8 + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, format, h.width, h.height, count)?;
+        let pool = match SurfacePool::new(&self.dev, format, h.width, h.height, count) {
+            Ok(pool) => pool,
+            Err(e) if e.kind == crate::ErrorKind::Unsupported => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    format!("driver refuses {:?} for VP9 profile {profile}: {e}", format.pixel),
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &config, h.width, h.height, &mut ids)?;
         self.config = Some(config);
