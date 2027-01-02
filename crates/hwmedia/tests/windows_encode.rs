@@ -258,7 +258,6 @@ fn hevc_main10_round_trips_at_ten_bit() {
         .unwrap_or_else(|e| panic!("10 bit HEVC decoder: {e}"));
     let frames = drive(decoder.as_mut(), chunks).unwrap();
     assert_eq!(frames.len() as i64, FRAMES);
-    println!("chunks: {} total bytes {}", chunks.len(), chunks.iter().map(|c| c.data.len()).sum::<usize>());
     for (n, frame) in frames.iter().enumerate() {
         let FrameData::Cpu { format, .. } = &frame.data else {
             panic!("asked for CPU frames");
