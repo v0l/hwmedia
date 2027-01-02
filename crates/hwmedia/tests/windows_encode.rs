@@ -258,11 +258,13 @@ fn hevc_main10_round_trips_at_ten_bit() {
         .unwrap_or_else(|e| panic!("10 bit HEVC decoder: {e}"));
     let frames = drive(decoder.as_mut(), chunks).unwrap();
     assert_eq!(frames.len() as i64, FRAMES);
+    println!("chunks: {} total bytes {}", chunks.len(), chunks.iter().map(|c| c.data.len()).sum::<usize>());
     for (n, frame) in frames.iter().enumerate() {
         let FrameData::Cpu { format, .. } = &frame.data else {
             panic!("asked for CPU frames");
         };
         assert_eq!(*format, PixelFormat::P010);
+        println!("frame {n} got {:?} want {:?}", &bytes(frame)[..16], &bytes(&picture_p010(width, height, n as i64))[..16]);
         let db = psnr(&bytes(frame), &bytes(&picture_p010(width, height, n as i64)));
         assert!(db > CLOSE_ENOUGH_DB, "frame {n}: {db:.1} dB");
     }
