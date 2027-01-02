@@ -803,9 +803,10 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         let (w, h) = (size.0 as usize, size.1 as usize);
         let (sx, sy) = format.chroma_downsample();
         let bps = format.bytes_per_sample;
-        let shift = match format.depth() {
-            10 => 6,
-            12 => 4,
+        let shift = match (format.depth(), format.byte_order) {
+            (10, _) => 6,
+            (12, 1) => 4,
+            (12, _) => 0,
             _ => 0,
         };
         let take = |planes: &mut Vec<Plane>, index: usize, rows: usize, cols: usize| {
