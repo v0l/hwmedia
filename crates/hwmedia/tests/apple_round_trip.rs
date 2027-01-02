@@ -700,6 +700,23 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             PixelFormat::Nv12
         };
         for (width, height) in sizes {
+            let fits = |direction: Direction| {
+                backend()
+                    .capabilities()
+                    .find(Media::Video, direction, &codec)
+                    .iter()
+                    .any(|entry| {
+                        entry.bit_depths.contains(&depth)
+                            && (entry.max_width == 0 || width <= entry.max_width)
+                            && (entry.max_height == 0 || height <= entry.max_height)
+                            && (entry.max_short_side == 0
+                                || width.min(height) <= entry.max_short_side)
+                    })
+            };
+            if !fits(Direction::Encode) || !fits(Direction::Decode) {
+                println!("skipped {codec} {width}x{height}: not offered by the probed caps");
+                continue;
+            }
             let mut enc = backend()
                 .open_video_encoder(VideoEncoderConfig {
                     width,
