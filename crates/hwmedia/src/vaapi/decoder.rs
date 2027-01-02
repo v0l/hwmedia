@@ -803,7 +803,11 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         let (w, h) = (size.0 as usize, size.1 as usize);
         let (sx, sy) = format.chroma_downsample();
         let bps = format.bytes_per_sample;
-        let pack12 = format.depth() == 12;
+        let shift = match format.depth() {
+            10 => 6,
+            12 => 4,
+            _ => 0,
+        };
         let take = |planes: &mut Vec<Plane>, index: usize, rows: usize, cols: usize| {
             let pitch = image.image.pitches[index] as usize;
             let offset = image.image.offsets[index] as usize;
@@ -811,13 +815,13 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
             let mut data = Vec::with_capacity(line * rows);
             for row in 0..rows {
                 let row_bytes = &bytes[offset + row * pitch..offset + row * pitch + line];
-                if pack12 {
+                if shift == 0 {
+                    data.extend_from_slice(row_bytes);
+                } else {
                     for pair in row_bytes.chunks_exact(2) {
-                        let value = u16::from_le_bytes([pair[0], pair[1]]) >> 4;
+                        let value = u16::from_le_bytes([pair[0], pair[1]]) >> shift;
                         data.extend_from_slice(&value.to_le_bytes());
                     }
-                } else {
-                    data.extend_from_slice(row_bytes);
                 }
             }
             planes.push(Plane { data, stride: line });
@@ -837,15 +841,13 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
             let mut data = Vec::with_capacity(line * ch);
             for row in 0..ch {
                 let row_bytes = &bytes[offset + row * pitch..offset + row * pitch + line];
-                if pack12 {
-                    let mut row = Vec::with_capacity(line);
-                    for sample in row_bytes.chunks_exact(2) {
-                        let value = u16::from_le_bytes([sample[0], sample[1]]) >> 4;
-                        row.extend_from_slice(&value.to_le_bytes());
-                    }
-                    data.extend_from_slice(&row);
-                } else {
+                if shift == 0 {
                     data.extend_from_slice(row_bytes);
+                } else {
+                    for sample in row_bytes.chunks_exact(2) {
+                        let value = u16::from_le_bytes([sample[0], sample[1]]) >> shift;
+                        data.extend_from_slice(&value.to_le_bytes());
+                    }
                 }
             }
             planes.push(Plane { data, stride: line });
