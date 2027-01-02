@@ -8,15 +8,15 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
-    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
-    CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
-    kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
-    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
+    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 
 use crate::apple::cf::{dict, out_ptr};
@@ -32,7 +32,11 @@ pub(crate) const P210: u32 = kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
 pub(crate) const P444: u32 = kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange;
 
 pub(crate) fn pixel_format_for_depth(bit_depth: u8) -> u32 {
-    if bit_depth > 8 { P010 } else { NV12 }
+    if bit_depth > 8 {
+        P010
+    } else {
+        NV12
+    }
 }
 
 pub(crate) fn format_of(code: u32) -> Option<PixelFormat> {
@@ -230,13 +234,13 @@ pub(crate) fn buffer_from_native(frame: &NativeFrame) -> Result<PixelBuffer> {
 
 pub(crate) fn color_of(buffer: &CVPixelBuffer) -> ColorSpace {
     use objc2_core_video::{
-        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020,
-        kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferColorPrimariesKey,
-        kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+        kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020,
+        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_P3_D65,
+        kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+        kCVImageBufferTransferFunction_ITU_R_709_2,
         kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferTransferFunction_sRGB,
-        kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
-        kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_2020,
-        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020,
+        kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     };
     let attachment = |key: &CFString| unsafe { buffer.attachment(key, ptr::null_mut()) };
     let same = |value: &Option<CFRetained<CFType>>, other: &CFString| {

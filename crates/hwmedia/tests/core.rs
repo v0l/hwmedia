@@ -1,7 +1,8 @@
 use hwmedia::fake::{FakeBackend, Script};
 use hwmedia::{
-    Backend, Capabilities, Chunk, Codec, CodecCaps, Direction, EmptyBackend, ErrorKind, Event,
-    Implementation, Layer, Media, SubmitError, VideoDecoderConfig,
+    Backend, Capabilities, ChromaFormat, Chunk, Codec, CodecCaps, Direction, EmptyBackend,
+    ErrorKind, Event, Implementation, Layer, Media, SubmitError, VideoDecoderConfig,
+    VideoEncoderConfig,
 };
 
 fn config(codec: Codec) -> VideoDecoderConfig {
@@ -11,6 +12,54 @@ fn config(codec: Codec) -> VideoDecoderConfig {
         height: 360,
         ..Default::default()
     }
+}
+
+#[test]
+fn prores_yuv420_is_refused_not_upgraded() {
+    let mut decode_caps = Capabilities::empty("fake");
+    let mut decode_entry = CodecCaps::new(
+        Media::Video,
+        Direction::Decode,
+        Codec::ProRes,
+        Implementation::Hardware,
+    );
+    decode_entry.bit_depths = vec![10];
+    decode_entry.chroma_formats = vec![ChromaFormat::Yuv422];
+    decode_caps.entries.push(decode_entry);
+    let mut decoder = config(Codec::ProRes);
+    decoder.bit_depth = 10;
+    let refused = decode_caps
+        .check(Media::Video, Direction::Decode, &decoder)
+        .err()
+        .unwrap();
+    assert_eq!(refused.kind, ErrorKind::Unsupported, "{refused}");
+
+    let mut encode_caps = Capabilities::empty("fake");
+    let mut encode_entry = CodecCaps::new(
+        Media::Video,
+        Direction::Encode,
+        Codec::ProRes,
+        Implementation::Hardware,
+    );
+    encode_entry.bit_depths = vec![10];
+    encode_entry.chroma_formats = vec![ChromaFormat::Yuv422, ChromaFormat::Yuv444];
+    encode_caps.entries.push(encode_entry);
+    let encoder = VideoEncoderConfig {
+        codec: Codec::ProRes,
+        width: 640,
+        height: 360,
+        frame_rate_num: 30,
+        frame_rate_den: 1,
+        bit_depth: 10,
+        chroma: ChromaFormat::Yuv420,
+        bitrate_bps: 20_000_000,
+        ..Default::default()
+    };
+    let refused = encode_caps
+        .check(Media::Video, Direction::Encode, &encoder)
+        .err()
+        .unwrap();
+    assert_eq!(refused.kind, ErrorKind::Unsupported, "{refused}");
 }
 
 #[test]

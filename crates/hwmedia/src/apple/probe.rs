@@ -6,20 +6,19 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    CMVideoCodecType, kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422,
-    kCMVideoCodecType_AppleProRes422HQ, kCMVideoCodecType_AppleProRes422LT,
-    kCMVideoCodecType_AppleProRes422Proxy, kCMVideoCodecType_AppleProRes4444,
-    kCMVideoCodecType_AppleProRes4444XQ, kCMVideoCodecType_H264, kCMVideoCodecType_HEVC,
-    kCMVideoCodecType_JPEG, kCMVideoCodecType_VP9,
+    kCMVideoCodecType_AV1, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_AppleProRes422HQ,
+    kCMVideoCodecType_AppleProRes422LT, kCMVideoCodecType_AppleProRes422Proxy,
+    kCMVideoCodecType_AppleProRes4444, kCMVideoCodecType_AppleProRes4444XQ, kCMVideoCodecType_H264,
+    kCMVideoCodecType_HEVC, kCMVideoCodecType_JPEG, kCMVideoCodecType_VP9, CMVideoCodecType,
 };
 use objc2_video_toolbox::{
-    VTCompressionSession, VTIsHardwareDecodeSupported, VTSessionCopyProperty, VTSessionSetProperty,
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_Quality,
     kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
-    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
+    VTIsHardwareDecodeSupported, VTSessionCopyProperty, VTSessionSetProperty,
 };
 
 use crate::apple::cf::{dict, out_ptr};
@@ -77,8 +76,8 @@ pub fn hardware_encoder_spec() -> CFRetained<objc2_core_foundation::CFDictionary
     )])
 }
 
-pub fn low_latency_encoder_spec()
--> CFRetained<objc2_core_foundation::CFDictionary<CFString, CFType>> {
+pub fn low_latency_encoder_spec(
+) -> CFRetained<objc2_core_foundation::CFDictionary<CFString, CFType>> {
     let yes: &CFType = CFBoolean::new(true).as_ref();
     dict(&[
         (

@@ -211,11 +211,7 @@ impl ConfigInfo for VideoDecoderConfig {
     fn fits(&self, entry: &CodecCaps) -> Result<()> {
         size_fits(self.width, self.height, entry)?;
         profile_fits(self.profile, self.level, entry)?;
-        let chroma = match (&self.codec, self.chroma) {
-            (Codec::ProRes, ChromaFormat::Yuv420) => ChromaFormat::Yuv422,
-            (_, chroma) => chroma,
-        };
-        depth_chroma_fit(self.bit_depth, chroma, entry)?;
+        depth_chroma_fit(self.bit_depth, self.chroma, entry)?;
         if self.low_latency && !entry.low_latency {
             return Err(Error::unsupported(
                 crate::error::Layer::Capability,
@@ -251,11 +247,7 @@ impl ConfigInfo for VideoEncoderConfig {
             ));
         }
         profile_fits(self.profile, self.level, entry)?;
-        let chroma = match (&self.codec, self.chroma) {
-            (Codec::ProRes, ChromaFormat::Yuv420) => ChromaFormat::Yuv422,
-            (_, chroma) => chroma,
-        };
-        depth_chroma_fit(self.bit_depth, chroma, entry)?;
+        depth_chroma_fit(self.bit_depth, self.chroma, entry)?;
         if self.codec != Codec::ProRes {
             listed("rate control", &self.rate_control, &entry.rate_control)?;
         }
