@@ -212,14 +212,15 @@ fn decode(b: &VaapiBackend, case: &Case) -> Result<Vec<VideoFrame>, hwmedia::Err
     };
     let mut dec = b.open_video_decoder(config)?;
     let mut frames = Vec::new();
-    let mut drain = |dec: &mut Box<hwmedia::VideoDecoder>| {
+    let mut drain = |dec: &mut Box<hwmedia::VideoDecoder>| -> Result<(), hwmedia::Error> {
         while let Some(e) = dec.poll() {
             match e {
                 Event::Output(f) => frames.push(f),
-                Event::Error(e) => panic!("{e}"),
+                Event::Error(e) => return Err(e),
                 _ => {}
             }
         }
+        Ok(())
     };
     for mut chunk in chunks(case) {
         loop {
@@ -227,12 +228,12 @@ fn decode(b: &VaapiBackend, case: &Case) -> Result<Vec<VideoFrame>, hwmedia::Err
                 Ok(()) => break,
                 Err(SubmitError::Full(back)) => {
                     chunk = back;
-                    drain(&mut dec);
+                    drain(&mut dec)?;
                 }
                 Err(SubmitError::Failed(e, _)) => return Err(e),
             }
         }
-        drain(&mut dec);
+        drain(&mut dec)?;
     }
     let id = dec.flush()?;
     loop {
