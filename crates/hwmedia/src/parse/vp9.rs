@@ -1,5 +1,5 @@
 use super::bits::BitReader;
-use super::vp9_quant::{AC_Q_10, DC_Q_10};
+use super::vp9_quant::{AC_Q_10, AC_Q_12, DC_Q_10, DC_Q_12};
 
 pub const KEY_FRAME: u32 = 0;
 const SYNC_CODE: u32 = 0x49_83_42;
@@ -34,17 +34,19 @@ const AC_Q_TAIL: [i16; 160] = [
 
 pub fn dc_q(index: i32, bit_depth: u32) -> i16 {
     let index = index.clamp(0, 255) as usize;
-    if bit_depth > 8 {
-        DC_Q_10[index]
-    } else {
-        DC_Q[index]
+    match bit_depth {
+        12 => DC_Q_12[index],
+        10 => DC_Q_10[index],
+        _ => DC_Q[index],
     }
 }
 
 pub fn ac_q(index: i32, bit_depth: u32) -> i16 {
     let index = index.clamp(0, 255);
-    if bit_depth > 8 {
-        return AC_Q_10[index as usize];
+    match bit_depth {
+        12 => return AC_Q_12[index as usize],
+        10 => return AC_Q_10[index as usize],
+        _ => {}
     }
     match index {
         0 => 4,
@@ -184,6 +186,7 @@ pub struct Persistent {
     pub features: [[SegmentFeature; 4]; 8],
     pub slot_sizes: [(u32, u32); 8],
     pub bit_depth: u32,
+    pub subsampling: (u32, u32),
 }
 
 impl Default for Persistent {
@@ -197,6 +200,7 @@ impl Default for Persistent {
             features: [[SegmentFeature::default(); 4]; 8],
             slot_sizes: [(0, 0); 8],
             bit_depth: 8,
+            subsampling: (1, 1),
         }
     }
 }
@@ -355,6 +359,7 @@ pub fn parse_frame_header(data: &[u8], state: &mut Persistent) -> Option<FrameHe
         }
         color_config(&mut r, &mut h)?;
         state.bit_depth = h.bit_depth;
+        state.subsampling = h.subsampling;
         frame_size(&mut r, &mut h)?;
         render_size(&mut r)?;
         h.refresh_flags = 0xff;
@@ -372,12 +377,13 @@ pub fn parse_frame_header(data: &[u8], state: &mut Persistent) -> Option<FrameHe
                 h.subsampling = (1, 1);
             }
             state.bit_depth = h.bit_depth;
+            state.subsampling = h.subsampling;
             h.refresh_flags = r.bits(8)? as u8;
             frame_size(&mut r, &mut h)?;
             render_size(&mut r)?;
         } else {
             h.bit_depth = state.bit_depth;
-            h.subsampling = (1, 1);
+            h.subsampling = state.subsampling;
             h.refresh_flags = r.bits(8)? as u8;
             for i in 0..3 {
                 h.ref_idx[i] = r.bits(3)? as usize;

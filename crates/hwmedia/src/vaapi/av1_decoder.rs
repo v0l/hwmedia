@@ -102,7 +102,7 @@ impl Av1Decoder {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     "AV1 chroma subsampling is not decoded through VA-API",
-                ))
+                ));
             }
         };
         let format = SurfaceFormat::of(seq.bit_depth, chroma)?;

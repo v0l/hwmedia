@@ -10,6 +10,7 @@ use crate::{
 use super::bits::{split_annex_b, split_length_prefixed};
 use super::ffi::*;
 use super::h264::*;
+use super::packed;
 use super::probe::Device;
 use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
@@ -803,58 +804,39 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         let (w, h) = (size.0 as usize, size.1 as usize);
         let (sx, sy) = format.chroma_downsample();
         let bps = format.bytes_per_sample;
-        let shift = match format.depth() {
-            10 => 6,
-            12 => 4,
-            _ => 0,
-        };
-        let take = |planes: &mut Vec<Plane>, index: usize, rows: usize, cols: usize| {
-            let pitch = image.image.pitches[index] as usize;
-            let offset = image.image.offsets[index] as usize;
-            let line = cols * bps;
-            let mut data = Vec::with_capacity(line * rows);
-            for row in 0..rows {
-                let row_bytes = &bytes[offset + row * pitch..offset + row * pitch + line];
-                if shift == 0 {
-                    data.extend_from_slice(row_bytes);
-                } else {
-                    for pair in row_bytes.as_chunks::<2>().0 {
-                        let value = u16::from_le_bytes([pair[0], pair[1]]) >> shift;
-                        data.extend_from_slice(&value.to_le_bytes());
-                    }
-                }
-            }
-            planes.push(Plane { data, stride: line });
-        };
-        let copy = take;
-        let mut planes = Vec::new();
-        copy(&mut planes, 0, h, w);
+        if let Some(line) = packed::row_bytes(format.fourcc, w) {
+            let pitch = image.image.pitches[0] as usize;
+            let offset = image.image.offsets[0] as usize;
+            let rows: Vec<&[u8]> = (0..h)
+                .map(|row| &bytes[offset + row * pitch..][..line])
+                .collect();
+            return Ok(FrameData::Cpu {
+                format: format.pixel,
+                planes: vec![packed::unpack(format.fourcc, &rows, w)],
+            });
+        }
         let cw = w.div_ceil(sx);
         let ch = h.div_ceil(sy);
-        if matches!(format.chroma(), crate::ChromaFormat::Yuv444) {
-            copy(&mut planes, 1, ch, cw);
-            copy(&mut planes, 2, ch, cw);
-        } else {
-            let pitch = image.image.pitches[1] as usize;
-            let offset = image.image.offsets[1] as usize;
-            let line = cw * 2 * bps;
-            let mut data = Vec::with_capacity(line * ch);
-            for row in 0..ch {
-                let row_bytes = &bytes[offset + row * pitch..offset + row * pitch + line];
-                if shift == 0 {
-                    data.extend_from_slice(row_bytes);
-                } else {
-                    for sample in row_bytes.as_chunks::<2>().0 {
-                        let value = u16::from_le_bytes([sample[0], sample[1]]) >> shift;
-                        data.extend_from_slice(&value.to_le_bytes());
-                    }
-                }
+        let line = w * bps;
+        let chroma: &[(usize, usize)] = match format.chroma() {
+            crate::ChromaFormat::Yuv444 => &[(1, 1), (2, 1)],
+            _ => &[(1, 2)],
+        };
+        let mut data = Vec::with_capacity(line * h * 3);
+        let mut copy = |index: usize, rows: usize, length: usize| {
+            let pitch = image.image.pitches[index] as usize;
+            let offset = image.image.offsets[index] as usize;
+            for row in 0..rows {
+                data.extend_from_slice(&bytes[offset + row * pitch..][..length]);
             }
-            planes.push(Plane { data, stride: line });
+        };
+        copy(0, h, line);
+        for &(index, samples) in chroma {
+            copy(index, ch, cw * samples * bps);
         }
         Ok(FrameData::Cpu {
             format: format.pixel,
-            planes,
+            planes: vec![Plane { data, stride: line }],
         })
     }
 }

@@ -79,7 +79,6 @@ pub struct SurfaceFormat {
     pub bits_per_pixel: u32,
     pub bytes_per_sample: usize,
     pub pixel: PixelFormat,
-    pub byte_order: u32,
 }
 
 pub const NV12: SurfaceFormat = SurfaceFormat {
@@ -88,7 +87,6 @@ pub const NV12: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 12,
     bytes_per_sample: 1,
     pixel: PixelFormat::Nv12,
-    byte_order: 1,
 };
 
 pub const P010: SurfaceFormat = SurfaceFormat {
@@ -97,7 +95,6 @@ pub const P010: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 2,
     pixel: PixelFormat::P010,
-    byte_order: 1,
 };
 
 pub const P012: SurfaceFormat = SurfaceFormat {
@@ -106,7 +103,6 @@ pub const P012: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 2,
     pixel: PixelFormat::P012,
-    byte_order: 2,
 };
 
 pub const NV16: SurfaceFormat = SurfaceFormat {
@@ -115,7 +111,6 @@ pub const NV16: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 16,
     bytes_per_sample: 1,
     pixel: PixelFormat::Nv16,
-    byte_order: 1,
 };
 
 pub const P210: SurfaceFormat = SurfaceFormat {
@@ -124,7 +119,6 @@ pub const P210: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 32,
     bytes_per_sample: 2,
     pixel: PixelFormat::P210,
-    byte_order: 1,
 };
 
 pub const P216: SurfaceFormat = SurfaceFormat {
@@ -133,7 +127,6 @@ pub const P216: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 32,
     bytes_per_sample: 2,
     pixel: PixelFormat::P216,
-    byte_order: 2,
 };
 
 pub const I444: SurfaceFormat = SurfaceFormat {
@@ -142,7 +135,6 @@ pub const I444: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 24,
     bytes_per_sample: 1,
     pixel: PixelFormat::I444,
-    byte_order: 1,
 };
 
 pub const P410: SurfaceFormat = SurfaceFormat {
@@ -151,7 +143,6 @@ pub const P410: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 48,
     bytes_per_sample: 2,
     pixel: PixelFormat::I444P16,
-    byte_order: 1,
 };
 
 pub const P412: SurfaceFormat = SurfaceFormat {
@@ -160,8 +151,30 @@ pub const P412: SurfaceFormat = SurfaceFormat {
     bits_per_pixel: 48,
     bytes_per_sample: 2,
     pixel: PixelFormat::I444P12,
-    byte_order: 2,
 };
+
+const fn packed(
+    rt: u32,
+    fourcc: u32,
+    bits_per_pixel: u32,
+    bytes_per_sample: usize,
+    pixel: PixelFormat,
+) -> SurfaceFormat {
+    SurfaceFormat {
+        rt,
+        fourcc,
+        bits_per_pixel,
+        bytes_per_sample,
+        pixel,
+    }
+}
+
+pub const YUY2: SurfaceFormat = packed(RT_YUV422, FOURCC_YUY2, 16, 1, PixelFormat::Nv16);
+pub const Y210: SurfaceFormat = packed(RT_YUV422_10, FOURCC_Y210, 32, 2, PixelFormat::P210);
+pub const Y212: SurfaceFormat = packed(RT_YUV422_12, FOURCC_Y212, 32, 2, PixelFormat::P216);
+pub const XYUV: SurfaceFormat = packed(RT_YUV444, FOURCC_XYUV, 32, 1, PixelFormat::I444);
+pub const Y410: SurfaceFormat = packed(RT_YUV444_10, FOURCC_Y410, 32, 2, PixelFormat::I444P16);
+pub const Y412: SurfaceFormat = packed(RT_YUV444_12, FOURCC_Y412, 64, 2, PixelFormat::I444P12);
 
 impl SurfaceFormat {
     pub fn of_depth(depth: u8) -> Result<SurfaceFormat> {
@@ -173,16 +186,28 @@ impl SurfaceFormat {
             (8, ChromaFormat::Yuv420) => Ok(NV12),
             (10, ChromaFormat::Yuv420) => Ok(P010),
             (12, ChromaFormat::Yuv420) => Ok(P012),
-            (8, ChromaFormat::Yuv422) => Ok(NV16),
-            (10, ChromaFormat::Yuv422) => Ok(P210),
-            (12, ChromaFormat::Yuv422) => Ok(P216),
-            (8, ChromaFormat::Yuv444) => Ok(I444),
-            (10, ChromaFormat::Yuv444) => Ok(P410),
-            (12, ChromaFormat::Yuv444) => Ok(P412),
+            (8, ChromaFormat::Yuv422) => Ok(YUY2),
+            (10, ChromaFormat::Yuv422) => Ok(Y210),
+            (12, ChromaFormat::Yuv422) => Ok(Y212),
+            (8, ChromaFormat::Yuv444) => Ok(XYUV),
+            (10, ChromaFormat::Yuv444) => Ok(Y410),
+            (12, ChromaFormat::Yuv444) => Ok(Y412),
             (depth, chroma) => Err(Error::unsupported(
                 crate::Layer::Capability,
                 format!("{depth} bit {chroma:?} video is not handled through VA-API"),
             )),
+        }
+    }
+
+    fn fallback(&self) -> Option<SurfaceFormat> {
+        match self.fourcc {
+            FOURCC_YUY2 => Some(NV16),
+            FOURCC_Y210 => Some(P210),
+            FOURCC_Y212 => Some(P216),
+            FOURCC_XYUV => Some(I444),
+            FOURCC_Y410 => Some(P410),
+            FOURCC_Y412 => Some(P412),
+            _ => None,
         }
     }
 
@@ -223,6 +248,22 @@ pub struct SurfacePool {
 
 impl SurfacePool {
     pub fn new(
+        dev: &Arc<Device>,
+        format: SurfaceFormat,
+        width: u32,
+        height: u32,
+        count: usize,
+    ) -> Result<Arc<Self>> {
+        match Self::create(dev, format, width, height, count) {
+            Err(e) if e.kind == crate::ErrorKind::Unsupported => match format.fallback() {
+                Some(other) => Self::create(dev, other, width, height, count),
+                None => Err(e),
+            },
+            made => made,
+        }
+    }
+
+    fn create(
         dev: &Arc<Device>,
         format: SurfaceFormat,
         width: u32,
@@ -495,7 +536,7 @@ fn image_format(format: SurfaceFormat) -> ImageFormat {
         fourcc: format.fourcc,
         byte_order: 1,
         bits_per_pixel: format.bits_per_pixel,
-        depth: u32::from(format.depth()),
+        depth: 0,
         red_mask: 0,
         green_mask: 0,
         blue_mask: 0,

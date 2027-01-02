@@ -204,7 +204,7 @@ pub(crate) fn semi_planar(planes: &[Plane], height: usize) -> crate::Result<Semi
         _ => {
             return Err(crate::Error::invalid_config(
                 "the frame needs one or two planes",
-            ))
+            ));
         }
     };
     if split.luma.len() < split.luma_stride * height

@@ -309,6 +309,7 @@ pub struct Sps {
     pub temporal_mvp: bool,
     pub strong_intra_smoothing: bool,
     pub colour: Colour,
+    pub range_flags: u32,
 }
 
 impl Sps {
@@ -456,9 +457,15 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
     let temporal_mvp = r.flag()?;
     let strong_intra_smoothing = r.flag()?;
     let mut colour = Colour::default();
-    if r.flag()? {
-        parse_vui_colour(&mut r, &mut colour);
-    }
+    let vui = r.flag()?;
+    let vui_read = vui && parse_vui_colour(&mut r, &mut colour).is_some();
+    let range_flags = if profile_idc != 4 {
+        0
+    } else if vui && !vui_read {
+        return None;
+    } else {
+        parse_sps_range(&mut r, vui, max_sub_layers_minus1)?
+    };
     Some(Sps {
         id,
         vps_id,
@@ -497,11 +504,147 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
         temporal_mvp,
         strong_intra_smoothing,
         colour,
+        range_flags,
     })
+}
+
+fn parse_sps_range(r: &mut BitReader, vui: bool, max_sub_layers_minus1: u32) -> Option<u32> {
+    if vui {
+        skip_vui_tail(r, max_sub_layers_minus1)?;
+    }
+    if !r.flag()? {
+        return Some(0);
+    }
+    let range = r.flag()?;
+    r.skip(7)?;
+    let mut flags = 0;
+    if range {
+        for bit in 0..9 {
+            flags |= u32::from(r.flag()?) << bit;
+        }
+    }
+    Some(flags)
+}
+
+fn skip_vui_tail(r: &mut BitReader, max_sub_layers_minus1: u32) -> Option<()> {
+    if r.flag()? {
+        r.ue()?;
+        r.ue()?;
+    }
+    r.skip(3)?;
+    if r.flag()? {
+        for _ in 0..4 {
+            r.ue()?;
+        }
+    }
+    if r.flag()? {
+        r.skip(32)?;
+        r.skip(32)?;
+        if r.flag()? {
+            r.ue()?;
+        }
+        if r.flag()? {
+            skip_hrd(r, max_sub_layers_minus1)?;
+        }
+    }
+    if r.flag()? {
+        r.skip(3)?;
+        for _ in 0..5 {
+            r.ue()?;
+        }
+    }
+    Some(())
+}
+
+fn skip_hrd(r: &mut BitReader, max_sub_layers_minus1: u32) -> Option<()> {
+    let nal = r.flag()?;
+    let vcl = r.flag()?;
+    let mut sub_pic = false;
+    if nal || vcl {
+        sub_pic = r.flag()?;
+        if sub_pic {
+            r.skip(19)?;
+        }
+        r.skip(8)?;
+        if sub_pic {
+            r.skip(4)?;
+        }
+        r.skip(15)?;
+    }
+    for _ in 0..=max_sub_layers_minus1 {
+        let fixed = r.flag()? || r.flag()?;
+        let mut low_delay = false;
+        if fixed {
+            r.ue()?;
+        } else {
+            low_delay = r.flag()?;
+        }
+        let count = if low_delay { 0 } else { r.ue()? };
+        if count > 31 {
+            return None;
+        }
+        for _ in 0..u32::from(nal) + u32::from(vcl) {
+            for _ in 0..=count {
+                r.ue()?;
+                r.ue()?;
+                if sub_pic {
+                    r.ue()?;
+                    r.ue()?;
+                }
+                r.skip(1)?;
+            }
+        }
+    }
+    Some(())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PpsRange {
+    pub log2_max_transform_skip_minus2: u32,
+    pub cross_component_prediction: bool,
+    pub chroma_qp_offset_list_enabled: bool,
+    pub diff_cu_chroma_qp_offset_depth: u32,
+    pub chroma_qp_offset_list_len_minus1: u32,
+    pub cb_qp_offsets: [i8; 6],
+    pub cr_qp_offsets: [i8; 6],
+    pub log2_sao_offset_scale_luma: u32,
+    pub log2_sao_offset_scale_chroma: u32,
+}
+
+fn parse_pps_range(r: &mut BitReader, transform_skip: bool) -> Option<PpsRange> {
+    let mut range = PpsRange::default();
+    if !r.flag().unwrap_or(false) {
+        return Some(range);
+    }
+    let present = r.flag()?;
+    r.skip(7)?;
+    if !present {
+        return Some(range);
+    }
+    if transform_skip {
+        range.log2_max_transform_skip_minus2 = r.ue()?;
+    }
+    range.cross_component_prediction = r.flag()?;
+    range.chroma_qp_offset_list_enabled = r.flag()?;
+    if range.chroma_qp_offset_list_enabled {
+        range.diff_cu_chroma_qp_offset_depth = r.ue()?;
+        range.chroma_qp_offset_list_len_minus1 = r.ue()?;
+        if range.chroma_qp_offset_list_len_minus1 > 5 {
+            return None;
+        }
+        for i in 0..=range.chroma_qp_offset_list_len_minus1 as usize {
+            range.cb_qp_offsets[i] = r.se()? as i8;
+            range.cr_qp_offsets[i] = r.se()? as i8;
+        }
+    }
+    range.log2_sao_offset_scale_luma = r.ue()?;
+    range.log2_sao_offset_scale_chroma = r.ue()?;
+    Some(range)
 }
 
 #[derive(Clone, Debug)]
 pub struct Pps {
+    pub range: PpsRange,
     pub id: u32,
     pub sps_id: u32,
     pub dependent_slice_segments: bool,
@@ -629,7 +772,9 @@ pub fn parse_pps(nal: &[u8]) -> Option<Pps> {
     let lists_modification_present = r.flag()?;
     let log2_parallel_merge_level = r.ue()? + 2;
     let slice_header_extension_present = r.flag()?;
+    let range = parse_pps_range(&mut r, transform_skip)?;
     Some(Pps {
+        range,
         id,
         sps_id,
         dependent_slice_segments,
@@ -718,6 +863,7 @@ pub struct SliceHeader {
     pub qp_delta: i32,
     pub cb_qp_offset: i32,
     pub cr_qp_offset: i32,
+    pub cu_chroma_qp_offset_enabled: bool,
     pub deblocking_disabled: bool,
     pub beta_offset_div2: i32,
     pub tc_offset_div2: i32,
@@ -998,6 +1144,9 @@ pub fn parse_slice_header(
         if pps.slice_chroma_qp_offsets_present {
             sh.cb_qp_offset = r.se().ok_or_else(bad)?;
             sh.cr_qp_offset = r.se().ok_or_else(bad)?;
+        }
+        if pps.range.chroma_qp_offset_list_enabled {
+            sh.cu_chroma_qp_offset_enabled = r.flag().ok_or_else(bad)?;
         }
         let override_flag = pps.deblocking_override_enabled && r.flag().ok_or_else(bad)?;
         sh.deblocking_disabled = pps.deblocking_disabled;

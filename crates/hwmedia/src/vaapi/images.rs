@@ -122,7 +122,6 @@ const fn surface(rt: u32, fourcc: u32, bits_per_pixel: u32) -> SurfaceFormat {
         bits_per_pixel,
         bytes_per_sample: 1,
         pixel: PixelFormat::Nv12,
-        byte_order: 1,
     }
 }
 
@@ -207,7 +206,7 @@ fn planes_of(
             return Err(Error::platform(
                 -1,
                 format!("the driver decoded to the unknown layout {other:#010x}"),
-            ))
+            ));
         }
     };
     Ok(Planes { y, u, v, chroma })
@@ -442,7 +441,7 @@ impl Decoder {
                         picture.width,
                         picture.height,
                         self.format,
-                    )
+                    );
                 }
                 Err(e) => refusal = e,
             }
@@ -628,7 +627,7 @@ pub fn open_decoder(
             return Err(Error::unsupported(
                 Layer::Backend,
                 format!("the VA-API image decoder gives Rgba8 or Nv12, not {other:?}"),
-            ))
+            ));
         }
     };
     let decoder = Decoder {

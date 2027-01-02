@@ -7,6 +7,7 @@ mod hevc_decoder;
 mod hevc_encoder;
 mod images;
 mod nvd;
+mod packed;
 mod probe;
 mod queue;
 mod structs;
@@ -110,21 +111,8 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         PROFILE_HEVC_MAIN444 if decode => RT_YUV444,
         PROFILE_HEVC_MAIN444_10 if decode => RT_YUV444_10,
         PROFILE_HEVC_MAIN444_12 if decode => RT_YUV444_12,
-        PROFILE_HEVC_SCC if decode => {
-            RT_YUV420
-                | RT_YUV420_10
-                | RT_YUV420_12
-                | RT_YUV444
-                | RT_YUV444_10
-                | RT_YUV444_12
-        }
         PROFILE_HEVC_REXT if decode => {
-            RT_YUV422
-                | RT_YUV422_10
-                | RT_YUV422_12
-                | RT_YUV444
-                | RT_YUV444_10
-                | RT_YUV444_12
+            RT_YUV422 | RT_YUV422_10 | RT_YUV422_12 | RT_YUV444 | RT_YUV444_10 | RT_YUV444_12
         }
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
         PROFILE_AV1_1 if decode => {
@@ -143,22 +131,7 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         }
         PROFILE_JPEG_BASELINE => RT_YUV420,
         PROFILE_VP9_2 => RT_YUV420_10 | RT_YUV420_12,
-        PROFILE_VP9_1 if decode => {
-            RT_YUV422
-                | RT_YUV422_10
-                | RT_YUV422_12
-                | RT_YUV444
-                | RT_YUV444_10
-                | RT_YUV444_12
-        }
-        PROFILE_VP9_3 if decode => {
-            RT_YUV422
-                | RT_YUV422_10
-                | RT_YUV422_12
-                | RT_YUV444
-                | RT_YUV444_10
-                | RT_YUV444_12
-        }
+        PROFILE_VP9_1 | PROFILE_VP9_3 if decode => RT_YUV444 | RT_YUV444_10 | RT_YUV444_12,
         _ => 0,
     }
 }

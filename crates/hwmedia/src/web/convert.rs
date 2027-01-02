@@ -87,12 +87,10 @@ pub fn pixel_format_to_web(format: PixelFormat) -> Result<VideoPixelFormat> {
                 "WebCodecs has no 10 or 12 bit biplanar frame format",
             ))
         }
-        PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => {
-            Err(Error::unsupported(
-                Layer::Backend,
-                "this crate does not pass 4:4:4 frames to WebCodecs",
-            ))
-        }
+        PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => Err(Error::unsupported(
+            Layer::Backend,
+            "this crate does not pass 4:4:4 frames to WebCodecs",
+        )),
         PixelFormat::Nv16 => Err(Error::unsupported(
             Layer::Backend,
             "WebCodecs has no 4:2:2 biplanar frame format",
@@ -137,7 +135,7 @@ pub async fn copy_frame_to_cpu(
                     "the browser only converts frames to RGBA, not {format:?}; this frame is {:?}",
                     frame.format()
                 ),
-            ))
+            ));
         }
         None => own.unwrap_or_else(|| {
             options.set_format(VideoPixelFormat::Rgba);
@@ -290,7 +288,7 @@ pub fn audio_to_web(data: &AudioData) -> Result<web_sys::AudioData> {
         _ => {
             return Err(Error::invalid_config(
                 "sample storage does not match the sample format",
-            ))
+            ));
         }
     };
     let array = Uint8Array::from(bytes.as_slice());

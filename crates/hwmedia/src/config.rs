@@ -49,7 +49,10 @@ impl OutputPreference {
         if want != format.pixel {
             return Err(Error::unsupported(
                 crate::error::Layer::Backend,
-                format!("this stream is delivered as {:?}, not {want:?}", format.pixel),
+                format!(
+                    "this stream is delivered as {:?}, not {want:?}",
+                    format.pixel
+                ),
             ));
         }
         Ok(())

@@ -13,7 +13,9 @@ use super::ffi::{
     SURFACE_ATTRIB_MAX_WIDTH, SURFACE_ATTRIB_MIN_HEIGHT, SURFACE_ATTRIB_MIN_WIDTH,
     SURFACE_ATTRIB_PIXEL_FORMAT, VA_ATTRIB_NOT_SUPPORTED, VA_STATUS_SUCCESS,
 };
-use super::va::{Config, SurfaceFormat, SurfacePool, NV12, P010};
+use super::va::{
+    Config, SurfaceFormat, SurfacePool, NV12, P010, P012, XYUV, Y210, Y212, Y410, Y412, YUY2,
+};
 
 const LARGEST_CODING_BLOCK: u32 = 64;
 
@@ -270,7 +272,7 @@ impl Device {
     }
 
     pub fn probe(self: &Arc<Self>) -> Vec<ProbedConfig> {
-        let exported = [NV12, P010]
+        let exported = [NV12, P010, P012, YUY2, Y210, Y212, XYUV, Y410, Y412]
             .into_iter()
             .filter(|format| self.exports(*format))
             .fold(0, |bits, format| bits | format.rt);

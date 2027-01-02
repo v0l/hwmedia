@@ -6,7 +6,7 @@ use crate::{
 
 use super::ffi::*;
 use super::probe::Device;
-use super::queue::{Meta, Queue, SPARE_SURFACES, VaCodec};
+use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 use super::vp9::*;
@@ -79,7 +79,6 @@ impl Vp9Decoder {
         let depth = h.bit_depth as u8;
         let chroma = match h.subsampling {
             (1, 1) => crate::ChromaFormat::Yuv420,
-            (1, 0) => crate::ChromaFormat::Yuv422,
             (0, 0) => crate::ChromaFormat::Yuv444,
             _ => {
                 return Err(Error::unsupported(
@@ -187,19 +186,7 @@ impl Vp9Decoder {
             for b in &buffers {
                 ctx.destroy_buffer(*b);
             }
-            match result {
-                Ok(()) => {}
-                Err(e) if matches!(e.kind, crate::ErrorKind::Platform(_)) => {
-                    return Err(Error::unsupported(
-                        Layer::Capability,
-                        format!(
-                            "driver rejected VP9 profile {} at {} bit: {e}",
-                            h.profile, h.bit_depth
-                        ),
-                    ));
-                }
-                Err(e) => return Err(e),
-            }
+            result?;
             for i in 0..8 {
                 if h.refresh_flags & (1 << i) != 0 {
                     self.slots[i] = Some(surface.clone());
@@ -273,11 +260,7 @@ impl Vp9Decoder {
             pic.segment_pred_probs = [255; 3];
         }
         pic.profile = h.profile as u8;
-        pic.bit_depth = if h.bit_depth == 12 {
-            2
-        } else {
-            h.bit_depth as u8
-        };
+        pic.bit_depth = h.bit_depth as u8;
         buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &pic)?);
 
         let mut sp: SliceParameterVp9 = zeroed();

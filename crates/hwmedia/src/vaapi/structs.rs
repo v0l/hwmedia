@@ -369,6 +369,56 @@ impl PictureHevc {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct PictureRangeHevc {
+    pub range_extension_pic_fields: u32,
+    pub diff_cu_chroma_qp_offset_depth: u8,
+    pub chroma_qp_offset_list_len_minus1: u8,
+    pub log2_sao_offset_scale_luma: u8,
+    pub log2_sao_offset_scale_chroma: u8,
+    pub log2_max_transform_skip_block_size_minus2: u8,
+    pub cb_qp_offset_list: [i8; 6],
+    pub cr_qp_offset_list: [i8; 6],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureScreenHevc {
+    pub screen_content_pic_fields: u32,
+    pub palette_max_size: u8,
+    pub delta_palette_max_predictor_size: u8,
+    pub predictor_palette_size: u8,
+    pub predictor_palette_entries: [[u16; 128]; 3],
+    pub pps_act_qp_offsets: [i8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PictureParameterHevcExtension {
+    pub base: PictureParameterHevc,
+    pub rext: PictureRangeHevc,
+    pub scc: PictureScreenHevc,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SliceRangeHevc {
+    pub luma_offset_l0: [i16; 15],
+    pub chroma_offset_l0: [[i16; 2]; 15],
+    pub luma_offset_l1: [i16; 15],
+    pub chroma_offset_l1: [[i16; 2]; 15],
+    pub slice_ext_flags: u32,
+    pub slice_act_qp_offsets: [i8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SliceParameterHevcExtension {
+    pub base: SliceParameterHevc,
+    pub rext: SliceRangeHevc,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct PictureParameterHevc {
     pub curr_pic: PictureHevc,
     pub reference_frames: [PictureHevc; 15],

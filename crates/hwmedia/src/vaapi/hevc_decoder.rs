@@ -10,7 +10,7 @@ use crate::{
 use super::ffi::*;
 use super::hevc::*;
 use super::probe::Device;
-use super::queue::{Meta, Queue, SPARE_SURFACES, VaCodec};
+use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 
@@ -22,6 +22,9 @@ struct Pic {
     size: (u32, u32),
     color: ColorSpace,
 }
+
+const EXTENDED_PRECISION: u32 = 1 << 4;
+const HIGH_PRECISION_OFFSETS: u32 = 1 << 6;
 
 pub struct HevcDecoder {
     dev: Arc<Device>,
@@ -58,10 +61,10 @@ impl HevcDecoder {
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 1 && p != 2 && p != 3 && p != 4) {
+        if matches!(cfg.profile, Some(p) if p != 1 && p != 2 && p != 4) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only HEVC Main, Main 10, Main 12, Main 4:2:2, Main 4:4:4 and SCC profiles are decoded through VA-API",
+                "only HEVC Main, Main 10, Main 12, Main 4:2:2 and Main 4:4:4 profiles are decoded through VA-API",
             ));
         }
         let mut decoder = HevcDecoder {
@@ -119,6 +122,12 @@ impl HevcDecoder {
             2 => crate::ChromaFormat::Yuv422,
             _ => crate::ChromaFormat::Yuv444,
         };
+        if sps.range_flags & EXTENDED_PRECISION != 0 {
+            return Err(Error::unsupported(
+                Layer::Capability,
+                "HEVC extended precision processing is not decoded through VA-API",
+            ));
+        }
         let format = SurfaceFormat::of(depth, chroma)?;
         self.cfg.output.check_format(format)?;
         let profile = match (sps.profile_idc, depth, chroma) {
@@ -133,7 +142,6 @@ impl HevcDecoder {
             (4, 8, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN,
             (4, 10, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN10,
             (4, 12, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN12,
-            (3, _, _) => super::caps::PROFILE_HEVC_SCC,
             (4, _, _) => super::caps::PROFILE_HEVC_REXT,
             _ => {
                 return Err(Error::unsupported(
@@ -218,19 +226,7 @@ impl HevcDecoder {
         for b in &buffers {
             ctx.destroy_buffer(*b);
         }
-        match result {
-            Ok(()) => {}
-            Err(e) if matches!(e.kind, crate::ErrorKind::Platform(_)) => {
-                return Err(Error::unsupported(
-                    Layer::Capability,
-                    format!(
-                        "driver rejected HEVC profile {} at {} bit chroma_format_idc {}: {e}",
-                        sps.profile_idc, sps.bit_depth_luma, sps.chroma_format_idc
-                    ),
-                ));
-            }
-            Err(e) => return Err(e),
-        }
+        result?;
         let pic = Pic {
             surface,
             pts: chunk.pts_us,
@@ -365,7 +361,34 @@ impl HevcDecoder {
         pic.pps_tc_offset_div2 = pps.tc_offset_div2 as i8;
         pic.num_extra_slice_header_bits = pps.num_extra_slice_header_bits as u8;
         pic.st_rps_bits = first.st_rps_bits;
-        buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &pic)?);
+        let extended = sps.profile_idc == 4;
+        if sps.range_flags & HIGH_PRECISION_OFFSETS != 0
+            && (pps.weighted_pred || pps.weighted_bipred)
+        {
+            return Err(Error::unsupported(
+                Layer::Capability,
+                "HEVC high precision weighted prediction is not decoded through VA-API",
+            ));
+        }
+        if extended {
+            let r = &pps.range;
+            let mut full: PictureParameterHevcExtension = zeroed();
+            full.base = pic;
+            full.rext.range_extension_pic_fields = sps.range_flags
+                | (b(r.cross_component_prediction) << 9)
+                | (b(r.chroma_qp_offset_list_enabled) << 10);
+            full.rext.diff_cu_chroma_qp_offset_depth = r.diff_cu_chroma_qp_offset_depth as u8;
+            full.rext.chroma_qp_offset_list_len_minus1 = r.chroma_qp_offset_list_len_minus1 as u8;
+            full.rext.log2_sao_offset_scale_luma = r.log2_sao_offset_scale_luma as u8;
+            full.rext.log2_sao_offset_scale_chroma = r.log2_sao_offset_scale_chroma as u8;
+            full.rext.log2_max_transform_skip_block_size_minus2 =
+                r.log2_max_transform_skip_minus2 as u8;
+            full.rext.cb_qp_offset_list = r.cb_qp_offsets;
+            full.rext.cr_qp_offset_list = r.cr_qp_offsets;
+            buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &full)?);
+        } else {
+            buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &pic)?);
+        }
 
         if sps.scaling_list_enabled {
             let lists = pps
@@ -458,7 +481,18 @@ impl HevcDecoder {
             sp.five_minus_max_num_merge_cand = sh.five_minus_max_merge_cand as u8;
             sp.num_entry_point_offsets = sh.num_entry_points as u16;
             sp.slice_data_num_emu_prevn_bytes = sh.emulation_bytes as u16;
-            buffers.push(ctx.buffer(BUFFER_SLICE_PARAMETER, &sp)?);
+            if extended {
+                let mut full: SliceParameterHevcExtension = zeroed();
+                full.base = sp;
+                full.rext.luma_offset_l0 = sp.luma_offset_l0.map(i16::from);
+                full.rext.luma_offset_l1 = sp.luma_offset_l1.map(i16::from);
+                full.rext.chroma_offset_l0 = sp.chroma_offset_l0.map(|p| p.map(i16::from));
+                full.rext.chroma_offset_l1 = sp.chroma_offset_l1.map(|p| p.map(i16::from));
+                full.rext.slice_ext_flags = b(sh.cu_chroma_qp_offset_enabled);
+                buffers.push(ctx.buffer(BUFFER_SLICE_PARAMETER, &full)?);
+            } else {
+                buffers.push(ctx.buffer(BUFFER_SLICE_PARAMETER, &sp)?);
+            }
             buffers.push(ctx.buffer_slice(BUFFER_SLICE_DATA, nal)?);
         }
         ctx.picture(surface.id, buffers)
