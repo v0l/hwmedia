@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- NVIDIA 4:2:2 decode and encode (H.264 and HEVC, 8 and 10 bit) with the new `PixelFormat::Nv16` and the existing `PixelFormat::P210`, and NVENC H.264 10 bit encode, where the GPU reports them (Blackwell). Encoding H.264 10 bit needs a driver with NVENC 13.0.
 - `import_to_wgpu` takes Windows D3D11 NV12 and P010 shared frames on a wgpu Vulkan device with `VULKAN_EXTERNAL_MEMORY_WIN32`. The two planes are copied apart on the GPU first, and `device_identity` reports the adapter LUID there.
 - V4L2 stateful H.264 encode (Raspberry Pi 4) from CPU NV12 frames, VBR and CBR. The Pi firmware starts CBR with Baseline profile only, so with no profile asked the highest profile that starts is used.
 - VideoToolbox VP9 hardware decode, 8 and 10 bit 4:2:0, where the machine has it.

@@ -56,7 +56,27 @@ pub fn library_loads(names: &[&str]) -> bool {
         .any(|name| unsafe { libloading::Library::new(*name) }.is_ok())
 }
 
+const SDK13_API_VERSION: u32 = 13;
+const STRUCT_MARK: u32 = 0x7 << 28;
+const STRUCT_EXTENDED: u32 = 1 << 31;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Revision {
+    Sdk12,
+    Sdk13,
+}
+
+fn stamp(revision: Revision, sdk12: u32, sdk13_struct: u32) -> u32 {
+    match revision {
+        Revision::Sdk12 => sdk12,
+        Revision::Sdk13 => {
+            SDK13_API_VERSION | (sdk13_struct << 16) | STRUCT_MARK | (sdk12 & STRUCT_EXTENDED)
+        }
+    }
+}
+
 pub struct EncodeApi {
+    pub revision: Revision,
     pub open_session_ex: OpenSessionEx,
     pub guid_count: GuidCount,
     pub guids: GuidList,
@@ -134,8 +154,13 @@ impl EncodeApi {
                 NVENCAPI_MINOR_VERSION
             ));
         }
+        let revision = if (version >> 4) >= SDK13_API_VERSION {
+            Revision::Sdk13
+        } else {
+            Revision::Sdk12
+        };
         let mut list = NV_ENCODE_API_FUNCTION_LIST {
-            version: NV_ENCODE_API_FUNCTION_LIST_VER,
+            version: stamp(revision, NV_ENCODE_API_FUNCTION_LIST_VER, 2),
             ..Default::default()
         };
         let status = unsafe { create_instance(&mut list) };
@@ -149,6 +174,7 @@ impl EncodeApi {
             };
         }
         Ok(EncodeApi {
+            revision,
             open_session_ex: pick!(nvEncOpenEncodeSessionEx),
             guid_count: pick!(nvEncGetEncodeGUIDCount),
             guids: pick!(nvEncGetEncodeGUIDs),
@@ -201,11 +227,15 @@ impl Session {
         api: &'static EncodeApi,
         context: std::sync::Arc<cudarc::driver::CudaContext>,
     ) -> Result<Self, Error> {
+        let revision = api.revision;
         let mut params = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
-            version: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
+            version: stamp(revision, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, 1),
             deviceType: NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
             device: context.cu_ctx().cast(),
-            apiVersion: NVENCAPI_VERSION,
+            apiVersion: match revision {
+                Revision::Sdk12 => NVENCAPI_VERSION,
+                Revision::Sdk13 => SDK13_API_VERSION,
+            },
             ..unsafe { std::mem::zeroed() }
         };
         let mut handle = std::ptr::null_mut();
@@ -221,6 +251,10 @@ impl Session {
             handle,
             context,
         })
+    }
+
+    pub fn stamp(&self, sdk12: u32, sdk13_struct: u32) -> u32 {
+        stamp(self.api.revision, sdk12, sdk13_struct)
     }
 
     pub fn encode_guids(&self) -> Vec<GUID> {
@@ -285,13 +319,22 @@ impl Session {
     }
 
     pub fn cap(&self, codec: GUID, cap: NV_ENC_CAPS) -> Option<i32> {
-        let mut param = NV_ENC_CAPS_PARAM {
-            version: NV_ENC_CAPS_PARAM_VER,
-            capsToQuery: cap,
+        self.cap_raw(codec, cap as u32)
+    }
+
+    pub fn cap_raw(&self, codec: GUID, cap: u32) -> Option<i32> {
+        let mut param = std::mem::MaybeUninit::new(NV_ENC_CAPS_PARAM {
+            version: self.stamp(NV_ENC_CAPS_PARAM_VER, 1),
+            capsToQuery: NV_ENC_CAPS::NV_ENC_CAPS_NUM_MAX_BFRAMES,
             reserved: [0; 62],
-        };
+        });
+        unsafe {
+            std::ptr::addr_of_mut!((*param.as_mut_ptr()).capsToQuery)
+                .cast::<u32>()
+                .write(cap);
+        }
         let mut value = 0i32;
-        let status = unsafe { (self.api.caps)(self.handle, codec, &mut param, &mut value) };
+        let status = unsafe { (self.api.caps)(self.handle, codec, param.as_mut_ptr(), &mut value) };
         (status == NV_ENC_SUCCESS).then_some(value)
     }
 }

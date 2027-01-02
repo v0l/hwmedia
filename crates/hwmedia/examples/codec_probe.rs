@@ -164,6 +164,8 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
             "p010" => Ok(PixelFormat::P010),
             "i444" => Ok(PixelFormat::I444),
             "i444p16" => Ok(PixelFormat::I444P16),
+            "nv16" => Ok(PixelFormat::Nv16),
+            "p210" => Ok(PixelFormat::P210),
             _ => Err(Failure::Usage),
         }
     }
@@ -174,6 +176,8 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
             "p010" => Ok((ChromaFormat::Yuv420, 10)),
             "i444" => Ok((ChromaFormat::Yuv444, 8)),
             "i444p16" => Ok((ChromaFormat::Yuv444, 10)),
+            "nv16" => Ok((ChromaFormat::Yuv422, 8)),
+            "p210" => Ok((ChromaFormat::Yuv422, 10)),
             _ => Err(Failure::Usage),
         }
     }
@@ -398,6 +402,12 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
             (true, false) => (PixelFormat::I444, 1),
             (true, true) => (PixelFormat::I444P16, 2),
         };
+        let halved = config.chroma == ChromaFormat::Yuv422;
+        let format = match (halved, sample) {
+            (true, 1) => PixelFormat::Nv16,
+            (true, _) => PixelFormat::P210,
+            _ => format,
+        };
         let row = width as usize * sample;
         let shapes: Vec<(usize, usize)> = if wide {
             vec![(row, height as usize); 3]
@@ -406,7 +416,11 @@ prores input is frames back to back. p010 implies 10 bit. vp9 encode output is I
                 (row, height as usize),
                 (
                     width.div_ceil(2) as usize * 2 * sample,
-                    height.div_ceil(2) as usize,
+                    if halved {
+                        height as usize
+                    } else {
+                        height.div_ceil(2) as usize
+                    },
                 ),
             ]
         };

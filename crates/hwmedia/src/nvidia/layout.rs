@@ -4,6 +4,8 @@ pub(crate) fn pixel_for(chroma: ChromaFormat, deep: bool) -> Option<PixelFormat>
     match (chroma, deep) {
         (ChromaFormat::Yuv420, false) => Some(PixelFormat::Nv12),
         (ChromaFormat::Yuv420, true) => Some(PixelFormat::P010),
+        (ChromaFormat::Yuv422, false) => Some(PixelFormat::Nv16),
+        (ChromaFormat::Yuv422, true) => Some(PixelFormat::P210),
         (ChromaFormat::Yuv444, false) => Some(PixelFormat::I444),
         (ChromaFormat::Yuv444, true) => Some(PixelFormat::I444P16),
         _ => None,
@@ -34,7 +36,7 @@ pub(crate) fn chroma_planes(pixel: PixelFormat) -> usize {
 
 pub(crate) fn chroma_plane_rows(pixel: PixelFormat, height: usize) -> usize {
     match pixel {
-        PixelFormat::I444 | PixelFormat::I444P16 => height,
+        PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::Nv16 | PixelFormat::P210 => height,
         _ => height.div_ceil(2),
     }
 }
@@ -52,6 +54,8 @@ mod tests {
         for (chroma, deep, pixel, bytes, planes) in [
             (ChromaFormat::Yuv420, false, PixelFormat::Nv12, 1, 1),
             (ChromaFormat::Yuv420, true, PixelFormat::P010, 2, 1),
+            (ChromaFormat::Yuv422, false, PixelFormat::Nv16, 1, 1),
+            (ChromaFormat::Yuv422, true, PixelFormat::P210, 2, 1),
             (ChromaFormat::Yuv444, false, PixelFormat::I444, 1, 2),
             (ChromaFormat::Yuv444, true, PixelFormat::I444P16, 2, 2),
         ] {
@@ -59,7 +63,6 @@ mod tests {
             assert_eq!(bytes_per_sample(pixel), bytes);
             assert_eq!(chroma_planes(pixel), planes);
         }
-        assert_eq!(pixel_for(ChromaFormat::Yuv422, false), None);
         assert_eq!(pixel_for(ChromaFormat::Mono, true), None);
     }
 
@@ -69,5 +72,8 @@ mod tests {
         assert_eq!(total_rows(PixelFormat::Nv12, 7), 11);
         assert_eq!(total_rows(PixelFormat::I444, 240), 720);
         assert_eq!(total_rows(PixelFormat::I444P16, 7), 21);
+        assert_eq!(total_rows(PixelFormat::Nv16, 7), 14);
+        assert_eq!(total_rows(PixelFormat::P210, 240), 480);
+        assert_eq!(row_bytes(PixelFormat::P210, 7), 16);
     }
 }

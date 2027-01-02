@@ -100,7 +100,7 @@ pub(crate) fn open(
     let Some(want) = pixel_for(config.chroma, deep) else {
         return Err(Error::unsupported(
             Layer::Backend,
-            "only 4:2:0 and 4:4:4 output is offered",
+            "monochrome output is not offered",
         ));
     };
     if let OutputPreference::Cpu(format) = config.output {
@@ -277,6 +277,20 @@ fn minimum_size(api: &Api, format: &CUVIDEOFORMAT) -> Result<(), Error> {
     Ok(())
 }
 
+const SURFACE_NV16: u32 = 4;
+const SURFACE_P216: u32 = 5;
+
+pub(crate) fn surface_format(pixel: PixelFormat) -> u32 {
+    match pixel {
+        PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12 as u32,
+        PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016 as u32,
+        PixelFormat::I444 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444 as u32,
+        PixelFormat::Nv16 => SURFACE_NV16,
+        PixelFormat::P210 => SURFACE_P216,
+        _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit as u32,
+    }
+}
+
 unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) -> i32 {
     let ctx = unsafe { &mut *user.cast::<Ctx>() };
     let format = unsafe { &*format };
@@ -286,13 +300,14 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
         match format.chroma_format {
             cudaVideoChromaFormat::cudaVideoChromaFormat_444 => ChromaFormat::Yuv444,
             cudaVideoChromaFormat::cudaVideoChromaFormat_420 => ChromaFormat::Yuv420,
-            _ => ChromaFormat::Yuv422,
+            cudaVideoChromaFormat::cudaVideoChromaFormat_422 => ChromaFormat::Yuv422,
+            _ => ChromaFormat::Mono,
         },
         ten_bit,
     ) else {
         ctx.fail(Error::unsupported(
             Layer::Backend,
-            "the stream chroma format is neither 4:2:0 nor 4:4:4",
+            "monochrome streams are not decoded",
         ));
         return 0;
     };
@@ -324,7 +339,8 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     };
     let (target_width, target_height) = (width.next_multiple_of(2), height.next_multiple_of(2));
     ctx.destroy_decoder();
-    let mut info: CUVIDDECODECREATEINFO = unsafe { std::mem::zeroed() };
+    let mut create = std::mem::MaybeUninit::<CUVIDDECODECREATEINFO>::zeroed();
+    let info = unsafe { &mut *create.as_mut_ptr() };
     info.ulWidth = u64::from(format.coded_width);
     info.ulHeight = u64::from(format.coded_height);
     info.ulNumDecodeSurfaces = surfaces;
@@ -338,12 +354,6 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.display_area.top = format.display_area.top as i16;
     info.display_area.right = (format.display_area.left + target_width as i32) as i16;
     info.display_area.bottom = (format.display_area.top + target_height as i32) as i16;
-    info.OutputFormat = match pixel {
-        PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12,
-        PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016,
-        PixelFormat::I444 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444,
-        _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit,
-    };
     info.DeinterlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
     info.ulTargetWidth = u64::from(target_width);
     info.ulTargetHeight = u64::from(target_height);
@@ -352,7 +362,12 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     } else {
         PIPELINE_SURFACES
     };
-    let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, &mut info) };
+    unsafe {
+        std::ptr::addr_of_mut!((*create.as_mut_ptr()).OutputFormat)
+            .cast::<u32>()
+            .write(surface_format(pixel));
+    }
+    let status = unsafe { (ctx.api.create_decoder)(&mut ctx.decoder, create.as_mut_ptr()) };
     if status.0 != 0 {
         ctx.decoder = std::ptr::null_mut();
         ctx.fail(create_refusal(status.0));

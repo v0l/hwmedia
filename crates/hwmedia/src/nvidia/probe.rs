@@ -14,10 +14,15 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
     NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID,
 };
 
-use super::encode_api::{library_loads, EncodeApi, Session, ENCODE_LIBRARIES};
+use super::decoder::surface_format;
+use super::encode_api::{library_loads, EncodeApi, Revision, Session, ENCODE_LIBRARIES};
+use super::layout::pixel_for;
 
 const NV12_FORMAT: u32 = 0x1;
 const P010_FORMAT: u32 = 0x10000;
+pub(crate) const NV16_FORMAT: u32 = 0x4000_0001;
+pub(crate) const P210_FORMAT: u32 = 0x4000_0002;
+pub(crate) const CAPS_SUPPORT_YUV422_ENCODE: u32 = 59;
 
 pub(crate) fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 && a.Data4 == b.Data4
@@ -53,7 +58,11 @@ pub(crate) fn cuvid_chroma(chroma: ChromaFormat) -> cudaVideoChromaFormat {
 }
 
 const DECODE_CODECS: [Codec; 5] = [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1];
-const CHROMAS: [ChromaFormat; 2] = [ChromaFormat::Yuv420, ChromaFormat::Yuv444];
+const CHROMAS: [ChromaFormat; 3] = [
+    ChromaFormat::Yuv420,
+    ChromaFormat::Yuv422,
+    ChromaFormat::Yuv444,
+];
 const DEPTHS: [u8; 2] = [8, 10];
 
 pub(crate) struct Libraries<'a> {
@@ -147,7 +156,11 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
                 caps.eChromaFormat = cuvid_chroma(chroma);
                 caps.nBitDepthMinus8 = u32::from(depth - 8);
                 let status = unsafe { (api.get_decoder_caps)(&mut caps) };
-                if status.0 != 0 || caps.bIsSupported == 0 {
+                let surface = pixel_for(chroma, depth > 8).map(surface_format);
+                if status.0 != 0
+                    || caps.bIsSupported == 0
+                    || surface.is_none_or(|s| caps.nOutputFormatMask & (1 << s) == 0)
+                {
                     continue;
                 }
                 let smallest = (u32::from(caps.nMinWidth), u32::from(caps.nMinHeight));
@@ -171,11 +184,27 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
     out
 }
 
-fn h264_profiles() -> [(GUID, u32); 4] {
+const H264_PROFILE_HIGH_10_GUID: GUID = GUID {
+    Data1: 0x8f0c337e,
+    Data2: 0x186c,
+    Data3: 0x48e9,
+    Data4: [0xa6, 0x9d, 0x7a, 0x83, 0x34, 0x08, 0x97, 0x58],
+};
+
+const H264_PROFILE_HIGH_422_GUID: GUID = GUID {
+    Data1: 0xff3242e9,
+    Data2: 0x613c,
+    Data3: 0x4295,
+    Data4: [0xa1, 0xe8, 0x2a, 0x7f, 0xe9, 0x4d, 0x81, 0x33],
+};
+
+fn h264_profiles() -> [(GUID, u32); 6] {
     [
         (NV_ENC_H264_PROFILE_BASELINE_GUID, 66),
         (NV_ENC_H264_PROFILE_MAIN_GUID, 77),
         (NV_ENC_H264_PROFILE_HIGH_GUID, 100),
+        (H264_PROFILE_HIGH_10_GUID, 110),
+        (H264_PROFILE_HIGH_422_GUID, 122),
         (NV_ENC_H264_PROFILE_HIGH_444_GUID, 244),
     ]
 }
@@ -252,7 +281,7 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
         }
         if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0
             && has_format(P010_FORMAT)
-            && codec != Codec::H264
+            && (codec != Codec::H264 || api.revision == Revision::Sdk13)
         {
             entry.bit_depths.push(10);
         }
@@ -260,6 +289,14 @@ fn probe_encode(api: &'static EncodeApi, context: &Arc<CudaContext>) -> Vec<Code
             continue;
         }
         entry.chroma_formats = vec![ChromaFormat::Yuv420];
+        if session
+            .cap_raw(guid, CAPS_SUPPORT_YUV422_ENCODE)
+            .unwrap_or(0)
+            != 0
+            && has_format(NV16_FORMAT)
+        {
+            entry.chroma_formats.push(ChromaFormat::Yuv422);
+        }
         if cap(NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0 {
             entry.chroma_formats.push(ChromaFormat::Yuv444);
         }

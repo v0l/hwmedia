@@ -51,6 +51,8 @@ impl Format {
         let pixel = match (chroma, depth > 8) {
             (ChromaFormat::Yuv444, false) => PixelFormat::I444,
             (ChromaFormat::Yuv444, true) => PixelFormat::I444P16,
+            (ChromaFormat::Yuv422, false) => PixelFormat::Nv16,
+            (ChromaFormat::Yuv422, true) => PixelFormat::P210,
             (_, false) => PixelFormat::Nv12,
             (_, true) => PixelFormat::P010,
         };
@@ -254,6 +256,7 @@ fn source_frame(format: &Format, n: u32) -> VideoFrame {
     };
     let (cw, ch) = match format.chroma {
         ChromaFormat::Yuv444 => (w, h),
+        ChromaFormat::Yuv422 => (w / 2, h),
         _ => (w / 2, h / 2),
     };
     let mut data = Vec::new();
@@ -592,6 +595,8 @@ fn software_decode(codec: &Codec, chunks: &[Chunk], pix_fmt: &str) -> Vec<Vec<u8
         "yuv444p" => (W * H * 3) as usize,
         "yuv444p10le" => (W * H * 6) as usize,
         "yuv420p10le" => (W * H * 3) as usize,
+        "yuv422p" => (W * H * 2) as usize,
+        "yuv422p10le" => (W * H * 4) as usize,
         _ => (W * H * 3 / 2) as usize,
     };
     software_frames(codec, chunks, pix_fmt, size)
@@ -712,6 +717,141 @@ fn encoder_config(codec: &Codec, format: &Format) -> VideoEncoderConfig {
 }
 
 #[test]
+fn semi_planar_422_matches_software_both_ways() {
+    let Some(backend) = backend() else { return };
+    let caps = backend.capabilities();
+    let mut checked = 0;
+    for codec in [Codec::H264, Codec::Hevc] {
+        for (depth, source, layout) in [(8, "yuv422p", "nv16"), (10, "yuv422p10le", "p210le")] {
+            let format = Format::new(ChromaFormat::Yuv422, depth);
+            let size = (W * H * 2) as usize * format.bytes();
+            let label = format!("{codec} 4:2:2 {depth} bit");
+
+            let chunks = lavfi_stream(&codec, W, H, source);
+            let config = decoder_config(&codec, &format);
+            if caps.check(Media::Video, Direction::Decode, &config).is_ok() {
+                let frames = decode(&backend, config, &chunks);
+                let software = software_frames(&codec, &chunks, layout, size);
+                assert_eq!(frames.len(), software.len(), "{label}");
+                for (n, (frame, soft)) in frames.iter().zip(&software).enumerate() {
+                    assert!(frame_bytes(frame) == soft, "{label} frame {n} differs");
+                }
+                println!("{label}: NVDEC equals the software decode");
+                checked += 1;
+            }
+
+            let config = encoder_config(&codec, &format);
+            if caps.check(Media::Video, Direction::Encode, &config).is_ok() {
+                let chunks = encode(&backend, config, &format);
+                let software = software_frames(&codec, &chunks, layout, size);
+                assert_eq!(software.len(), 10, "{label}");
+                for (n, soft) in software.iter().enumerate() {
+                    let source = source_frame(&format, n as u32);
+                    let FrameData::Cpu { planes, .. } = &source.data else {
+                        unreachable!()
+                    };
+                    let luma = (W * H) as usize * format.bytes();
+                    let samples = (W * H) as usize;
+                    let chroma = &planes[0].data[luma..];
+                    let soft = if depth > 8 {
+                        msb_aligned_to_lsb(&soft[luma..])
+                    } else {
+                        soft[luma..].to_vec()
+                    };
+                    let psnr = luma_psnr(chroma, &soft, depth > 8, samples);
+                    assert!(psnr > 28.0, "{label} frame {n}: chroma PSNR {psnr}");
+                }
+                println!("{label}: NVENC chroma survives the software decode");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "this GPU offers no 4:2:2");
+}
+
+#[test]
+fn semi_planar_422_cuda_frames_encode_without_a_copy() {
+    let Some(backend) = backend() else { return };
+    let caps = backend.capabilities();
+    for (depth, source, layout) in [(8, "yuv422p", "nv16"), (10, "yuv422p10le", "p210le")] {
+        let format = Format::new(ChromaFormat::Yuv422, depth);
+        let mut config = decoder_config(&Codec::Hevc, &format);
+        config.output = OutputPreference::Native;
+        let encoding = encoder_config(&Codec::Hevc, &format);
+        if caps
+            .check(Media::Video, Direction::Decode, &config)
+            .is_err()
+            || caps
+                .check(Media::Video, Direction::Encode, &encoding)
+                .is_err()
+        {
+            println!("{depth} bit 4:2:2 is not offered");
+            continue;
+        }
+        let chunks = lavfi_stream(&Codec::Hevc, W, H, source);
+        let size = (W * H * 2) as usize * format.bytes();
+        let want = software_frames(&Codec::Hevc, &chunks, layout, size);
+        let frames = decode(&backend, config, &chunks);
+        let mut encoder = backend.open_video_encoder(encoding).unwrap();
+        let mut encoded = Vec::new();
+        let deadline = Instant::now() + DEADLINE;
+        for (n, frame) in frames.into_iter().enumerate() {
+            let mut input = VideoEncoderInput {
+                frame,
+                key_frame: n == 0,
+            };
+            while let Err(e) = encoder.submit(input) {
+                let SubmitError::Full(back) = e else {
+                    panic!("native {depth} bit 4:2:2 frame refused");
+                };
+                input = back;
+                assert!(Instant::now() < deadline, "encode timed out");
+                if let Some(Event::Output(c)) = encoder.poll() {
+                    encoded.push(c);
+                }
+            }
+        }
+        let id = encoder.flush().unwrap();
+        loop {
+            assert!(Instant::now() < deadline, "flush timed out");
+            match encoder.poll() {
+                Some(Event::Output(c)) => encoded.push(c),
+                Some(Event::Flushed(got)) if got == id => break,
+                Some(Event::Error(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        let got = software_frames(&Codec::Hevc, &encoded, layout, size);
+        assert_eq!(got.len(), want.len());
+        for (a, b) in want.iter().zip(&got) {
+            let (a, b) = if depth > 8 {
+                (msb_aligned_to_lsb(a), msb_aligned_to_lsb(b))
+            } else {
+                (a.clone(), b.clone())
+            };
+            let peak = if depth > 8 { 1023.0 } else { 255.0 };
+            let width = format.bytes();
+            let error: f64 = a
+                .chunks(width)
+                .zip(b.chunks(width))
+                .map(|(a, b)| {
+                    let value = |v: &[u8]| {
+                        v.iter()
+                            .rev()
+                            .fold(0u32, |sum, byte| (sum << 8) | u32::from(*byte))
+                    };
+                    (f64::from(value(a)) - f64::from(value(b))).powi(2)
+                })
+                .sum::<f64>()
+                / (a.len() / width) as f64;
+            let psnr = 10.0 * (peak * peak / error.max(1e-9)).log10();
+            assert!(psnr > 28.0, "{depth} bit CUDA 4:2:2: PSNR {psnr}");
+        }
+        println!("{depth} bit 4:2:2 CUDA frames encode without a copy");
+    }
+}
+
+#[test]
 fn encode_decodes_in_software_or_is_refused_by_the_capability_query() {
     let Some(backend) = backend() else {
         return;
@@ -739,6 +879,29 @@ fn encode_decodes_in_software_or_is_refused_by_the_capability_query() {
             "yuv420p10le",
             "Main 10",
         ),
+        (
+            Codec::H264,
+            ChromaFormat::Yuv422,
+            8,
+            "yuv422p",
+            "High 4:2:2",
+        ),
+        (
+            Codec::H264,
+            ChromaFormat::Yuv422,
+            10,
+            "yuv422p10le",
+            "High 4:2:2",
+        ),
+        (
+            Codec::H264,
+            ChromaFormat::Yuv444,
+            10,
+            "yuv444p10le",
+            "High 4:4:4 Predictive",
+        ),
+        (Codec::Hevc, ChromaFormat::Yuv422, 8, "yuv422p", "Rext"),
+        (Codec::Hevc, ChromaFormat::Yuv422, 10, "yuv422p10le", "Rext"),
         (Codec::Hevc, ChromaFormat::Yuv444, 8, "yuv444p", "Rext"),
         (Codec::Hevc, ChromaFormat::Yuv444, 10, "yuv444p10le", "Rext"),
         (Codec::Av1, ChromaFormat::Yuv420, 10, "yuv420p10le", "Main"),

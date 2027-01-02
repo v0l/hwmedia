@@ -89,6 +89,10 @@ pub fn pixel_format_to_web(format: PixelFormat) -> Result<VideoPixelFormat> {
             Layer::Backend,
             "this crate does not pass 4:4:4 frames to WebCodecs",
         )),
+        PixelFormat::Nv16 => Err(Error::unsupported(
+            Layer::Backend,
+            "WebCodecs has no 4:2:2 biplanar frame format",
+        )),
     }
 }
 
