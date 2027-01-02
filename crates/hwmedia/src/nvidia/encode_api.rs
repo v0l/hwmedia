@@ -313,7 +313,7 @@ impl Session {
     }
 
     pub fn cap(&self, codec: GUID, cap: NV_ENC_CAPS) -> Option<i32> {
-        self.cap_raw(codec, super::sdk13::caps_id(cap))
+        self.cap_raw(codec, cap.0)
     }
 
     pub fn cap_raw(&self, codec: GUID, cap: u32) -> Option<i32> {

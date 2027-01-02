@@ -311,12 +311,12 @@ impl Engine {
         let wide = config.chroma == ChromaFormat::Yuv444;
         let halved = config.chroma == ChromaFormat::Yuv422;
         let buffer_format = match pixel {
-            PixelFormat::P010 => super::sdk13::buffer_format(NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT),
-            PixelFormat::I444 => super::sdk13::buffer_format(NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444),
-            PixelFormat::I444P16 => super::sdk13::buffer_format(NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444_10BIT),
+            PixelFormat::P010 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT.0,
+            PixelFormat::I444 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444.0,
+            PixelFormat::I444P16 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444_10BIT.0,
             PixelFormat::Nv16 => NV16_FORMAT,
             PixelFormat::P210 => P210_FORMAT,
-            _ => super::sdk13::buffer_format(NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12),
+            _ => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12.0,
         };
         let chroma_idc = match config.chroma {
             ChromaFormat::Yuv444 => 3,
