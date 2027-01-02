@@ -801,25 +801,38 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         check(dev, status, "vaGetImage")?;
         let bytes = image.bytes();
         let (w, h) = (size.0 as usize, size.1 as usize);
-        let pitch = image.image.pitches[0] as usize;
-        let uv_pitch = image.image.pitches[1] as usize;
-        let uv_offset = image.image.offsets[1] as usize;
-        let line = w * format.bytes_per_sample;
-        let mut out = Vec::with_capacity(line * h * 3 / 2);
-        for row in 0..h {
-            out.extend_from_slice(&bytes[row * pitch..row * pitch + line]);
-        }
-        let chroma_w = w.div_ceil(2) * 2 * format.bytes_per_sample;
-        for row in 0..h.div_ceil(2) {
-            let start = uv_offset + row * uv_pitch;
-            out.extend_from_slice(&bytes[start..start + chroma_w]);
+        let (sx, sy) = format.chroma_downsample();
+        let bps = format.bytes_per_sample;
+        let copy = |planes: &mut Vec<Plane>, index: usize, rows: usize, cols: usize| {
+            let pitch = image.image.pitches[index] as usize;
+            let offset = image.image.offsets[index] as usize;
+            let line = cols * bps;
+            let mut data = Vec::with_capacity(line * rows);
+            for row in 0..rows {
+                data.extend_from_slice(&bytes[offset + row * pitch..offset + row * pitch + line]);
+            }
+            planes.push(Plane { data, stride: line });
+        };
+        let mut planes = Vec::new();
+        copy(&mut planes, 0, h, w);
+        let cw = w.div_ceil(sx);
+        let ch = h.div_ceil(sy);
+        if matches!(format.chroma(), crate::ChromaFormat::Yuv444) {
+            copy(&mut planes, 1, ch, cw);
+            copy(&mut planes, 2, ch, cw);
+        } else {
+            let pitch = image.image.pitches[1] as usize;
+            let offset = image.image.offsets[1] as usize;
+            let line = cw * 2 * bps;
+            let mut data = Vec::with_capacity(line * ch);
+            for row in 0..ch {
+                data.extend_from_slice(&bytes[offset + row * pitch..offset + row * pitch + line]);
+            }
+            planes.push(Plane { data, stride: line });
         }
         Ok(FrameData::Cpu {
             format: format.pixel,
-            planes: vec![Plane {
-                data: out,
-                stride: line,
-            }],
+            planes,
         })
     }
 }

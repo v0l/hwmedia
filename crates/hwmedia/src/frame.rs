@@ -38,6 +38,9 @@ pub enum PixelFormat {
     I444P16,
     P210,
     Nv16,
+    P012,
+    P216,
+    I444P12,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

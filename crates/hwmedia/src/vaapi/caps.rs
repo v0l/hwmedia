@@ -20,6 +20,8 @@ pub const PROFILE_HEVC_MAIN422_12: i32 = 25;
 pub const PROFILE_HEVC_MAIN444: i32 = 26;
 pub const PROFILE_HEVC_MAIN444_10: i32 = 27;
 pub const PROFILE_HEVC_MAIN444_12: i32 = 28;
+pub const PROFILE_HEVC_SCC: i32 = 29;
+pub const PROFILE_HEVC_REXT: i32 = 30;
 pub const PROFILE_AV1_0: i32 = 32;
 pub const PROFILE_AV1_1: i32 = 33;
 
@@ -72,7 +74,9 @@ pub fn codec_of(va_profile: i32) -> Option<Codec> {
         | PROFILE_HEVC_MAIN422_12
         | PROFILE_HEVC_MAIN444
         | PROFILE_HEVC_MAIN444_10
-        | PROFILE_HEVC_MAIN444_12 => Some(Codec::Hevc),
+        | PROFILE_HEVC_MAIN444_12
+        | PROFILE_HEVC_SCC
+        | PROFILE_HEVC_REXT => Some(Codec::Hevc),
         PROFILE_VP9_0 | PROFILE_VP9_1 | PROFILE_VP9_2 | PROFILE_VP9_3 => Some(Codec::Vp9),
         PROFILE_AV1_0 | PROFILE_AV1_1 => Some(Codec::Av1),
         PROFILE_JPEG_BASELINE => Some(Codec::Jpeg),
@@ -95,7 +99,9 @@ pub fn native_profile(va_profile: i32) -> Option<u32> {
         | PROFILE_HEVC_MAIN422_12
         | PROFILE_HEVC_MAIN444
         | PROFILE_HEVC_MAIN444_10
-        | PROFILE_HEVC_MAIN444_12 => Some(4),
+        | PROFILE_HEVC_MAIN444_12
+        | PROFILE_HEVC_SCC
+        | PROFILE_HEVC_REXT => Some(4),
         PROFILE_VP9_0 => Some(0),
         PROFILE_VP9_1 => Some(1),
         PROFILE_VP9_2 => Some(2),

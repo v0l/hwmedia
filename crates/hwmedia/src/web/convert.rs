@@ -81,14 +81,18 @@ pub fn pixel_format_to_web(format: PixelFormat) -> Result<VideoPixelFormat> {
         PixelFormat::Rgba8 => Ok(VideoPixelFormat::Rgba),
         PixelFormat::Nv12 => Ok(VideoPixelFormat::Nv12),
         PixelFormat::I420 => Ok(VideoPixelFormat::I420),
-        PixelFormat::P010 | PixelFormat::P210 => Err(Error::unsupported(
-            Layer::Backend,
-            "WebCodecs has no 10 bit biplanar frame format",
-        )),
-        PixelFormat::I444 | PixelFormat::I444P16 => Err(Error::unsupported(
-            Layer::Backend,
-            "this crate does not pass 4:4:4 frames to WebCodecs",
-        )),
+        PixelFormat::P010 | PixelFormat::P210 | PixelFormat::P012 | PixelFormat::P216 => {
+            Err(Error::unsupported(
+                Layer::Backend,
+                "WebCodecs has no 10 or 12 bit biplanar frame format",
+            ))
+        }
+        PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => {
+            Err(Error::unsupported(
+                Layer::Backend,
+                "this crate does not pass 4:4:4 frames to WebCodecs",
+            ))
+        }
         PixelFormat::Nv16 => Err(Error::unsupported(
             Layer::Backend,
             "WebCodecs has no 4:2:2 biplanar frame format",

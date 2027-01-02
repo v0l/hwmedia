@@ -17,6 +17,12 @@ pub enum OutputPreference {
 
 #[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "v4l2")))]
 impl OutputPreference {
+    #[cfg(feature = "vaapi")]
+    pub(crate) fn check_depth(self, depth: u8) -> Result<()> {
+        self.check_format(crate::vaapi::SurfaceFormat::of_depth(depth)?)
+    }
+
+    #[cfg(not(feature = "vaapi"))]
     pub(crate) fn check_depth(self, depth: u8) -> Result<()> {
         let OutputPreference::Cpu(format) = self else {
             return Ok(());
@@ -30,6 +36,20 @@ impl OutputPreference {
             return Err(Error::unsupported(
                 crate::error::Layer::Backend,
                 format!("a {depth} bit stream is delivered as {want:?}, not {format:?}"),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "vaapi")]
+    pub(crate) fn check_format(self, format: crate::vaapi::SurfaceFormat) -> Result<()> {
+        let OutputPreference::Cpu(want) = self else {
+            return Ok(());
+        };
+        if want != format.pixel {
+            return Err(Error::unsupported(
+                crate::error::Layer::Backend,
+                format!("this stream is delivered as {:?}, not {want:?}", format.pixel),
             ));
         }
         Ok(())

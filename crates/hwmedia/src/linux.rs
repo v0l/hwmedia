@@ -154,6 +154,7 @@ impl Backend for LinuxBackend {
                         && e.codec == entry.codec
                         && e.implementation == entry.implementation
                         && e.provider == entry.provider
+                        && e.native == entry.native
                 });
                 if !duplicate {
                     caps.entries.push(entry);

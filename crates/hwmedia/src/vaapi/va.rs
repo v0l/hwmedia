@@ -2,9 +2,9 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::{Error, PixelFormat, Result};
+use crate::{ChromaFormat, Error, PixelFormat, Result};
 
-use super::caps::{RT_YUV420, RT_YUV420_10};
+use super::caps::*;
 use super::ffi::*;
 use super::probe::Device;
 
@@ -97,15 +97,109 @@ pub const P010: SurfaceFormat = SurfaceFormat {
     pixel: PixelFormat::P010,
 };
 
+pub const P012: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV420_12,
+    fourcc: FOURCC_P012,
+    bits_per_pixel: 24,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::P012,
+};
+
+pub const NV16: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV422,
+    fourcc: FOURCC_NV16,
+    bits_per_pixel: 16,
+    bytes_per_sample: 1,
+    pixel: PixelFormat::Nv16,
+};
+
+pub const P210: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV422_10,
+    fourcc: FOURCC_P210,
+    bits_per_pixel: 32,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::P210,
+};
+
+pub const P216: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV422_12,
+    fourcc: FOURCC_P216,
+    bits_per_pixel: 32,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::P216,
+};
+
+pub const I444: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV444,
+    fourcc: FOURCC_444P,
+    bits_per_pixel: 24,
+    bytes_per_sample: 1,
+    pixel: PixelFormat::I444,
+};
+
+pub const P410: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV444_10,
+    fourcc: FOURCC_P410,
+    bits_per_pixel: 48,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::I444P16,
+};
+
+pub const P412: SurfaceFormat = SurfaceFormat {
+    rt: RT_YUV444_12,
+    fourcc: FOURCC_P412,
+    bits_per_pixel: 48,
+    bytes_per_sample: 2,
+    pixel: PixelFormat::I444P12,
+};
+
 impl SurfaceFormat {
     pub fn of_depth(depth: u8) -> Result<SurfaceFormat> {
-        match depth {
-            8 => Ok(NV12),
-            10 => Ok(P010),
-            _ => Err(Error::unsupported(
+        SurfaceFormat::of(depth, ChromaFormat::Yuv420)
+    }
+
+    pub fn of(depth: u8, chroma: ChromaFormat) -> Result<SurfaceFormat> {
+        match (depth, chroma) {
+            (8, ChromaFormat::Yuv420) => Ok(NV12),
+            (10, ChromaFormat::Yuv420) => Ok(P010),
+            (12, ChromaFormat::Yuv420) => Ok(P012),
+            (8, ChromaFormat::Yuv422) => Ok(NV16),
+            (10, ChromaFormat::Yuv422) => Ok(P210),
+            (12, ChromaFormat::Yuv422) => Ok(P216),
+            (8, ChromaFormat::Yuv444) => Ok(I444),
+            (10, ChromaFormat::Yuv444) => Ok(P410),
+            (12, ChromaFormat::Yuv444) => Ok(P412),
+            (depth, chroma) => Err(Error::unsupported(
                 crate::Layer::Capability,
-                format!("{depth} bit video is not handled through VA-API"),
+                format!("{depth} bit {chroma:?} video is not handled through VA-API"),
             )),
+        }
+    }
+
+    pub fn chroma(&self) -> ChromaFormat {
+        match self.pixel {
+            PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::P012 => ChromaFormat::Yuv420,
+            PixelFormat::Nv16 | PixelFormat::P210 | PixelFormat::P216 => ChromaFormat::Yuv422,
+            PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => {
+                ChromaFormat::Yuv444
+            }
+            _ => ChromaFormat::Yuv420,
+        }
+    }
+
+    pub fn depth(&self) -> u8 {
+        match self.pixel {
+            PixelFormat::P010 | PixelFormat::P210 | PixelFormat::I444P16 => 10,
+            PixelFormat::P012 | PixelFormat::P216 | PixelFormat::I444P12 => 12,
+            _ => 8,
+        }
+    }
+
+    pub fn chroma_downsample(&self) -> (usize, usize) {
+        match self.chroma() {
+            ChromaFormat::Yuv420 => (2, 2),
+            ChromaFormat::Yuv422 => (2, 1),
+            _ => (1, 1),
         }
     }
 }

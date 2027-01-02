@@ -27,17 +27,28 @@ pub struct Vp9Decoder {
 impl Vp9Decoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
         if let OutputPreference::Cpu(format) = cfg.output {
-            if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) {
+            if !matches!(
+                format,
+                PixelFormat::Nv12
+                    | PixelFormat::P010
+                    | PixelFormat::P012
+                    | PixelFormat::Nv16
+                    | PixelFormat::P210
+                    | PixelFormat::P216
+                    | PixelFormat::I444
+                    | PixelFormat::I444P16
+                    | PixelFormat::I444P12
+            ) {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API VP9 decoder gives CPU frames as NV12 or P010 only",
+                    "the VA-API VP9 decoder gives CPU frames as 420, 422 or 444 at 8, 10 or 12 bit",
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 0 && p != 2) {
+        if matches!(cfg.profile, Some(p) if p > 3) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only VP9 profiles 0 and 2 are decoded through VA-API",
+                "only VP9 profiles 0, 1, 2 and 3 are decoded through VA-API",
             ));
         }
         Ok(Vp9Decoder {
@@ -66,12 +77,30 @@ impl Vp9Decoder {
             ));
         }
         let depth = h.bit_depth as u8;
-        let format = SurfaceFormat::of_depth(depth)?;
-        self.cfg.output.check_depth(depth)?;
-        let profile = if h.profile == 2 {
-            super::caps::PROFILE_VP9_2
-        } else {
-            super::caps::PROFILE_VP9_0
+        let chroma = match h.subsampling {
+            (1, 1) => crate::ChromaFormat::Yuv420,
+            (1, 0) => crate::ChromaFormat::Yuv422,
+            (0, 0) => crate::ChromaFormat::Yuv444,
+            _ => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    "VP9 chroma subsampling is not decoded through VA-API",
+                ))
+            }
+        };
+        let format = SurfaceFormat::of(depth, chroma)?;
+        self.cfg.output.check_format(format)?;
+        let profile = match h.profile {
+            0 => super::caps::PROFILE_VP9_0,
+            1 => super::caps::PROFILE_VP9_1,
+            2 => super::caps::PROFILE_VP9_2,
+            3 => super::caps::PROFILE_VP9_3,
+            _ => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    "VP9 profile is not decoded through VA-API",
+                ))
+            }
         };
         self.slots = Default::default();
         self.ctx = None;
@@ -106,11 +135,11 @@ impl Vp9Decoder {
                 self.output(&surface, chunk);
                 continue;
             }
-            if !matches!((h.profile, h.bit_depth), (0, 8) | (2, 10)) || h.subsampling != (1, 1) {
+            if h.profile > 3 || !matches!(h.bit_depth, 8 | 10 | 12) {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     format!(
-                        "VP9 profile {} at {} bits is not decoded through VA-API, only 4:2:0 profile 0 and 10 bit profile 2",
+                        "VP9 profile {} at {} bits is not decoded through VA-API",
                         h.profile, h.bit_depth
                     ),
                 ));

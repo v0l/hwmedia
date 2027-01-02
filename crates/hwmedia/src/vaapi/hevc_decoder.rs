@@ -40,17 +40,28 @@ pub struct HevcDecoder {
 impl HevcDecoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
         if let OutputPreference::Cpu(format) = cfg.output {
-            if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) {
+            if !matches!(
+                format,
+                PixelFormat::Nv12
+                    | PixelFormat::P010
+                    | PixelFormat::P012
+                    | PixelFormat::Nv16
+                    | PixelFormat::P210
+                    | PixelFormat::P216
+                    | PixelFormat::I444
+                    | PixelFormat::I444P16
+                    | PixelFormat::I444P12
+            ) {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API HEVC decoder gives CPU frames as NV12 or P010 only",
+                    "the VA-API HEVC decoder gives CPU frames as 420, 422 or 444 at 8, 10 or 12 bit",
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 1 && p != 2) {
+        if matches!(cfg.profile, Some(p) if p != 1 && p != 2 && p != 3 && p != 4) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only HEVC Main and Main 10 are decoded through VA-API",
+                "only HEVC Main, Main 10, Main 12, Main 4:2:2, Main 4:4:4 and SCC profiles are decoded through VA-API",
             ));
         }
         let mut decoder = HevcDecoder {
@@ -87,21 +98,42 @@ impl HevcDecoder {
         if self.active == Some(key) {
             return Ok(());
         }
-        if sps.chroma_format_idc != 1
-            || sps.bit_depth_chroma != sps.bit_depth_luma
-            || sps.profile_idc > 3
+        if sps.bit_depth_chroma != sps.bit_depth_luma
+            || !matches!(sps.chroma_format_idc, 1 | 2 | 3)
+            || sps.separate_colour_plane
+            || !matches!(depth, 8 | 10 | 12)
         {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only 4:2:0 HEVC Main and Main 10 are decoded through VA-API",
+                "only 4:2:0, 4:2:2 and 4:4:4 HEVC at 8, 10 or 12 bit are decoded through VA-API",
             ));
         }
-        let format = SurfaceFormat::of_depth(depth)?;
-        self.cfg.output.check_depth(depth)?;
-        let profile = if sps.profile_idc == 2 || depth > 8 {
-            super::caps::PROFILE_HEVC_MAIN10
-        } else {
-            super::caps::PROFILE_HEVC_MAIN
+        let chroma = match sps.chroma_format_idc {
+            1 => crate::ChromaFormat::Yuv420,
+            2 => crate::ChromaFormat::Yuv422,
+            _ => crate::ChromaFormat::Yuv444,
+        };
+        let format = SurfaceFormat::of(depth, chroma)?;
+        self.cfg.output.check_format(format)?;
+        let profile = match (sps.profile_idc, depth, chroma) {
+            (1, 8, _) => super::caps::PROFILE_HEVC_MAIN,
+            (2, 8 | 10, _) => super::caps::PROFILE_HEVC_MAIN10,
+            (2, 12, _) => super::caps::PROFILE_HEVC_MAIN12,
+            (4, 8 | 10, crate::ChromaFormat::Yuv422) => super::caps::PROFILE_HEVC_MAIN422_10,
+            (4, 12, crate::ChromaFormat::Yuv422) => super::caps::PROFILE_HEVC_MAIN422_12,
+            (4, 8, crate::ChromaFormat::Yuv444) => super::caps::PROFILE_HEVC_MAIN444,
+            (4, 10, crate::ChromaFormat::Yuv444) => super::caps::PROFILE_HEVC_MAIN444_10,
+            (4, 12, crate::ChromaFormat::Yuv444) => super::caps::PROFILE_HEVC_MAIN444_12,
+            (4, 8, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN,
+            (4, 10, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN10,
+            (4, 12, crate::ChromaFormat::Yuv420) => super::caps::PROFILE_HEVC_MAIN12,
+            (3, _, _) => super::caps::PROFILE_HEVC_SCC,
+            _ => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    "this HEVC profile, depth and chroma combination is not decoded through VA-API",
+                ))
+            }
         };
         self.bump_all();
         self.tracker.frames.clear();

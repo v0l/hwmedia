@@ -11,6 +11,8 @@ mod probe;
 mod queue;
 mod structs;
 mod va;
+
+pub use va::SurfaceFormat;
 mod vp9_decoder;
 mod vp9_encoder;
 
@@ -102,12 +104,61 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         | PROFILE_VP9_0 => RT_YUV420,
         PROFILE_HEVC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
         PROFILE_HEVC_MAIN10 => RT_YUV420_10,
+        PROFILE_HEVC_MAIN12 if decode => RT_YUV420_12,
+        PROFILE_HEVC_MAIN422_10 if decode => RT_YUV422_10,
+        PROFILE_HEVC_MAIN422_12 if decode => RT_YUV422_12,
+        PROFILE_HEVC_MAIN444 if decode => RT_YUV444,
+        PROFILE_HEVC_MAIN444_10 if decode => RT_YUV444_10,
+        PROFILE_HEVC_MAIN444_12 if decode => RT_YUV444_12,
+        PROFILE_HEVC_SCC if decode => {
+            RT_YUV420
+                | RT_YUV420_10
+                | RT_YUV420_12
+                | RT_YUV444
+                | RT_YUV444_10
+                | RT_YUV444_12
+        }
+        PROFILE_HEVC_REXT if decode => {
+            RT_YUV422
+                | RT_YUV422_10
+                | RT_YUV422_12
+                | RT_YUV444
+                | RT_YUV444_10
+                | RT_YUV444_12
+        }
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_AV1_1 if decode => {
+            RT_YUV420
+                | RT_YUV420_10
+                | RT_YUV420_12
+                | RT_YUV422
+                | RT_YUV422_10
+                | RT_YUV422_12
+                | RT_YUV444
+                | RT_YUV444_10
+                | RT_YUV444_12
+        }
         PROFILE_JPEG_BASELINE if decode => {
             RT_YUV420 | RT_YUV422 | RT_YUV444 | RT_YUV411 | RT_YUV400
         }
         PROFILE_JPEG_BASELINE => RT_YUV420,
-        PROFILE_VP9_2 => RT_YUV420_10,
+        PROFILE_VP9_2 => RT_YUV420_10 | RT_YUV420_12,
+        PROFILE_VP9_1 if decode => {
+            RT_YUV422
+                | RT_YUV422_10
+                | RT_YUV422_12
+                | RT_YUV444
+                | RT_YUV444_10
+                | RT_YUV444_12
+        }
+        PROFILE_VP9_3 if decode => {
+            RT_YUV422
+                | RT_YUV422_10
+                | RT_YUV422_12
+                | RT_YUV444
+                | RT_YUV444_10
+                | RT_YUV444_12
+        }
         _ => 0,
     }
 }
@@ -116,7 +167,10 @@ fn implemented(probed: Vec<ProbedConfig>) -> Vec<crate::CodecCaps> {
     let usable: Vec<ProbedConfig> = probed
         .into_iter()
         .filter_map(|mut c| {
-            c.rt_formats &= implemented_formats(c.va_profile, caps::direction_of(c.entrypoint)?);
+            let direction = caps::direction_of(c.entrypoint)?;
+            let formats = implemented_formats(c.va_profile, direction);
+            c.rt_formats &= formats;
+            c.dmabuf_formats &= formats;
             if c.va_profile == caps::PROFILE_JPEG_BASELINE {
                 c.dmabuf_formats = 0;
             }
@@ -433,7 +487,9 @@ mod tests {
         let eight = implemented(vec![main]);
         assert_eq!(eight[0].bit_depths, vec![8]);
         let twelve = decode(PROFILE_HEVC_MAIN12, RT_YUV420_12, 1920, 1080);
-        assert!(implemented(vec![twelve]).is_empty());
+        let twelve = implemented(vec![twelve]);
+        assert_eq!(twelve[0].bit_depths, vec![12]);
+        assert_eq!(twelve[0].chroma_formats, vec![ChromaFormat::Yuv420]);
     }
 
     #[test]

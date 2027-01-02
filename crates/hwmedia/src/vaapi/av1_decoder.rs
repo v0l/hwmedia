@@ -36,17 +36,28 @@ pub struct Av1Decoder {
 impl Av1Decoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
         if let OutputPreference::Cpu(format) = cfg.output {
-            if !matches!(format, PixelFormat::Nv12 | PixelFormat::P010) {
+            if !matches!(
+                format,
+                PixelFormat::Nv12
+                    | PixelFormat::P010
+                    | PixelFormat::P012
+                    | PixelFormat::Nv16
+                    | PixelFormat::P210
+                    | PixelFormat::P216
+                    | PixelFormat::I444
+                    | PixelFormat::I444P16
+                    | PixelFormat::I444P12
+            ) {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API AV1 decoder gives CPU frames as NV12 or P010 only",
+                    "the VA-API AV1 decoder gives CPU frames as 420, 422 or 444 at 8, 10 or 12 bit",
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 0) {
+        if matches!(cfg.profile, Some(p) if p > 1) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only AV1 Main profile is decoded through VA-API",
+                "only AV1 Main and High profiles are decoded through VA-API",
             ));
         }
         let mut decoder = Av1Decoder {
@@ -77,14 +88,25 @@ impl Av1Decoder {
                 "AV1 size or depth changes on a non key frame are not decoded",
             ));
         }
-        if seq.profile != 0 || seq.mono_chrome {
+        if seq.profile > 1 || seq.mono_chrome {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only 4:2:0 AV1 Main profile is decoded through VA-API",
+                "only AV1 Main and High profiles are decoded through VA-API",
             ));
         }
-        let format = SurfaceFormat::of_depth(seq.bit_depth)?;
-        self.cfg.output.check_depth(seq.bit_depth)?;
+        let chroma = match (seq.subsampling_x, seq.subsampling_y) {
+            (1, 1) => crate::ChromaFormat::Yuv420,
+            (1, 0) => crate::ChromaFormat::Yuv422,
+            (0, 0) => crate::ChromaFormat::Yuv444,
+            _ => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    "AV1 chroma subsampling is not decoded through VA-API",
+                ))
+            }
+        };
+        let format = SurfaceFormat::of(seq.bit_depth, chroma)?;
+        self.cfg.output.check_format(format)?;
         self.refs = Default::default();
         self.ctx = None;
         self.pool = None;
@@ -93,7 +115,12 @@ impl Av1Decoder {
             kind: ATTRIB_RT_FORMAT,
             value: format.rt,
         }];
-        let config = Config::new(&self.dev, super::caps::PROFILE_AV1_0, 1, &mut attribs)?;
+        let va_profile = if seq.profile == 1 {
+            super::caps::PROFILE_AV1_1
+        } else {
+            super::caps::PROFILE_AV1_0
+        };
+        let config = Config::new(&self.dev, va_profile, 1, &mut attribs)?;
         let (width, height) = (h.upscaled_width, h.frame_height);
         let count = REFERENCE_SLOTS + 1 + SPARE_SURFACES;
         let pool = SurfacePool::new(&self.dev, format, width, height, count)?;
