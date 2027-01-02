@@ -250,8 +250,12 @@ fn decode(b: &VaapiBackend, case: &Case) -> Result<Vec<VideoFrame>, hwmedia::Err
 
 fn bytes_per_sample(format: PixelFormat) -> usize {
     match format {
-        PixelFormat::P010 | PixelFormat::P210 | PixelFormat::P012 | PixelFormat::P216
-        | PixelFormat::I444P16 | PixelFormat::I444P12 => 2,
+        PixelFormat::P010
+        | PixelFormat::P210
+        | PixelFormat::P012
+        | PixelFormat::P216
+        | PixelFormat::I444P16
+        | PixelFormat::I444P12 => 2,
         _ => 1,
     }
 }
@@ -297,7 +301,12 @@ fn check_frame(case: &Case, frame: &VideoFrame, want: &[u8]) {
     match case.layout {
         Layout::Semiplanar => {
             assert_eq!(planes.len(), 2, "{}: planes", case.name);
-            assert_eq!(planes[0].stride, W as usize * bps, "{}: luma stride", case.name);
+            assert_eq!(
+                planes[0].stride,
+                W as usize * bps,
+                "{}: luma stride",
+                case.name
+            );
             assert_eq!(
                 planes[1].stride,
                 chroma_size(case).0 * 2 * bps,
@@ -311,8 +320,19 @@ fn check_frame(case: &Case, frame: &VideoFrame, want: &[u8]) {
                 case.name
             );
             let (cw, ch) = chroma_size(case);
-            assert_eq!(planes[1].data.len(), cw * ch * 2 * bps, "{}: chroma size", case.name);
-            let luma_bad = plane_mismatch(&planes[0].data, want, planes[0].stride, H as usize, W as usize * bps);
+            assert_eq!(
+                planes[1].data.len(),
+                cw * ch * 2 * bps,
+                "{}: chroma size",
+                case.name
+            );
+            let luma_bad = plane_mismatch(
+                &planes[0].data,
+                want,
+                planes[0].stride,
+                H as usize,
+                W as usize * bps,
+            );
             let chroma_want = &want[W as usize * H as usize * bps..];
             let mut chroma_bad = 0usize;
             for row in 0..ch {
@@ -328,16 +348,32 @@ fn check_frame(case: &Case, frame: &VideoFrame, want: &[u8]) {
                     }
                 }
             }
-            assert_eq!(luma_bad + chroma_bad, 0, "{}: luma {luma_bad} chroma {chroma_bad} samples differ", case.name);
+            assert_eq!(
+                luma_bad + chroma_bad,
+                0,
+                "{}: luma {luma_bad} chroma {chroma_bad} samples differ",
+                case.name
+            );
         }
         Layout::Planar444 => {
             assert_eq!(planes.len(), 3, "{}: planes", case.name);
             let each = W as usize * H as usize * bps;
             for (i, plane) in planes.iter().enumerate() {
-                assert_eq!(plane.stride, W as usize * bps, "{}: plane {i} stride", case.name);
+                assert_eq!(
+                    plane.stride,
+                    W as usize * bps,
+                    "{}: plane {i} stride",
+                    case.name
+                );
                 assert_eq!(plane.data.len(), each, "{}: plane {i} size", case.name);
                 let want_plane = &want[i * each..(i + 1) * each];
-                let bad = plane_mismatch(&plane.data, want_plane, plane.stride, H as usize, W as usize * bps);
+                let bad = plane_mismatch(
+                    &plane.data,
+                    want_plane,
+                    plane.stride,
+                    H as usize,
+                    W as usize * bps,
+                );
                 assert_eq!(bad, 0, "{}: plane {i}: {bad} samples differ", case.name);
             }
         }

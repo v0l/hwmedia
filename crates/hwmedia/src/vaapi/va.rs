@@ -190,9 +190,7 @@ impl SurfaceFormat {
         match self.pixel {
             PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::P012 => ChromaFormat::Yuv420,
             PixelFormat::Nv16 | PixelFormat::P210 | PixelFormat::P216 => ChromaFormat::Yuv422,
-            PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => {
-                ChromaFormat::Yuv444
-            }
+            PixelFormat::I444 | PixelFormat::I444P16 | PixelFormat::I444P12 => ChromaFormat::Yuv444,
             _ => ChromaFormat::Yuv420,
         }
     }

@@ -6,7 +6,7 @@ use crate::{
 
 use super::ffi::*;
 use super::probe::Device;
-use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
+use super::queue::{Meta, Queue, SPARE_SURFACES, VaCodec};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 use super::vp9::*;
@@ -85,7 +85,7 @@ impl Vp9Decoder {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     "VP9 chroma subsampling is not decoded through VA-API",
-                ))
+                ));
             }
         };
         let format = SurfaceFormat::of(depth, chroma)?;
@@ -99,7 +99,7 @@ impl Vp9Decoder {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     "VP9 profile is not decoded through VA-API",
-                ))
+                ));
             }
         };
         self.slots = Default::default();
@@ -115,8 +115,11 @@ impl Vp9Decoder {
             Err(e) if e.kind == crate::ErrorKind::Unsupported => {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    format!("driver refuses VP9 profile {profile} at {depth} bit {:?}: {e}", chroma),
-                ))
+                    format!(
+                        "driver refuses VP9 profile {profile} at {depth} bit {:?}: {e}",
+                        chroma
+                    ),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -126,8 +129,11 @@ impl Vp9Decoder {
             Err(e) if e.kind == crate::ErrorKind::Unsupported => {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    format!("driver refuses {:?} for VP9 profile {profile}: {e}", format.pixel),
-                ))
+                    format!(
+                        "driver refuses {:?} for VP9 profile {profile}: {e}",
+                        format.pixel
+                    ),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -186,8 +192,11 @@ impl Vp9Decoder {
                 Err(e) if matches!(e.kind, crate::ErrorKind::Platform(_)) => {
                     return Err(Error::unsupported(
                         Layer::Capability,
-                        format!("driver rejected VP9 profile {} at {} bit: {e}", h.profile, h.bit_depth),
-                    ))
+                        format!(
+                            "driver rejected VP9 profile {} at {} bit: {e}",
+                            h.profile, h.bit_depth
+                        ),
+                    ));
                 }
                 Err(e) => return Err(e),
             }
@@ -264,7 +273,11 @@ impl Vp9Decoder {
             pic.segment_pred_probs = [255; 3];
         }
         pic.profile = h.profile as u8;
-        pic.bit_depth = if h.bit_depth == 12 { 2 } else { h.bit_depth as u8 };
+        pic.bit_depth = if h.bit_depth == 12 {
+            2
+        } else {
+            h.bit_depth as u8
+        };
         buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &pic)?);
 
         let mut sp: SliceParameterVp9 = zeroed();

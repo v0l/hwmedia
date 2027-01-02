@@ -10,7 +10,7 @@ use crate::{
 use super::ffi::*;
 use super::hevc::*;
 use super::probe::Device;
-use super::queue::{Meta, Queue, VaCodec, SPARE_SURFACES};
+use super::queue::{Meta, Queue, SPARE_SURFACES, VaCodec};
 use super::structs::*;
 use super::va::{Config, Context, Surface, SurfaceFormat, SurfacePool};
 
@@ -94,7 +94,13 @@ impl HevcDecoder {
 
     fn ensure_context(&mut self, sps: &Sps) -> Result<()> {
         let depth = sps.bit_depth_luma as u8;
-        let key = (sps.width, sps.height, sps.max_dec_pic_buffering, depth, sps.chroma_format_idc);
+        let key = (
+            sps.width,
+            sps.height,
+            sps.max_dec_pic_buffering,
+            depth,
+            sps.chroma_format_idc,
+        );
         if self.active == Some(key) {
             return Ok(());
         }
@@ -133,7 +139,7 @@ impl HevcDecoder {
                 return Err(Error::unsupported(
                     Layer::Capability,
                     "this HEVC profile, depth and chroma combination is not decoded through VA-API",
-                ))
+                ));
             }
         };
         self.bump_all();
@@ -150,8 +156,11 @@ impl HevcDecoder {
             Err(e) if e.kind == crate::ErrorKind::Unsupported => {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    format!("driver refuses HEVC profile {profile} at {depth} bit {:?}: {e}", chroma),
-                ))
+                    format!(
+                        "driver refuses HEVC profile {profile} at {depth} bit {:?}: {e}",
+                        chroma
+                    ),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -161,8 +170,11 @@ impl HevcDecoder {
             Err(e) if e.kind == crate::ErrorKind::Unsupported => {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    format!("driver refuses {:?} for HEVC profile {profile}: {e}", format.pixel),
-                ))
+                    format!(
+                        "driver refuses {:?} for HEVC profile {profile}: {e}",
+                        format.pixel
+                    ),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -211,8 +223,11 @@ impl HevcDecoder {
             Err(e) if matches!(e.kind, crate::ErrorKind::Platform(_)) => {
                 return Err(Error::unsupported(
                     Layer::Capability,
-                    format!("driver rejected HEVC profile {} at {} bit chroma_format_idc {}: {e}", sps.profile_idc, sps.bit_depth_luma, sps.chroma_format_idc),
-                ))
+                    format!(
+                        "driver rejected HEVC profile {} at {} bit chroma_format_idc {}: {e}",
+                        sps.profile_idc, sps.bit_depth_luma, sps.chroma_format_idc
+                    ),
+                ));
             }
             Err(e) => return Err(e),
         }
