@@ -23,6 +23,7 @@ use objc2_video_toolbox::{
 
 use crate::apple::cf::{dict, out_ptr};
 use crate::apple::formats;
+use crate::Instance;
 
 pub const SIZE_LADDER: [(u32, u32); 16] = [
     (16384, 16384),
@@ -98,6 +99,61 @@ pub fn trial_encoder(
     low_latency: bool,
 ) -> Option<CFRetained<VTCompressionSession>> {
     trial_encoder_session(codec_type, width, height, low_latency, None, None).ok()
+}
+
+pub fn trial_encoder_produces_frame(codec: &Codec, width: u32, height: u32) -> bool {
+    if video_codec_type(codec).is_none() {
+        return false;
+    }
+    let config = crate::VideoEncoderConfig {
+        codec: codec.clone(),
+        width,
+        height,
+        frame_rate_num: 30,
+        frame_rate_den: 1,
+        bitrate_bps: 4_000_000,
+        ..Default::default()
+    };
+    let Ok(mut encoder) = crate::apple::encoder::VtVideoEncoder::open(config, Default::default())
+    else {
+        return false;
+    };
+    let Ok(buffer) = crate::apple::frames::new_pixel_buffer(
+        width,
+        height,
+        crate::apple::frames::pixel_format_for_depth(8),
+    ) else {
+        return false;
+    };
+    let Ok(frame) = crate::apple::frames::video_frame(buffer, 0, None, None) else {
+        return false;
+    };
+    if encoder
+        .submit(crate::VideoEncoderInput {
+            frame,
+            key_frame: true,
+        })
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(id) = encoder.flush() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        match encoder.poll() {
+            Some(crate::Event::Output(_)) => {
+                encoder.close();
+                return true;
+            }
+            Some(crate::Event::Flushed(got)) if got == id => break,
+            Some(crate::Event::Error(_)) => return false,
+            _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    encoder.close();
+    false
 }
 
 pub type EncoderSink = (
@@ -295,7 +351,7 @@ fn encoder_entry(codec: Codec) -> Option<CodecCaps> {
         Codec::ProRes => None,
         Codec::H264 | Codec::Hevc => {
             let codec_type = video_codec_type(&codec)?;
-            let size = largest_size(|w, h| trial_encoder(codec_type, w, h, false).is_some())?;
+            let size = largest_size(|w, h| trial_encoder_produces_frame(&codec, w, h))?;
             let session = trial_encoder(codec_type, 640, 360, false)?;
             let mut caps = CodecCaps::new(
                 Media::Video,

@@ -572,6 +572,11 @@ pub(crate) fn open_trial_session(
 }
 
 pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
+    if family_of(codec).is_none() {
+        return trial_description(codec, width, height, None, None, 8)
+            .and_then(|d| open_trial_session(&d))
+            .is_some();
+    }
     let Some((sets, chunk)) = trial_stream(codec, width, height, None, None, 8) else {
         return false;
     };
@@ -595,7 +600,7 @@ pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool 
         return false;
     }
     let sample = nal::to_length_prefixed(&slices);
-    let Some(mut session) = open_trial_session(&description) else {
+    let Some(session) = open_trial_session(&description) else {
         return false;
     };
     let buffer = match sample_buffer(
