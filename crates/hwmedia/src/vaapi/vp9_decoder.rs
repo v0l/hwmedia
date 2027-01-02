@@ -264,7 +264,7 @@ impl Vp9Decoder {
             pic.segment_pred_probs = [255; 3];
         }
         pic.profile = h.profile as u8;
-        pic.bit_depth = h.bit_depth as u8;
+        pic.bit_depth = if h.bit_depth == 12 { 2 } else { h.bit_depth as u8 };
         buffers.push(ctx.buffer(BUFFER_PICTURE_PARAMETER, &pic)?);
 
         let mut sp: SliceParameterVp9 = zeroed();
