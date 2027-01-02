@@ -263,7 +263,9 @@ fn hevc_main10_round_trips_at_ten_bit() {
             panic!("asked for CPU frames");
         };
         assert_eq!(*format, PixelFormat::P010);
-        println!("frame {n} got {:?} want {:?}", &bytes(frame)[..16], &bytes(&picture_p010(width, height, n as i64))[..16]);
+        println!("frame {n} got {:?} want {:?}", &bytes(frame)[..64], &bytes(&picture_p010(width, height, n as i64))[..64]);
+        println!("lens {} {}", bytes(frame).len(), bytes(&picture_p010(width, height, n as i64)).len());
+        println!("means got {:.1} want {:.1}", bytes(frame).iter().map(|b| *b as f64).sum::<f64>() / bytes(frame).len() as f64, bytes(&picture_p010(width, height, n as i64)).iter().map(|b| *b as f64).sum::<f64>() / bytes(&picture_p010(width, height, n as i64)).len() as f64);
         let db = psnr(&bytes(frame), &bytes(&picture_p010(width, height, n as i64)));
         assert!(db > CLOSE_ENOUGH_DB, "frame {n}: {db:.1} dB");
     }
