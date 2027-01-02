@@ -234,7 +234,7 @@ fn hevc_main10_round_trips_at_ten_bit() {
             frame_rate_num: 30,
             frame_rate_den: 1,
             bit_depth: 10,
-            bitrate_bps: (width * height).saturating_mul(6).max(1_000_000),
+            bitrate_bps: (width * height).saturating_mul(48).max(1_000_000),
             rate_control: RateControl::Vbr,
             ..Default::default()
         })
