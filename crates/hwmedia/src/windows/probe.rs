@@ -170,11 +170,18 @@ fn encode_entry(codec: &Codec, entries: &mut Vec<CodecCaps>, notes: &mut Vec<Str
         }
         let mut depths = vec![8];
         if codec == &Codec::Hevc
-            && encoder_largest_ten_bit(codec, &transform).is_some_and(|(w, h)| w >= size.0 && h >= size.1)
+            && encoder_largest_ten_bit(codec, &transform)
+                .is_some_and(|(w, h)| w >= size.0 && h >= size.1)
         {
             depths.push(10);
         }
-        found = Some((candidate.name.clone(), size, rate_control, low_latency, depths));
+        found = Some((
+            candidate.name.clone(),
+            size,
+            rate_control,
+            low_latency,
+            depths,
+        ));
         let _ = unsafe { transform.GetAttributes() };
         break;
     }

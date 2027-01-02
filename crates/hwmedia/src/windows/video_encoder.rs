@@ -56,7 +56,9 @@ impl VideoEncodeStep {
             return Err(unsupported("only HEVC encodes above 8 bit"));
         }
         let opened = match Self::try_open(config) {
-            Err(e) if e.kind != ErrorKind::Unsupported && wait_for_retired() => Self::try_open(config),
+            Err(e) if e.kind != ErrorKind::Unsupported && wait_for_retired() => {
+                Self::try_open(config)
+            }
             opened => opened,
         };
         opened.map_err(|e| match e.kind {
@@ -165,7 +167,11 @@ impl VideoEncodeStep {
             api,
             width: config.width,
             height: config.height,
-            bit_depth: if config.bit_depth == 0 { 8 } else { config.bit_depth },
+            bit_depth: if config.bit_depth == 0 {
+                8
+            } else {
+                config.bit_depth
+            },
             packaging: config.packaging,
             parameter_sets: Vec::new(),
             family: if config.codec == Codec::Hevc {
@@ -221,9 +227,11 @@ impl VideoEncodeStep {
                 }
                 (&l.data[..], l.stride, &c.data[..], c.stride)
             }
-            _ => return Err(Error::invalid_config(
-                "Nv12 and P010 frames carry one or two planes",
-            )),
+            _ => {
+                return Err(Error::invalid_config(
+                    "Nv12 and P010 frames carry one or two planes",
+                ))
+            }
         };
         let total = row * (h + chroma_rows);
         unsafe {

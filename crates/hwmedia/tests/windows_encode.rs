@@ -265,10 +265,20 @@ fn hevc_main10_round_trips_at_ten_bit() {
         assert_eq!(*format, PixelFormat::P010);
         let got = bytes(frame);
         let want = bytes(&picture_p010(width, height, n as i64));
-        let u16s = |b: &[u8]| b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
+        let u16s = |b: &[u8]| {
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>()
+        };
         let g = u16s(&got);
         let w = u16s(&want);
-        let squares: f64 = g.iter().zip(&w).map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2)).sum();
+        let squares: f64 = g
+            .iter()
+            .zip(&w)
+            .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+            .sum();
         let db = 10.0 * (1023.0f64.powi(2) / (squares / g.len() as f64).max(1e-9)).log10();
         assert!(db > CLOSE_ENOUGH_DB, "frame {n}: {db:.1} dB");
     }

@@ -11,11 +11,10 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI
 use windows::Win32::Media::MediaFoundation::{
     eAVEncH265VProfile_Main_420_10, IMFActivate, IMFTransform, MFMediaType_Video,
     MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFVideoFormat_P010, MFVideoFormat_VP90, MF_MT_VIDEO_PROFILE, MFT_CATEGORY_VIDEO_DECODER,
-    MFT_CATEGORY_VIDEO_ENCODER,
+    MFVideoFormat_P010, MFVideoFormat_VP90, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_SET_D3D_MANAGER, MF_MT_VIDEO_PROFILE, MF_SA_D3D11_AWARE,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
 };
 
 use crate::windows::d3d::Gpu;
@@ -244,12 +243,22 @@ pub(crate) fn encoder_output_type(
     let subtype = video_subtype(codec)?;
     let t = video_type(subtype, w, h, fps, bitrate).ok()?;
     if codec == &Codec::Hevc && bit_depth > 8 {
-        unsafe { t.SetUINT32(&MF_MT_VIDEO_PROFILE, eAVEncH265VProfile_Main_420_10.0 as u32) }.ok()?;
+        unsafe {
+            t.SetUINT32(
+                &MF_MT_VIDEO_PROFILE,
+                eAVEncH265VProfile_Main_420_10.0 as u32,
+            )
+        }
+        .ok()?;
     }
     Some(t)
 }
 
-pub(crate) fn encoder_takes_ten_bit(codec: &Codec, transform: &IMFTransform, (w, h): (u32, u32)) -> bool {
+pub(crate) fn encoder_takes_ten_bit(
+    codec: &Codec,
+    transform: &IMFTransform,
+    (w, h): (u32, u32),
+) -> bool {
     if codec != &Codec::Hevc {
         return false;
     }
@@ -264,7 +273,10 @@ pub(crate) fn encoder_takes_ten_bit(codec: &Codec, transform: &IMFTransform, (w,
     input.is_ok_and(|t| unsafe { transform.SetInputType(0, &t, 0) }.is_ok())
 }
 
-pub(crate) fn encoder_largest_ten_bit(codec: &Codec, transform: &IMFTransform) -> Option<(u32, u32)> {
+pub(crate) fn encoder_largest_ten_bit(
+    codec: &Codec,
+    transform: &IMFTransform,
+) -> Option<(u32, u32)> {
     SIZE_LADDER.iter().rev().copied().fold(None, |best, size| {
         if encoder_takes_ten_bit(codec, transform, size) {
             Some(size)
