@@ -20,8 +20,10 @@ pub const PROFILE_HEVC_MAIN422_12: i32 = 25;
 pub const PROFILE_HEVC_MAIN444: i32 = 26;
 pub const PROFILE_HEVC_MAIN444_10: i32 = 27;
 pub const PROFILE_HEVC_MAIN444_12: i32 = 28;
-pub const PROFILE_HEVC_SCC: i32 = 29;
-pub const PROFILE_HEVC_REXT: i32 = 30;
+pub const PROFILE_HEVC_SCC_MAIN: i32 = 29;
+pub const PROFILE_HEVC_SCC_MAIN10: i32 = 30;
+pub const PROFILE_HEVC_SCC_MAIN444: i32 = 31;
+pub const PROFILE_HEVC_SCC_MAIN444_10: i32 = 34;
 pub const PROFILE_AV1_0: i32 = 32;
 pub const PROFILE_AV1_1: i32 = 33;
 
@@ -75,8 +77,10 @@ pub fn codec_of(va_profile: i32) -> Option<Codec> {
         | PROFILE_HEVC_MAIN444
         | PROFILE_HEVC_MAIN444_10
         | PROFILE_HEVC_MAIN444_12
-        | PROFILE_HEVC_SCC
-        | PROFILE_HEVC_REXT => Some(Codec::Hevc),
+        | PROFILE_HEVC_SCC_MAIN
+        | PROFILE_HEVC_SCC_MAIN10
+        | PROFILE_HEVC_SCC_MAIN444
+        | PROFILE_HEVC_SCC_MAIN444_10 => Some(Codec::Hevc),
         PROFILE_VP9_0 | PROFILE_VP9_1 | PROFILE_VP9_2 | PROFILE_VP9_3 => Some(Codec::Vp9),
         PROFILE_AV1_0 | PROFILE_AV1_1 => Some(Codec::Av1),
         PROFILE_JPEG_BASELINE => Some(Codec::Jpeg),
@@ -89,19 +93,16 @@ pub fn native_profile(va_profile: i32) -> Option<u32> {
         PROFILE_H264_BASELINE | PROFILE_H264_CONSTRAINED_BASELINE => Some(66),
         PROFILE_H264_MAIN => Some(77),
         PROFILE_H264_HIGH => Some(100),
-        PROFILE_HEVC_MAIN | PROFILE_HEVC_MAIN10 => Some(if va_profile == PROFILE_HEVC_MAIN {
-            1
-        } else {
-            2
-        }),
+        PROFILE_HEVC_MAIN | PROFILE_HEVC_SCC_MAIN => Some(1),
+        PROFILE_HEVC_MAIN10 | PROFILE_HEVC_SCC_MAIN10 => Some(2),
         PROFILE_HEVC_MAIN12
         | PROFILE_HEVC_MAIN422_10
         | PROFILE_HEVC_MAIN422_12
         | PROFILE_HEVC_MAIN444
         | PROFILE_HEVC_MAIN444_10
         | PROFILE_HEVC_MAIN444_12
-        | PROFILE_HEVC_SCC
-        | PROFILE_HEVC_REXT => Some(4),
+        | PROFILE_HEVC_SCC_MAIN444
+        | PROFILE_HEVC_SCC_MAIN444_10 => Some(4),
         PROFILE_VP9_0 => Some(0),
         PROFILE_VP9_1 => Some(1),
         PROFILE_VP9_2 => Some(2),
@@ -240,4 +241,78 @@ pub fn build_entries(configs: &[ProbedConfig]) -> Vec<CodecCaps> {
         entry.profiles.sort_by_key(|p| p.profile);
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn va_profile_table_matches_va_h() {
+        let hevc = [
+            (PROFILE_HEVC_MAIN, 17, Some(1)),
+            (PROFILE_HEVC_MAIN10, 18, Some(2)),
+            (PROFILE_HEVC_MAIN12, 23, Some(4)),
+            (PROFILE_HEVC_MAIN422_10, 24, Some(4)),
+            (PROFILE_HEVC_MAIN422_12, 25, Some(4)),
+            (PROFILE_HEVC_MAIN444, 26, Some(4)),
+            (PROFILE_HEVC_MAIN444_10, 27, Some(4)),
+            (PROFILE_HEVC_MAIN444_12, 28, Some(4)),
+            (PROFILE_HEVC_SCC_MAIN, 29, Some(1)),
+            (PROFILE_HEVC_SCC_MAIN10, 30, Some(2)),
+            (PROFILE_HEVC_SCC_MAIN444, 31, Some(4)),
+            (PROFILE_HEVC_SCC_MAIN444_10, 34, Some(4)),
+        ];
+        for (constant, value, profile) in hevc {
+            assert_eq!(constant, value);
+            assert_eq!(codec_of(value), Some(Codec::Hevc));
+            assert_eq!(native_profile(value), profile);
+        }
+        assert_eq!(codec_of(32), Some(Codec::Av1));
+        assert_eq!(codec_of(33), Some(Codec::Av1));
+        assert_eq!(native_profile(32), Some(0));
+        assert_eq!(native_profile(33), Some(1));
+    }
+
+    #[test]
+    fn every_profile_constant_maps_to_a_codec() {
+        let all = [
+            PROFILE_H264_BASELINE,
+            PROFILE_JPEG_BASELINE,
+            PROFILE_H264_MAIN,
+            PROFILE_H264_HIGH,
+            PROFILE_H264_CONSTRAINED_BASELINE,
+            PROFILE_HEVC_MAIN,
+            PROFILE_HEVC_MAIN10,
+            PROFILE_VP9_0,
+            PROFILE_VP9_1,
+            PROFILE_VP9_2,
+            PROFILE_VP9_3,
+            PROFILE_HEVC_MAIN12,
+            PROFILE_HEVC_MAIN422_10,
+            PROFILE_HEVC_MAIN422_12,
+            PROFILE_HEVC_MAIN444,
+            PROFILE_HEVC_MAIN444_10,
+            PROFILE_HEVC_MAIN444_12,
+            PROFILE_HEVC_SCC_MAIN,
+            PROFILE_HEVC_SCC_MAIN10,
+            PROFILE_HEVC_SCC_MAIN444,
+            PROFILE_HEVC_SCC_MAIN444_10,
+            PROFILE_AV1_0,
+            PROFILE_AV1_1,
+        ];
+        for profile in all {
+            assert!(codec_of(profile).is_some(), "unmapped profile {profile}");
+            if profile != PROFILE_JPEG_BASELINE {
+                assert!(
+                    native_profile(profile).is_some(),
+                    "no native profile for {profile}"
+                );
+            }
+        }
+        assert_eq!(
+            all.len(),
+            all.iter().collect::<std::collections::HashSet<_>>().len()
+        );
+    }
 }

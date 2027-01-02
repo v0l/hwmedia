@@ -111,9 +111,10 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         PROFILE_HEVC_MAIN444 if decode => RT_YUV444,
         PROFILE_HEVC_MAIN444_10 if decode => RT_YUV444_10,
         PROFILE_HEVC_MAIN444_12 if decode => RT_YUV444_12,
-        PROFILE_HEVC_REXT if decode => {
-            RT_YUV422 | RT_YUV422_10 | RT_YUV422_12 | RT_YUV444 | RT_YUV444_10 | RT_YUV444_12
-        }
+        PROFILE_HEVC_SCC_MAIN if decode => RT_YUV420,
+        PROFILE_HEVC_SCC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
+        PROFILE_HEVC_SCC_MAIN444 if decode => RT_YUV444,
+        PROFILE_HEVC_SCC_MAIN444_10 if decode => RT_YUV444_10,
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
         PROFILE_AV1_1 if decode => {
             RT_YUV420
