@@ -396,6 +396,14 @@ fn decode(b: &VaapiBackend, case: &Case) -> Result<Vec<VideoFrame>, hwmedia::Err
         output: OutputPreference::Cpu(case.output),
         ..Default::default()
     };
+    decode_chunks(b, config, chunks(case))
+}
+
+fn decode_chunks(
+    b: &VaapiBackend,
+    config: VideoDecoderConfig,
+    chunks: Vec<Chunk>,
+) -> Result<Vec<VideoFrame>, hwmedia::Error> {
     let mut dec = b.open_video_decoder(config)?;
     let mut frames = Vec::new();
     let mut drain = |dec: &mut Box<hwmedia::VideoDecoder>| -> Result<(), hwmedia::Error> {
@@ -408,7 +416,7 @@ fn decode(b: &VaapiBackend, case: &Case) -> Result<Vec<VideoFrame>, hwmedia::Err
         }
         Ok(())
     };
-    for mut chunk in chunks(case) {
+    for mut chunk in chunks {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,
@@ -508,6 +516,28 @@ fn check_frame(case: &Case, frame: &VideoFrame, want_hash: &str) {
     hasher.update(&samples);
     let got = hex(&hasher.finalize());
     assert_eq!(got, want_hash, "{}: frame hash mismatch", case.name);
+}
+
+#[test]
+fn vp9_422_streams_are_refused_as_unsupported() {
+    let Some(b) = backend() else { return };
+    let streams: [(&str, &[u8]); 3] = [
+        ("8 bit", include_bytes!("fixtures/vp9_1.ivf")),
+        ("10 bit", include_bytes!("fixtures/vp9_3_422_10.ivf")),
+        ("12 bit", include_bytes!("fixtures/vp9_3_422_12.ivf")),
+    ];
+    for (name, stream) in streams {
+        let config = VideoDecoderConfig {
+            codec: Codec::Vp9,
+            width: W,
+            height: H,
+            ..Default::default()
+        };
+        let error = decode_chunks(&b, config, streams::ivf_units(stream))
+            .map(|frames| frames.len())
+            .expect_err(name);
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{name}: {error}");
+    }
 }
 
 #[test]
