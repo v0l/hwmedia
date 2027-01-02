@@ -263,9 +263,15 @@ fn hevc_main10_round_trips_at_ten_bit() {
             panic!("asked for CPU frames");
         };
         assert_eq!(*format, PixelFormat::P010);
-        println!("frame {n} got {:?} want {:?}", &bytes(frame)[..64], &bytes(&picture_p010(width, height, n as i64))[..64]);
-        println!("lens {} {}", bytes(frame).len(), bytes(&picture_p010(width, height, n as i64)).len());
-        println!("means got {:.1} want {:.1}", bytes(frame).iter().map(|b| *b as f64).sum::<f64>() / bytes(frame).len() as f64, bytes(&picture_p010(width, height, n as i64)).iter().map(|b| *b as f64).sum::<f64>() / bytes(&picture_p010(width, height, n as i64)).len() as f64);
+        let got = bytes(frame);
+        let want = bytes(&picture_p010(width, height, n as i64));
+        let u16s = |b: &[u8]| b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
+        let g = u16s(&got);
+        let w = u16s(&want);
+        let diffs: Vec<(usize, u16, u16)> = g.iter().zip(&w).enumerate().filter(|(_, a, b)| a != b).map(|(i, a, b)| (i, **a, **b)).collect();
+        println!("frame {n} diffs {} first {:?}", diffs.len(), &diffs[..diffs.len().min(10)]);
+        let max_err = g.iter().zip(&w).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs()).max().unwrap_or(0);
+        println!("max_err {max_err}");
         let db = psnr(&bytes(frame), &bytes(&picture_p010(width, height, n as i64)));
         assert!(db > CLOSE_ENOUGH_DB, "frame {n}: {db:.1} dB");
     }
