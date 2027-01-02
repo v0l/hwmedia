@@ -5,7 +5,7 @@ mod streams;
 
 use std::time::{Duration, Instant};
 
-use hwmedia::apple::{backend, io_surface_handle, open_encoder_with_options, EncoderOptions};
+use hwmedia::apple::{EncoderOptions, backend, io_surface_handle, open_encoder_with_options};
 use hwmedia::{
     Chunk, Codec, Direction, ErrorKind, Event, FrameData, Instance, Media, NativeKind,
     OutputPreference, Packaging, PixelFormat, Plane, RateControl, SubmitError, VideoDecoderConfig,
@@ -306,12 +306,13 @@ fn native_frame_can_feed_the_encoder_without_a_copy() {
         .open_video_encoder(encoder_config(Codec::H264, 8, Packaging::AnnexB))
         .unwrap();
     for (i, f) in frames.into_iter().enumerate() {
-        assert!(enc
-            .submit(VideoEncoderInput {
+        assert!(
+            enc.submit(VideoEncoderInput {
                 frame: f,
                 key_frame: i == 0
             })
-            .is_ok());
+            .is_ok()
+        );
     }
     let id = enc.flush().unwrap();
     assert_eq!(drain(enc.as_mut(), id).len(), 4);
@@ -722,7 +723,10 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             }) {
                 Ok(enc) => enc,
                 Err(e) => {
-                    assert!(!offered, "{codec} {width}x{height}: caps offer it but encode refused: {e}");
+                    assert!(
+                        !offered,
+                        "{codec} {width}x{height}: caps offer it but encode refused: {e}"
+                    );
                     continue;
                 }
             };
@@ -743,7 +747,10 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             }) {
                 Ok(dec) => dec,
                 Err(e) => {
-                    assert!(!offered, "{codec} {width}x{height}: caps offer it but decode refused: {e}");
+                    assert!(
+                        !offered,
+                        "{codec} {width}x{height}: caps offer it but decode refused: {e}"
+                    );
                     continue;
                 }
             };
@@ -755,7 +762,10 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             }
             let id = dec.flush().unwrap();
             let frames = drain(dec.as_mut(), id);
-            let took = submitted_all && frames.len() == 1 && frames[0].width == width && frames[0].height == height;
+            let took = submitted_all
+                && frames.len() == 1
+                && frames[0].width == width
+                && frames[0].height == height;
             assert_eq!(
                 took, offered,
                 "{codec} {width}x{height}: round trip {took} but caps offer {offered}"
@@ -792,7 +802,9 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
                 ..encoder_config(codec.clone(), depth, Packaging::AnnexB)
             }) {
                 Ok(enc) => enc,
-                Err(e) => panic!("{codec} {direction:?} caps claim {width}x{height} but open refused: {e}"),
+                Err(e) => panic!(
+                    "{codec} {direction:?} caps claim {width}x{height} but open refused: {e}"
+                ),
             };
             let submitted = enc
                 .submit(VideoEncoderInput {
@@ -810,7 +822,9 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
                 ..Default::default()
             }) {
                 Ok(dec) => dec,
-                Err(e) => panic!("{codec} {direction:?} caps claim {width}x{height} but decode open refused: {e}"),
+                Err(e) => panic!(
+                    "{codec} {direction:?} caps claim {width}x{height} but decode open refused: {e}"
+                ),
             };
             let mut submitted_all = submitted;
             for chunk in chunks {
@@ -821,7 +835,10 @@ fn square_and_portrait_sizes_the_hardware_takes_are_offered_and_round_trip() {
             let id = dec.flush().unwrap();
             let frames = drain(dec.as_mut(), id);
             assert!(
-                submitted_all && frames.len() == 1 && frames[0].width == width && frames[0].height == height,
+                submitted_all
+                    && frames.len() == 1
+                    && frames[0].width == width
+                    && frames[0].height == height,
                 "{codec} {direction:?} caps claim {width}x{height} but the round trip produced {} frames",
                 frames.len()
             );

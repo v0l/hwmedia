@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use hwmedia::wgpu_import::read_frame;
 use hwmedia::{
-    import_to_wgpu, Chunk, Codec, Direction, ErrorKind, Event, FrameData, Media, NativeFrame,
+    ChromaFormat, Chunk, Codec, Direction, ErrorKind, Event, FrameData, Media, NativeFrame,
     NativeKind, OutputPreference, PixelFormat, Plane, SubmitError, VideoDecoderConfig, VideoFrame,
+    import_to_wgpu,
 };
 
 const W: usize = 320;
@@ -223,6 +224,7 @@ fn a_prores_422_frame_imports_into_metal_with_full_height_chroma() {
                 width: 160,
                 height: 96,
                 bit_depth: 10,
+                chroma: ChromaFormat::Yuv422,
                 output,
                 ..Default::default()
             })
