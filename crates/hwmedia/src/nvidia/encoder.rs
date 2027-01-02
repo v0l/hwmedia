@@ -265,10 +265,6 @@ impl Drop for MappedInput {
     }
 }
 
-const H264_BIT_DEPTHS: usize = 0;
-const HEVC_BIT_DEPTHS: usize = 2;
-const AV1_BIT_DEPTHS: usize = 0;
-
 struct Engine {
     session: Session,
     input: *mut c_void,
@@ -315,12 +311,12 @@ impl Engine {
         let wide = config.chroma == ChromaFormat::Yuv444;
         let halved = config.chroma == ChromaFormat::Yuv422;
         let buffer_format = match pixel {
-            PixelFormat::P010 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT as u32,
-            PixelFormat::I444 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444 as u32,
-            PixelFormat::I444P16 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444_10BIT as u32,
+            PixelFormat::P010 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT.0,
+            PixelFormat::I444 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444.0,
+            PixelFormat::I444P16 => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444_10BIT.0,
             PixelFormat::Nv16 => NV16_FORMAT,
             PixelFormat::P210 => P210_FORMAT,
-            _ => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12 as u32,
+            _ => NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12.0,
         };
         let chroma_idc = match config.chroma {
             ChromaFormat::Yuv444 => 3,
@@ -460,7 +456,7 @@ impl Engine {
                     c.idrPeriod = cfg.gopLength;
                     c.chromaFormatIDC = chroma_idc;
                     if sdk13 {
-                        c.reserved1[H264_BIT_DEPTHS..H264_BIT_DEPTHS + 2].fill(depth);
+                        super::sdk13::set_bit_depths(c, depth);
                     }
                     if layers > 1 {
                         c.set_enableTemporalSVC(1);
@@ -478,7 +474,7 @@ impl Engine {
                     c.maxTemporalLayersMinus1 = layers - 1;
                     c.set_chromaFormatIDC(chroma_idc);
                     if sdk13 {
-                        c.reserved1[HEVC_BIT_DEPTHS..HEVC_BIT_DEPTHS + 2].fill(depth);
+                        super::sdk13::set_hevc_bit_depths(c, depth);
                     } else if ten_bit {
                         c.set_pixelBitDepthMinus8(2);
                     }
@@ -490,7 +486,7 @@ impl Engine {
                     c.maxTemporalLayersMinus1 = layers - 1;
                     c.set_chromaFormatIDC(1);
                     if sdk13 {
-                        c.reserved1[AV1_BIT_DEPTHS..AV1_BIT_DEPTHS + 2].fill(depth);
+                        super::sdk13::set_av1_bit_depths(c, depth);
                     } else if ten_bit {
                         c.set_inputPixelBitDepthMinus8(2);
                         c.set_pixelBitDepthMinus8(2);
@@ -706,8 +702,8 @@ impl Engine {
 
         let mut flags = 0u32;
         if input.key_frame || self.force_idr {
-            flags |= NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_FORCEIDR as u32
-                | NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS as u32;
+            flags |= NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_FORCEIDR.0
+                | NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS.0;
         }
         let mut pic = std::mem::MaybeUninit::new(NV_ENC_PIC_PARAMS {
             version: self.session.stamp(NV_ENC_PIC_PARAMS_VER, 7),
@@ -765,7 +761,7 @@ impl Engine {
         let _ = self.session.context.bind_to_thread();
         let mut eos = NV_ENC_PIC_PARAMS {
             version: self.session.stamp(NV_ENC_PIC_PARAMS_VER, 7),
-            encodePicFlags: NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_EOS as u32,
+            encodePicFlags: NV_ENC_PIC_FLAGS::NV_ENC_PIC_FLAG_EOS.0,
             ..Default::default()
         };
         unsafe {

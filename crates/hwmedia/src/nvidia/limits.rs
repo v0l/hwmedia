@@ -79,8 +79,9 @@ fn decode_limit(api: &CuvidApi, context: &CudaContext, codec: &Codec) -> u32 {
             kodecs_nvenc::sys::cuviddec::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
         info.DeinterlaceMode =
             kodecs_nvenc::sys::cuviddec::cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
-        info.ulCreationFlags =
-            kodecs_nvenc::sys::cuviddec::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
+        info.ulCreationFlags = u64::from(
+            kodecs_nvenc::sys::cuviddec::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID.0,
+        );
         info.display_area.right = PROBE_WIDTH as i16;
         info.display_area.bottom = PROBE_HEIGHT as i16;
         let mut decoder: kodecs_nvenc::sys::cuviddec::CUvideodecoder = std::ptr::null_mut();

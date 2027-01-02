@@ -480,9 +480,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kodecs-nvenc"
-version = "0.3.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1835950e567f16308226664e785805ea74f3d53bc541bee3106d9a83ca2b2d74"
+checksum = "075c106d1276d9e41eb8dbac175ab91aa3329809ef4737762c84b11e30a1e649"
 dependencies = [
  "cudarc",
  "libloading 0.9.1",

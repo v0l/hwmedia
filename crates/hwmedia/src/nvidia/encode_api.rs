@@ -56,10 +56,6 @@ pub fn library_loads(names: &[&str]) -> bool {
         .any(|name| unsafe { libloading::Library::new(*name) }.is_ok())
 }
 
-const SDK13_API_VERSION: u32 = 13;
-const STRUCT_MARK: u32 = 0x7 << 28;
-const STRUCT_EXTENDED: u32 = 1 << 31;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Revision {
     Sdk12,
@@ -69,9 +65,7 @@ pub enum Revision {
 fn stamp(revision: Revision, sdk12: u32, sdk13_struct: u32) -> u32 {
     match revision {
         Revision::Sdk12 => sdk12,
-        Revision::Sdk13 => {
-            SDK13_API_VERSION | (sdk13_struct << 16) | STRUCT_MARK | (sdk12 & STRUCT_EXTENDED)
-        }
+        Revision::Sdk13 => super::sdk13::version(sdk12, sdk13_struct),
     }
 }
 
@@ -154,7 +148,7 @@ impl EncodeApi {
                 NVENCAPI_MINOR_VERSION
             ));
         }
-        let revision = if (version >> 4) >= SDK13_API_VERSION {
+        let revision = if (version >> 4) >= super::sdk13::API_VERSION {
             Revision::Sdk13
         } else {
             Revision::Sdk12
@@ -205,8 +199,8 @@ impl EncodeApi {
 
 fn session_refusal(status: Status) -> Error {
     let message = format!("nvEncOpenEncodeSessionEx returned {status}");
-    if status == NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY as Status
-        || status == NVENCSTATUS::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY as Status
+    if status == NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY.0
+        || status == NVENCSTATUS::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY.0
     {
         Error::resource_limit(message)
     } else {
@@ -234,7 +228,7 @@ impl Session {
             device: context.cu_ctx().cast(),
             apiVersion: match revision {
                 Revision::Sdk12 => NVENCAPI_VERSION,
-                Revision::Sdk13 => SDK13_API_VERSION,
+                Revision::Sdk13 => super::sdk13::API_VERSION,
             },
             ..unsafe { std::mem::zeroed() }
         };
@@ -319,7 +313,7 @@ impl Session {
     }
 
     pub fn cap(&self, codec: GUID, cap: NV_ENC_CAPS) -> Option<i32> {
-        self.cap_raw(codec, cap as u32)
+        self.cap_raw(codec, cap.0)
     }
 
     pub fn cap_raw(&self, codec: GUID, cap: u32) -> Option<i32> {
@@ -352,7 +346,7 @@ mod refusal_tests {
 
     #[test]
     fn a_refused_session_past_the_driver_limit_is_a_resource_limit() {
-        let kind = |status: NVENCSTATUS| session_refusal(status as Status).kind;
+        let kind = |status: NVENCSTATUS| session_refusal(status.0).kind;
         assert_eq!(
             kind(NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY),
             crate::ErrorKind::ResourceLimit
@@ -363,7 +357,7 @@ mod refusal_tests {
         );
         assert_eq!(
             kind(NVENCSTATUS::NV_ENC_ERR_GENERIC),
-            crate::ErrorKind::Platform(NVENCSTATUS::NV_ENC_ERR_GENERIC as i64)
+            crate::ErrorKind::Platform(i64::from(NVENCSTATUS::NV_ENC_ERR_GENERIC.0))
         );
     }
 }
