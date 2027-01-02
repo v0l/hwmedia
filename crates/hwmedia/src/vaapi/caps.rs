@@ -93,16 +93,14 @@ pub fn native_profile(va_profile: i32) -> Option<u32> {
         PROFILE_H264_BASELINE | PROFILE_H264_CONSTRAINED_BASELINE => Some(66),
         PROFILE_H264_MAIN => Some(77),
         PROFILE_H264_HIGH => Some(100),
-        PROFILE_HEVC_MAIN | PROFILE_HEVC_SCC_MAIN => Some(1),
-        PROFILE_HEVC_MAIN10 | PROFILE_HEVC_SCC_MAIN10 => Some(2),
+        PROFILE_HEVC_MAIN => Some(1),
+        PROFILE_HEVC_MAIN10 => Some(2),
         PROFILE_HEVC_MAIN12
         | PROFILE_HEVC_MAIN422_10
         | PROFILE_HEVC_MAIN422_12
         | PROFILE_HEVC_MAIN444
         | PROFILE_HEVC_MAIN444_10
-        | PROFILE_HEVC_MAIN444_12
-        | PROFILE_HEVC_SCC_MAIN444
-        | PROFILE_HEVC_SCC_MAIN444_10 => Some(4),
+        | PROFILE_HEVC_MAIN444_12 => Some(4),
         PROFILE_VP9_0 => Some(0),
         PROFILE_VP9_1 => Some(1),
         PROFILE_VP9_2 => Some(2),
@@ -258,10 +256,10 @@ mod tests {
             (PROFILE_HEVC_MAIN444, 26, Some(4)),
             (PROFILE_HEVC_MAIN444_10, 27, Some(4)),
             (PROFILE_HEVC_MAIN444_12, 28, Some(4)),
-            (PROFILE_HEVC_SCC_MAIN, 29, Some(1)),
-            (PROFILE_HEVC_SCC_MAIN10, 30, Some(2)),
-            (PROFILE_HEVC_SCC_MAIN444, 31, Some(4)),
-            (PROFILE_HEVC_SCC_MAIN444_10, 34, Some(4)),
+            (PROFILE_HEVC_SCC_MAIN, 29, None),
+            (PROFILE_HEVC_SCC_MAIN10, 30, None),
+            (PROFILE_HEVC_SCC_MAIN444, 31, None),
+            (PROFILE_HEVC_SCC_MAIN444_10, 34, None),
         ];
         for (constant, value, profile) in hevc {
             assert_eq!(constant, value);
@@ -303,7 +301,14 @@ mod tests {
         ];
         for profile in all {
             assert!(codec_of(profile).is_some(), "unmapped profile {profile}");
-            if profile != PROFILE_JPEG_BASELINE {
+            if !matches!(
+                profile,
+                PROFILE_JPEG_BASELINE
+                    | PROFILE_HEVC_SCC_MAIN
+                    | PROFILE_HEVC_SCC_MAIN10
+                    | PROFILE_HEVC_SCC_MAIN444
+                    | PROFILE_HEVC_SCC_MAIN444_10
+            ) {
                 assert!(
                     native_profile(profile).is_some(),
                     "no native profile for {profile}"

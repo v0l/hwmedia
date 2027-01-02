@@ -111,10 +111,6 @@ fn implemented_formats(va_profile: i32, direction: Direction) -> u32 {
         PROFILE_HEVC_MAIN444 if decode => RT_YUV444,
         PROFILE_HEVC_MAIN444_10 if decode => RT_YUV444_10,
         PROFILE_HEVC_MAIN444_12 if decode => RT_YUV444_12,
-        PROFILE_HEVC_SCC_MAIN if decode => RT_YUV420,
-        PROFILE_HEVC_SCC_MAIN10 if decode => RT_YUV420 | RT_YUV420_10,
-        PROFILE_HEVC_SCC_MAIN444 if decode => RT_YUV444,
-        PROFILE_HEVC_SCC_MAIN444_10 if decode => RT_YUV444_10,
         PROFILE_AV1_0 if decode => RT_YUV420 | RT_YUV420_10,
         PROFILE_AV1_1 if decode => {
             RT_YUV420
@@ -363,6 +359,92 @@ mod tests {
             max_width: w,
             max_height: h,
             dmabuf_formats: RT_YUV420 | RT_YUV420_10,
+        }
+    }
+
+    #[test]
+    fn implemented_decode_profiles_are_all_openable_by_a_decoder() {
+        let all = [
+            PROFILE_H264_BASELINE,
+            PROFILE_H264_MAIN,
+            PROFILE_H264_HIGH,
+            PROFILE_H264_CONSTRAINED_BASELINE,
+            PROFILE_HEVC_MAIN,
+            PROFILE_HEVC_MAIN10,
+            PROFILE_HEVC_MAIN12,
+            PROFILE_HEVC_MAIN422_10,
+            PROFILE_HEVC_MAIN422_12,
+            PROFILE_HEVC_MAIN444,
+            PROFILE_HEVC_MAIN444_10,
+            PROFILE_HEVC_MAIN444_12,
+            PROFILE_HEVC_SCC_MAIN,
+            PROFILE_HEVC_SCC_MAIN10,
+            PROFILE_HEVC_SCC_MAIN444,
+            PROFILE_HEVC_SCC_MAIN444_10,
+            PROFILE_VP9_0,
+            PROFILE_VP9_1,
+            PROFILE_VP9_2,
+            PROFILE_VP9_3,
+            PROFILE_AV1_0,
+            PROFILE_AV1_1,
+            PROFILE_JPEG_BASELINE,
+        ];
+        let decodable = [
+            PROFILE_H264_BASELINE,
+            PROFILE_H264_MAIN,
+            PROFILE_H264_HIGH,
+            PROFILE_H264_CONSTRAINED_BASELINE,
+            PROFILE_HEVC_MAIN,
+            PROFILE_HEVC_MAIN10,
+            PROFILE_HEVC_MAIN12,
+            PROFILE_HEVC_MAIN422_10,
+            PROFILE_HEVC_MAIN422_12,
+            PROFILE_HEVC_MAIN444,
+            PROFILE_HEVC_MAIN444_10,
+            PROFILE_HEVC_MAIN444_12,
+            PROFILE_VP9_0,
+            PROFILE_VP9_1,
+            PROFILE_VP9_2,
+            PROFILE_VP9_3,
+            PROFILE_AV1_0,
+            PROFILE_AV1_1,
+            PROFILE_JPEG_BASELINE,
+        ];
+        let every_format = RT_YUV420
+            | RT_YUV422
+            | RT_YUV444
+            | RT_YUV411
+            | RT_YUV400
+            | RT_YUV420_10
+            | RT_YUV422_10
+            | RT_YUV444_10
+            | RT_YUV420_12
+            | RT_YUV422_12
+            | RT_YUV444_12;
+        for profile in all {
+            let formats = implemented_formats(profile, Direction::Decode);
+            if formats != 0 {
+                assert!(decodable.contains(&profile), "no decoder opens {profile}");
+            }
+        }
+        for profile in decodable {
+            assert_ne!(
+                implemented_formats(profile, Direction::Decode),
+                0,
+                "decoder opens {profile} but no format is implemented"
+            );
+        }
+        for profile in [
+            PROFILE_HEVC_SCC_MAIN,
+            PROFILE_HEVC_SCC_MAIN10,
+            PROFILE_HEVC_SCC_MAIN444,
+            PROFILE_HEVC_SCC_MAIN444_10,
+        ] {
+            assert_eq!(implemented_formats(profile, Direction::Decode), 0);
+            assert_eq!(implemented_formats(profile, Direction::Encode), 0);
+            let mut config = decode(profile, every_format, 1920, 1080);
+            config.dmabuf_formats = every_format;
+            assert!(implemented(vec![config]).is_empty());
         }
     }
 
