@@ -8,6 +8,11 @@ use crate::{
     VideoEncoderConfig,
 };
 
+pub const NVIDIA_MEDIA: &[Media] = &[Media::Video];
+pub const VAAPI_MEDIA: &[Media] = &[Media::Video, Media::Image];
+pub const V4L2_MEDIA: &[Media] = &[Media::Video];
+pub const WEBOS_MEDIA: &[Media] = &[Media::Video, Media::Audio];
+
 pub struct LinuxBackend {
     parts: Vec<Arc<dyn Backend>>,
     absent: Vec<Error>,
@@ -15,17 +20,28 @@ pub struct LinuxBackend {
 
 impl LinuxBackend {
     pub fn probe() -> Self {
+        Self::probe_where(|_| true)
+    }
+
+    pub fn probe_for(media: Media) -> Self {
+        Self::probe_where(|offered| offered.contains(&media))
+    }
+
+    fn probe_where(wanted: impl Fn(&[Media]) -> bool) -> Self {
+        let _ = &wanted;
         #[allow(unused_mut)]
         let mut parts: Vec<Arc<dyn Backend>> = Vec::new();
         #[allow(unused_mut)]
         let mut absent = Vec::new();
         #[cfg(all(feature = "nvidia", target_pointer_width = "64"))]
-        match crate::nvidia::NvidiaBackend::probe() {
-            Ok(backend) => parts.push(Arc::new(backend)),
-            Err(e) => absent.push(e),
+        if wanted(NVIDIA_MEDIA) {
+            match crate::nvidia::NvidiaBackend::probe() {
+                Ok(backend) => parts.push(Arc::new(backend)),
+                Err(e) => absent.push(e),
+            }
         }
         #[cfg(feature = "vaapi")]
-        {
+        if wanted(VAAPI_MEDIA) {
             let vaapi = crate::vaapi::VaapiBackend::probe();
             if vaapi.capabilities().entries.is_empty() {
                 absent.push(Error::no_hardware(vaapi.status().to_string()));
@@ -34,14 +50,18 @@ impl LinuxBackend {
             }
         }
         #[cfg(feature = "v4l2")]
-        match crate::v4l2::V4l2Backend::probe() {
-            Ok(backend) => parts.push(Arc::new(backend)),
-            Err(e) => absent.push(e),
+        if wanted(V4L2_MEDIA) {
+            match crate::v4l2::V4l2Backend::probe() {
+                Ok(backend) => parts.push(Arc::new(backend)),
+                Err(e) => absent.push(e),
+            }
         }
         #[cfg(feature = "webos")]
-        match crate::webos::WebosBackend::probe() {
-            Ok(backend) => parts.push(Arc::new(backend)),
-            Err(e) => absent.push(e),
+        if wanted(WEBOS_MEDIA) {
+            match crate::webos::WebosBackend::probe() {
+                Ok(backend) => parts.push(Arc::new(backend)),
+                Err(e) => absent.push(e),
+            }
         }
         Self { parts, absent }
     }

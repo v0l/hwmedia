@@ -116,10 +116,13 @@ impl NvidiaBackend {
     }
 
     pub fn probe_device(target: &DeviceTarget) -> Result<Self, Error> {
-        let count = CudaContext::device_count()
-            .map_err(|e| Error::no_hardware(format!("no CUDA devices: {e:?}")))?;
+        let count = {
+            let _starting = crate::gpu_guard::driver_start_lock();
+            CudaContext::device_count()
+        }
+        .map_err(|e| Error::no_hardware(format!("no CUDA devices: {e:?}")))?;
         let ordinal = ordinal_named(target, count as usize, |ordinal| {
-            CudaContext::new(ordinal)
+            super::probe::open_context(ordinal)
                 .map(|context| super::identity::identity_of(&context))
                 .map_err(|e| format!("{e:?}"))
         })?;

@@ -72,7 +72,7 @@ pub mod webos;
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::LinuxBackend;
+pub use linux::{LinuxBackend, NVIDIA_MEDIA, V4L2_MEDIA, VAAPI_MEDIA, WEBOS_MEDIA};
 #[cfg(all(target_os = "linux", target_pointer_width = "64", feature = "nvidia"))]
 pub use nvidia::NvidiaBackend;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]

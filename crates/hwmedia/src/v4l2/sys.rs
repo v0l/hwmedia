@@ -8,6 +8,13 @@ pub const CAP_M2M_MPLANE: u32 = 0x0000_4000;
 pub const CAP_STREAMING: u32 = 0x0400_0000;
 pub const CAP_DEVICE_CAPS: u32 = 0x8000_0000;
 pub const BUF_FLAG_ERROR: u32 = 0x0000_0040;
+pub const BUF_FLAG_KEYFRAME: u32 = 0x0000_0008;
+pub const CID_BITRATE_MODE: u32 = 0x0099_09ce;
+pub const CID_BITRATE: u32 = 0x0099_09cf;
+pub const CID_B_FRAMES: u32 = 0x0099_09ca;
+pub const CID_REPEAT_SEQUENCE_HEADER: u32 = 0x0099_09e2;
+pub const CID_FORCE_KEY_FRAME: u32 = 0x0099_09e5;
+pub const CID_H264_I_PERIOD: u32 = 0x0099_0a66;
 pub const BUF_FLAG_LAST: u32 = 0x0010_0000;
 pub const EVENT_EOS: u32 = 2;
 pub const EVENT_SOURCE_CHANGE: u32 = 5;
@@ -265,6 +272,12 @@ pub struct Control {
 }
 
 #[repr(C)]
+pub struct StreamParm {
+    pub kind: u32,
+    pub parm: [u32; 50],
+}
+
+#[repr(C)]
 pub struct FrmSizeEnum {
     pub index: u32,
     pub pixel_format: u32,
@@ -358,6 +371,8 @@ pub const MEDIA_IOC_REQUEST_ALLOC: c_ulong =
     (IOC_READ << 30) | ((size_of::<c_int>() as c_ulong) << 16) | ((b'|' as c_ulong) << 8) | 5;
 pub const MEDIA_REQUEST_IOC_QUEUE: c_ulong = ((b'|' as c_ulong) << 8) | 0x80;
 pub const VIDIOC_G_CTRL: c_ulong = ioc(IOC_READ | IOC_WRITE, 27, size_of::<Control>());
+pub const VIDIOC_S_CTRL: c_ulong = ioc(IOC_READ | IOC_WRITE, 28, size_of::<Control>());
+pub const VIDIOC_S_PARM: c_ulong = ioc(IOC_READ | IOC_WRITE, 22, size_of::<StreamParm>());
 pub const VIDIOC_QUERYMENU: c_ulong = ioc(IOC_READ | IOC_WRITE, 37, size_of::<QueryMenu>());
 pub const VIDIOC_QUERY_EXT_CTRL: c_ulong =
     ioc(IOC_READ | IOC_WRITE, 103, size_of::<QueryExtCtrl>());
@@ -423,6 +438,8 @@ mod tests {
         assert_eq!(VIDIOC_DQEVENT, 0x8088_5659);
         assert_eq!(VIDIOC_SUBSCRIBE_EVENT, 0x4020_565a);
         assert_eq!(VIDIOC_DECODER_CMD, 0xc048_5660);
+        assert_eq!(VIDIOC_S_CTRL, 0xc008_561c);
+        assert_eq!(VIDIOC_S_PARM, 0xc0cc_5616);
         assert_eq!(VIDIOC_G_SELECTION, 0xc040_565e);
         assert_eq!(VIDIOC_QUERYMENU, 0xc02c_5625);
         assert_eq!(VIDIOC_QUERY_EXT_CTRL, 0xc0e8_5667);

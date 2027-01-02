@@ -4,7 +4,7 @@ use crate::{
     Capabilities, ChromaFormat, Codec, CodecCaps, Direction, Error, Implementation, Media,
     ProfileCaps, RateControl,
 };
-use cudarc::driver::CudaContext;
+use cudarc::driver::{CudaContext, DriverError};
 use kodecs_nvenc::cuvid::Api as CuvidApi;
 use kodecs_nvenc::sys::cuviddec::{cudaVideoChromaFormat, cudaVideoCodec, CUVIDDECODECAPS};
 use kodecs_nvenc::sys::nvEncodeAPI::{
@@ -75,6 +75,11 @@ pub struct Nvidia {
     pub(crate) capabilities: Capabilities,
 }
 
+pub(crate) fn open_context(ordinal: usize) -> Result<Arc<CudaContext>, DriverError> {
+    let _starting = crate::gpu_guard::driver_start_lock();
+    CudaContext::new(ordinal)
+}
+
 impl Nvidia {
     pub fn probe(ordinal: usize) -> Result<Self, Error> {
         Self::probe_with(ordinal, &SYSTEM_LIBRARIES)
@@ -86,7 +91,7 @@ impl Nvidia {
                 "the NVIDIA driver library is not installed",
             ));
         }
-        let context = CudaContext::new(ordinal).map_err(|e| {
+        let context = open_context(ordinal).map_err(|e| {
             Error::no_hardware(format!(
                 "no usable NVIDIA device at ordinal {ordinal}: {e:?}"
             ))

@@ -26,7 +26,7 @@ Run it with `cargo run --example caps`. Each row names the codec, the implementa
 | iOS, macOS | VideoToolbox, AudioToolbox, ImageIO | `hwmedia::apple` |
 | Android | MediaCodec and the NDK image decoder | `hwmedia::android` |
 | Windows | Media Foundation and WIC | `hwmedia::windows` |
-| Linux | NVIDIA NVDEC and NVENC, then VA-API, then V4L2 decoders (stateful, and stateless HEVC), then LG webOS (NDL and Starfish) | `hwmedia::nvidia`, `hwmedia::vaapi`, `hwmedia::v4l2`, `hwmedia::webos` |
+| Linux | NVIDIA NVDEC and NVENC, then VA-API, then V4L2 (stateful decoders, stateless HEVC, stateful H.264 encoders), then LG webOS (NDL and Starfish) | `hwmedia::nvidia`, `hwmedia::vaapi`, `hwmedia::v4l2`, `hwmedia::webos` |
 | Linux with wgpu | Vulkan video decode into wgpu | `hwmedia::vkvideo` |
 | Web | Browser WebCodecs | `hwmedia::web` |
 
@@ -78,7 +78,7 @@ Test machines:
 
 | Codec | NVIDIA | VA-API | Vulkan | Win | Mac | iOS | Pi 4 | LG | Web | Android |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| H.264 | **HW** | **HW** | NI | **HW** | **HW** | ? | NI | NI | SW | emu |
+| H.264 | **HW** | **HW** | NI | **HW** | **HW** | ? | **HW** | NI | SW | emu |
 | HEVC 8 bit | **HW** | **HW** | NI | **HW** | **HW** | ? | no | NI | ? | emu |
 | HEVC 10 bit | **HW** | **HW** | NI | NI | **HW** | ? | no | NI | ? | ? |
 | VP8 | no | no | NI | NI | no | no | NI | NI | SW | emu |
@@ -123,7 +123,7 @@ Audio output readers are separate, see `cargo run --example sink`. LG also takes
 | --- | --- | --- |
 | `nvidia` | on | NVDEC and NVENC on 64 bit Linux |
 | `vaapi` | on | VA-API on Linux |
-| `v4l2` | on | V4L2 stateful decoders on Linux |
+| `v4l2` | on | V4L2 stateful decoders and H.264 encoders on Linux |
 | `webos` | on | LG webOS on Linux |
 | `pipewire` | on | PipeWire and bluez profiles in the audio output reader on Linux |
 | `wgpu` | off | Import decoded frames into wgpu, and Vulkan video decode on Linux |
@@ -137,7 +137,7 @@ A build with a feature off compiles and its capabilities are not listed. Platfor
 cargo test --workspace --all-features
 ```
 
-Most tests live in the repository, not in the published crate, and the large fixtures stay out of it too. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API. On Debian, AV1 decode on an Intel GPU needs `intel-media-va-driver-non-free`.
+Most tests live in the repository, not in the published crate, and the large fixtures stay out of it too. Hardware tests need the hardware and a switch: `HWMEDIA_GPU_TESTS=1` for NVIDIA, `HWMEDIA_VAAPI_TESTS=1` for VA-API, `HWMEDIA_V4L2_DEVICE=/dev/videoN` for a V4L2 decoder and `HWMEDIA_V4L2_ENCODER=/dev/videoN` for a V4L2 encoder. On Debian, AV1 decode on an Intel GPU needs `intel-media-va-driver-non-free`.
 
 ## Release
 

@@ -168,6 +168,49 @@ impl fmt::Debug for NativeFrame {
     }
 }
 
+#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "v4l2")))]
+pub(crate) struct SemiPlanar<'a> {
+    pub luma: &'a [u8],
+    pub luma_stride: usize,
+    pub chroma: &'a [u8],
+    pub chroma_stride: usize,
+}
+
+#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "v4l2")))]
+pub(crate) fn semi_planar(planes: &[Plane], height: usize) -> crate::Result<SemiPlanar<'_>> {
+    let chroma_height = height.div_ceil(2);
+    let small = || crate::Error::invalid_config("a frame plane is too small");
+    let split = match planes {
+        [one] => {
+            let at = one.stride * height;
+            let (luma, chroma) = one.data.split_at_checked(at).ok_or_else(small)?;
+            SemiPlanar {
+                luma,
+                luma_stride: one.stride,
+                chroma,
+                chroma_stride: one.stride,
+            }
+        }
+        [y, uv] => SemiPlanar {
+            luma: &y.data,
+            luma_stride: y.stride,
+            chroma: &uv.data,
+            chroma_stride: uv.stride,
+        },
+        _ => {
+            return Err(crate::Error::invalid_config(
+                "the frame needs one or two planes",
+            ))
+        }
+    };
+    if split.luma.len() < split.luma_stride * height
+        || split.chroma.len() < split.chroma_stride * chroma_height
+    {
+        return Err(small());
+    }
+    Ok(split)
+}
+
 #[derive(Clone, Debug)]
 pub enum FrameData {
     Cpu {

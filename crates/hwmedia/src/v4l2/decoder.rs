@@ -19,7 +19,7 @@ use crate::v4l2::sys::*;
 use crate::v4l2::watchdog::Watchdog;
 
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-const OUTPUT_BUFFERS: u32 = 4;
+pub(super) const OUTPUT_BUFFERS: u32 = 4;
 const OUTPUT_BUFFER_BYTES: u32 = 2 * 1024 * 1024;
 const EXTRA_CAPTURE_BUFFERS: u32 = 4;
 const ALWAYS_SENDS_SOURCE_CHANGE: &str = "bcm2835-codec";
@@ -762,8 +762,11 @@ impl Instance for V4l2Decoder {
             }
             if self.events.is_empty() && self.failed.is_none() {
                 let waiting = self.queued >= self.outputs.len() || self.flushing.is_some();
-                if let Some(e) = self.watchdog.verdict(now, waiting) {
-                    self.fail(e);
+                if let Some(why) = self.watchdog.verdict(now, waiting) {
+                    self.fail(Error::unsupported(
+                        Layer::Backend,
+                        format!("the V4L2 decoder cannot decode this stream, it {why}"),
+                    ));
                 }
             }
             if self.events.is_empty()

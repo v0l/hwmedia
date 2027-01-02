@@ -104,7 +104,10 @@ impl Device {
             return Err(format!("{node}: vaGetDisplayDRM returned null"));
         }
         let (mut major, mut minor) = (0, 0);
-        let status = unsafe { (va.initialize)(display, &mut major, &mut minor) };
+        let status = {
+            let _starting = crate::gpu_guard::driver_start_lock();
+            unsafe { (va.initialize)(display, &mut major, &mut minor) }
+        };
         if status != VA_STATUS_SUCCESS {
             return Err(format!("{node}: vaInitialize: {}", va.describe(status)));
         }

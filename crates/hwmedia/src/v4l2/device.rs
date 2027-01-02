@@ -188,6 +188,76 @@ impl Device {
         out
     }
 
+    pub fn map_buffers(&self, kind: u32, count: u32, planes: usize) -> Result<Vec<Vec<Mapped>>> {
+        let mut req: RequestBuffers = zeroed();
+        req.count = count;
+        req.kind = kind;
+        req.memory = MEMORY_MMAP;
+        self.check("VIDIOC_REQBUFS", VIDIOC_REQBUFS, &mut req)?;
+        (0..req.count)
+            .map(|index| {
+                let mut info = [zeroed::<BufPlane>(); MAX_PLANES];
+                let mut buf: Buffer = zeroed();
+                buf.index = index;
+                buf.kind = kind;
+                buf.memory = MEMORY_MMAP;
+                buf.length = planes as u32;
+                buf.m.planes = info.as_mut_ptr();
+                self.check("VIDIOC_QUERYBUF", VIDIOC_QUERYBUF, &mut buf)?;
+                info.iter()
+                    .take(planes)
+                    .map(|p| Mapped::new(self, unsafe { p.m.mem_offset }, p.length as usize))
+                    .collect()
+            })
+            .collect()
+    }
+
+    pub fn queue_buffer(
+        &self,
+        kind: u32,
+        index: u32,
+        planes: &mut [BufPlane],
+        timestamp: Timeval,
+    ) -> std::result::Result<(), i32> {
+        let mut buf: Buffer = zeroed();
+        buf.index = index;
+        buf.kind = kind;
+        buf.memory = MEMORY_MMAP;
+        buf.length = planes.len() as u32;
+        buf.timestamp = timestamp;
+        buf.m.planes = planes.as_mut_ptr();
+        self.call(VIDIOC_QBUF, &mut buf)
+    }
+
+    pub fn dequeue_buffer(
+        &self,
+        kind: u32,
+        planes: usize,
+    ) -> std::result::Result<(Buffer, [BufPlane; MAX_PLANES]), i32> {
+        let mut info = [zeroed::<BufPlane>(); MAX_PLANES];
+        let mut buf: Buffer = zeroed();
+        buf.kind = kind;
+        buf.memory = MEMORY_MMAP;
+        buf.length = planes as u32;
+        buf.m.planes = info.as_mut_ptr();
+        self.call(VIDIOC_DQBUF, &mut buf)?;
+        Ok((buf, info))
+    }
+
+    pub fn stream_on(&self, kind: u32) -> Result<()> {
+        let mut kind = kind as i32;
+        self.check("VIDIOC_STREAMON", VIDIOC_STREAMON, &mut kind)
+    }
+
+    pub fn set_control(&self, id: u32, value: i32) -> Result<()> {
+        let mut ctrl = Control { id, value };
+        self.check(
+            &format!("VIDIOC_S_CTRL {id:#x} = {value}"),
+            VIDIOC_S_CTRL,
+            &mut ctrl,
+        )
+    }
+
     pub fn probe_node(&self) -> NodeProbe {
         let output_formats = self.output_formats();
         let (min_sizes, max_sizes) = output_formats
@@ -220,6 +290,8 @@ impl Device {
             controls,
             h264_profile_menu: self.menu_items(CID_H264_PROFILE),
             h264_level_menu: self.menu_items(CID_H264_LEVEL),
+            bitrate_modes: self.menu_items(CID_BITRATE_MODE),
+            max_b_frames: self.control_range(CID_B_FRAMES).map(|(_, max)| max),
             hevc_profile_menu: self.menu_items(CID_HEVC_PROFILE),
             hevc_level_menu: self.menu_items(CID_HEVC_LEVEL),
             decode_modes: self.menu_items(CID_HEVC_DECODE_MODE),

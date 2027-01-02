@@ -4,6 +4,7 @@ use std::path::Path;
 use crate::v4l2::sys::*;
 use crate::{
     ChromaFormat, Codec, CodecCaps, Direction, Implementation, Media, NativeKind, ProfileCaps,
+    RateControl,
 };
 
 pub const HEVC_PROFILE_MAIN: u32 = 1;
@@ -34,6 +35,8 @@ pub struct NodeProbe {
     pub controls: Vec<u32>,
     pub h264_profile_menu: Vec<u32>,
     pub h264_level_menu: Vec<u32>,
+    pub bitrate_modes: Vec<u32>,
+    pub max_b_frames: Option<i64>,
     pub hevc_profile_menu: Vec<u32>,
     pub hevc_level_menu: Vec<u32>,
     pub decode_modes: Vec<u32>,
@@ -262,11 +265,7 @@ fn stateful_entry(probe: &NodeProbe, format: u32, codec: Codec) -> Option<CodecC
         Media::Video,
         Direction::Decode,
         codec,
-        if DRIVERS_TESTED_ON_HARDWARE.contains(&probe.driver.as_str()) {
-            Implementation::Hardware
-        } else {
-            Implementation::Unverified
-        },
+        implementation_of(&probe.driver),
     );
     entry.provider = "v4l2".into();
     (entry.min_width, entry.min_height) = probe.min_size(format);
@@ -331,6 +330,55 @@ pub fn entries_of(
     Ok((entries, node))
 }
 
+const RAW_INPUT: u32 = PIX_NV12;
+
+pub fn encoder_entries(probe: &NodeProbe) -> Option<Vec<CodecCaps>> {
+    if !probe.output_formats.contains(&RAW_INPUT) || !probe.capture_formats.contains(&PIX_H264) {
+        return None;
+    }
+    let mut entry = CodecCaps::new(
+        Media::Video,
+        Direction::Encode,
+        Codec::H264,
+        implementation_of(&probe.driver),
+    );
+    entry.provider = "v4l2".into();
+    (entry.min_width, entry.min_height) = probe.min_size(RAW_INPUT);
+    (entry.max_width, entry.max_height) = probe.max_size(RAW_INPUT);
+    entry.bit_depths = vec![8];
+    entry.chroma_formats = vec![ChromaFormat::Yuv420];
+    entry.profiles = profiles_of(
+        &probe.h264_profile_menu,
+        &probe.h264_level_menu,
+        h264_profile_of_menu,
+        h264_level_idc_of_menu,
+        |_| true,
+    );
+    entry.rate_control = probe
+        .bitrate_modes
+        .iter()
+        .filter_map(|m| rate_control_of_menu(*m))
+        .collect();
+    entry.low_latency = probe.max_b_frames == Some(0);
+    Some(vec![entry])
+}
+
+pub fn rate_control_of_menu(index: u32) -> Option<RateControl> {
+    match index {
+        0 => Some(RateControl::Vbr),
+        1 => Some(RateControl::Cbr),
+        _ => None,
+    }
+}
+
+fn implementation_of(driver: &str) -> Implementation {
+    if DRIVERS_TESTED_ON_HARDWARE.contains(&driver) {
+        Implementation::Hardware
+    } else {
+        Implementation::Unverified
+    }
+}
+
 pub fn media_node_of(video_sysfs: &Path) -> Option<String> {
     let mut found: Vec<String> = std::fs::read_dir(video_sysfs.join("device"))
         .ok()?
@@ -387,6 +435,8 @@ mod tests {
             ],
             h264_profile_menu: Vec::new(),
             h264_level_menu: Vec::new(),
+            bitrate_modes: Vec::new(),
+            max_b_frames: None,
             hevc_profile_menu: vec![0, 1, 2],
             hevc_level_menu: (0..=8).collect(),
             decode_modes: vec![DECODE_MODE_FRAME_BASED],
@@ -411,6 +461,39 @@ mod tests {
         assert_eq!(e.implementation, Implementation::Hardware);
         assert_eq!(e.native, vec![NativeKind::DmaBuf]);
         assert_eq!(node.unwrap().media, "/dev/media0");
+    }
+
+    #[test]
+    fn the_pi_encoder_node_lists_h264_encode_from_what_the_device_says() {
+        let probe = NodeProbe {
+            driver: "bcm2835-codec".into(),
+            output_formats: vec![PIX_NV12],
+            capture_formats: vec![PIX_H264],
+            min_sizes: HashMap::from([(PIX_NV12, (32, 32))]),
+            max_sizes: HashMap::from([(PIX_NV12, (1920, 1920))]),
+            h264_profile_menu: vec![0, 1, 2, 4],
+            h264_level_menu: (0..=15).collect(),
+            bitrate_modes: vec![0, 1],
+            max_b_frames: Some(0),
+            ..NodeProbe::default()
+        };
+        let entries = encoder_entries(&probe).unwrap();
+        let e = &entries[0];
+        assert_eq!(
+            (e.codec.clone(), e.direction),
+            (Codec::H264, Direction::Encode)
+        );
+        assert_eq!((e.min_width, e.min_height), (32, 32));
+        assert_eq!((e.max_width, e.max_height), (1920, 1920));
+        assert_eq!(
+            e.profiles.iter().map(|p| p.profile).collect::<Vec<_>>(),
+            vec![66, 77, 100]
+        );
+        assert!(e.profiles.iter().all(|p| p.max_level == 51));
+        assert_eq!(e.rate_control, vec![RateControl::Vbr, RateControl::Cbr]);
+        assert!(e.low_latency);
+        assert_eq!(e.implementation, Implementation::Hardware);
+        assert!(encoder_entries(&stateful(&[PIX_NV12])).is_none());
     }
 
     #[test]

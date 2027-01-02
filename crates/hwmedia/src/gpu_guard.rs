@@ -113,6 +113,11 @@ pub(crate) fn global() -> &'static Arc<Registry> {
     REGISTRY.get_or_init(|| Arc::new(Registry::default()))
 }
 
+pub(crate) fn driver_start_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn nvidia_vaapi_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
