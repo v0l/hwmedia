@@ -22,10 +22,11 @@ fn vaapi_only_machine_works_without_nvidia() {
 
 #[test]
 fn every_backend_offers_only_the_media_it_is_probed_for() {
+    let vaapi = hwmedia::VaapiBackend::probe();
     for entry in LinuxBackend::probe().capabilities().entries {
         let declared = match entry.provider.as_str() {
             "nvidia" => hwmedia::NVIDIA_MEDIA,
-            "vaapi" => hwmedia::VAAPI_MEDIA,
+            vendor if vendor == vaapi.vendor() => hwmedia::VAAPI_MEDIA,
             "v4l2" => hwmedia::V4L2_MEDIA,
             "webos" => hwmedia::WEBOS_MEDIA,
             other => panic!("{other} declares no media"),
