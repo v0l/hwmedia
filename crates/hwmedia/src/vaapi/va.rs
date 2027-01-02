@@ -495,7 +495,7 @@ pub struct MappedImage<'a> {
 fn image_format(format: SurfaceFormat) -> ImageFormat {
     ImageFormat {
         fourcc: format.fourcc,
-        byte_order: format.byte_order,
+        byte_order: 1,
         bits_per_pixel: format.bits_per_pixel,
         depth: u32::from(format.depth()),
         red_mask: 0,
