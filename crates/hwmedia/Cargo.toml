@@ -146,7 +146,7 @@ ash = { version = "0.38", optional = true }
 libc = { version = "0.2", optional = true }
 jfifdump = { version = "0.6", optional = true }
 yuv = { version = "0.8", optional = true }
-kodecs-nvenc = { version = "0.3", optional = true }
+kodecs-nvenc = { version = "0.8", optional = true }
 libloading = { version = "0.9", optional = true }
 cudarc = { version = "0.19", optional = true, default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
 

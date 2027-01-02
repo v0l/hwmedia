@@ -282,12 +282,12 @@ const SURFACE_P216: u32 = 5;
 
 pub(crate) fn surface_format(pixel: PixelFormat) -> u32 {
     match pixel {
-        PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12 as u32,
-        PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016 as u32,
-        PixelFormat::I444 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444 as u32,
+        PixelFormat::Nv12 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12.0,
+        PixelFormat::P010 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_P016.0,
+        PixelFormat::I444 => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444.0,
         PixelFormat::Nv16 => SURFACE_NV16,
         PixelFormat::P210 => SURFACE_P216,
-        _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit as u32,
+        _ => cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444_16Bit.0,
     }
 }
 
@@ -346,7 +346,7 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut CUVIDEOFORMAT) 
     info.ulNumDecodeSurfaces = surfaces;
     info.CodecType = ctx.codec;
     info.ChromaFormat = format.chroma_format;
-    info.ulCreationFlags = cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID as u64;
+    info.ulCreationFlags = u64::from(cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID.0);
     info.bitDepthMinus8 = u64::from(format.bit_depth_luma_minus8);
     info.ulMaxWidth = info.ulWidth;
     info.ulMaxHeight = info.ulHeight;
@@ -709,7 +709,7 @@ fn run(
             Command::Flush(id) => {
                 if let Some(p) = pipeline.as_mut() {
                     p.ctx.generation = generation;
-                    let _ = p.feed(&[], 0, CUvideopacketflags::CUVID_PKT_ENDOFSTREAM as u32);
+                    let _ = p.feed(&[], 0, CUvideopacketflags::CUVID_PKT_ENDOFSTREAM.0);
                     p.ctx.land_all();
                 }
                 submitted = 0;
@@ -753,7 +753,7 @@ fn run(
                     continue;
                 }
                 submitted += 1;
-                let flags = CUvideopacketflags::CUVID_PKT_TIMESTAMP as u32;
+                let flags = CUvideopacketflags::CUVID_PKT_TIMESTAMP.0;
                 if let Err(e) = p.feed(&chunk.data, chunk.pts_us, flags) {
                     failed = true;
                     link.emit(generation, Event::Error(e));

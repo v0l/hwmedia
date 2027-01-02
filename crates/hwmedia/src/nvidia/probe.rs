@@ -9,8 +9,7 @@ use kodecs_nvenc::cuvid::Api as CuvidApi;
 use kodecs_nvenc::sys::cuviddec::{cudaVideoChromaFormat, cudaVideoCodec, CUVIDDECODECAPS};
 use kodecs_nvenc::sys::nvEncodeAPI::{
     GUID, NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_CAPS, NV_ENC_CODEC_AV1_GUID, NV_ENC_CODEC_H264_GUID,
-    NV_ENC_CODEC_HEVC_GUID, NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_HIGH_444_GUID,
-    NV_ENC_H264_PROFILE_HIGH_GUID, NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID,
+    NV_ENC_CODEC_HEVC_GUID, NV_ENC_HEVC_PROFILE_FREXT_GUID,
     NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID,
 };
 
@@ -18,11 +17,9 @@ use super::decoder::surface_format;
 use super::encode_api::{library_loads, EncodeApi, Revision, Session, ENCODE_LIBRARIES};
 use super::layout::pixel_for;
 
-const NV12_FORMAT: u32 = 0x1;
-const P010_FORMAT: u32 = 0x10000;
-pub(crate) const NV16_FORMAT: u32 = 0x4000_0001;
-pub(crate) const P210_FORMAT: u32 = 0x4000_0002;
-pub(crate) const CAPS_SUPPORT_YUV422_ENCODE: u32 = 59;
+const NV12_FORMAT: u32 = kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12.0;
+const P010_FORMAT: u32 = kodecs_nvenc::sys::nvEncodeAPI::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT.0;
+pub(crate) use super::sdk13::{CAPS_SUPPORT_YUV422_ENCODE, NV16_FORMAT, P210_FORMAT};
 
 pub(crate) fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 && a.Data4 == b.Data4
@@ -184,30 +181,6 @@ fn probe_decode(api: &CuvidApi) -> Vec<CodecCaps> {
     out
 }
 
-const H264_PROFILE_HIGH_10_GUID: GUID = GUID {
-    Data1: 0x8f0c337e,
-    Data2: 0x186c,
-    Data3: 0x48e9,
-    Data4: [0xa6, 0x9d, 0x7a, 0x83, 0x34, 0x08, 0x97, 0x58],
-};
-
-const H264_PROFILE_HIGH_422_GUID: GUID = GUID {
-    Data1: 0xff3242e9,
-    Data2: 0x613c,
-    Data3: 0x4295,
-    Data4: [0xa1, 0xe8, 0x2a, 0x7f, 0xe9, 0x4d, 0x81, 0x33],
-};
-
-fn h264_profiles() -> [(GUID, u32); 6] {
-    [
-        (NV_ENC_H264_PROFILE_BASELINE_GUID, 66),
-        (NV_ENC_H264_PROFILE_MAIN_GUID, 77),
-        (NV_ENC_H264_PROFILE_HIGH_GUID, 100),
-        (H264_PROFILE_HIGH_10_GUID, 110),
-        (H264_PROFILE_HIGH_422_GUID, 122),
-        (NV_ENC_H264_PROFILE_HIGH_444_GUID, 244),
-    ]
-}
 
 fn hevc_profiles() -> [(GUID, u32); 3] {
     [
@@ -219,7 +192,7 @@ fn hevc_profiles() -> [(GUID, u32); 3] {
 
 fn profile_table(codec: &Codec) -> Vec<(GUID, u32)> {
     match codec {
-        Codec::H264 => h264_profiles().to_vec(),
+        Codec::H264 => super::sdk13::h264_profiles().to_vec(),
         Codec::Hevc => hevc_profiles().to_vec(),
         Codec::Av1 => vec![(NV_ENC_AV1_PROFILE_MAIN_GUID, 0)],
         _ => Vec::new(),
