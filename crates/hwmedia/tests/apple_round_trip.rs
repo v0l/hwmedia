@@ -5,7 +5,7 @@ mod streams;
 
 use std::time::{Duration, Instant};
 
-use hwmedia::apple::{EncoderOptions, backend, io_surface_handle, open_encoder_with_options};
+use hwmedia::apple::{backend, io_surface_handle, open_encoder_with_options, EncoderOptions};
 use hwmedia::{
     Chunk, Codec, Direction, ErrorKind, Event, FrameData, Instance, Media, NativeKind,
     OutputPreference, Packaging, PixelFormat, Plane, RateControl, SubmitError, VideoDecoderConfig,
@@ -306,13 +306,12 @@ fn native_frame_can_feed_the_encoder_without_a_copy() {
         .open_video_encoder(encoder_config(Codec::H264, 8, Packaging::AnnexB))
         .unwrap();
     for (i, f) in frames.into_iter().enumerate() {
-        assert!(
-            enc.submit(VideoEncoderInput {
+        assert!(enc
+            .submit(VideoEncoderInput {
                 frame: f,
                 key_frame: i == 0
             })
-            .is_ok()
-        );
+            .is_ok());
     }
     let id = enc.flush().unwrap();
     assert_eq!(drain(enc.as_mut(), id).len(), 4);
