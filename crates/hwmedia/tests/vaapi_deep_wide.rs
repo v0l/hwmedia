@@ -15,8 +15,9 @@ const W: u32 = 320;
 const H: u32 = 240;
 
 // Reference hashes are SHA-256 of each frame's canonical planes, generated from
-// ffmpeg's software decode, for example:
-//   ffmpeg -i fixtures/hevc_main12.h265 -pix_fmt yuv420p12le -f rawvideo - | sha256sum
+// ffmpeg's software decode, one per frame, for example:
+//   ffmpeg -i fixtures/hevc_main12.h265 -pix_fmt yuv420p12le -f rawvideo - |
+//     split -b 230400 --filter=sha256sum -
 // Canonical planes are luma, then U and V deinterleaved for semiplanar output
 // or the U and V planes as stored for planar 4:4:4 output, with rows packed
 // at the frame width. The pix_fmt matches the case output format.
@@ -212,6 +213,28 @@ fn cases() -> Vec<Case> {
             Layout::Semiplanar
         ),
         case!(
+            "vp9_1_444",
+            Codec::Vp9,
+            include_bytes!("fixtures/vp9_1_444.ivf"),
+            &[
+                "2c891deaaab5de557ab04479953f46b74f4fdb6faec7753061d2f5b9827c3d5e",
+                "58b780531e37d3dd0ef451795f8da195593c7e014ecf5292fb9a7a871535db96",
+                "5e0a95f43f4ba3561cd4b0d29bc849eaabdf99f84989ae992999ee1cf1c35012",
+                "2d33efb8615e6e22d47c0f20d61f17b79dbc859d96aef87aa8abf326884a7d3c",
+                "54ab13d22b9aabeaf980f6002c3c1a3d9b7c9005de825afb89f2b7ea9d35a04a",
+                "307852d12b390e3a5fb3ac1fc2182f965051374e091de018ea0e90167e927fad",
+                "d1981a3c69849f026b1a98d64ac4ec118c9a4a40692b1e102077306073ce2ab5",
+                "9789cd9df56a4ba5a6fc6c5b751df75dd14763712205cc9b5905ef7161e23377",
+                "db5c4984878d52e2e35e95ce3d3dcf771308a613e5c988c3c588e8954d514f6e",
+                "4bacc33e29d494a1558e29fc476eec4060d1a5f9ac730c130d1a1aa810354f66"
+            ],
+            PixelFormat::I444,
+            1,
+            8,
+            ChromaFormat::Yuv444,
+            Layout::Planar444
+        ),
+        case!(
             "vp9_2_10",
             Codec::Vp9,
             include_bytes!("fixtures/vp9_2_10.ivf"),
@@ -274,6 +297,28 @@ fn cases() -> Vec<Case> {
             PixelFormat::I444P16,
             3,
             10,
+            ChromaFormat::Yuv444,
+            Layout::Planar444
+        ),
+        case!(
+            "vp9_3_12",
+            Codec::Vp9,
+            include_bytes!("fixtures/vp9_3_12.ivf"),
+            &[
+                "ff0dea1e0c3b72145f61080e1115417d645fff5d1134c2f0e5054b593f4543cf",
+                "54290dbe442f07974d4f14d18fcd87d582175d7839c67470fb1819a9ccb3584d",
+                "90acccdc3f44e4ef24d623b60410de2acc9cfb62e9d5accaa7d8e372274c3e5d",
+                "d67bdac5caf297d45fa0e27d84b22d87ccf36b6d092b6c031871bd8bea9c4f09",
+                "4449103ece1a01bb5b102507df522e7504047209117c3b6086adbd0791cf4339",
+                "c52fe72bf7bbaea44810ed279d8dc451b17ecd11e30725a082458449780981b3",
+                "7680f25f7d76b7901ecdaee21e5e711f6400b5ccacf603b8da6223deff91cca8",
+                "7df83f81a80ee0bd6af4e632d92e220cfbe51772fa7d4c598d7fcda559360124",
+                "cd795afcb341af23c88632ca5dfac8848487a3ccd940bbddb729971732c1c6f9",
+                "fe4e2c9b56156b407b9deda6654a3a09a1d7d557c4fcb77d1918cdda71f6bb6a"
+            ],
+            PixelFormat::I444P12,
+            3,
+            12,
             ChromaFormat::Yuv444,
             Layout::Planar444
         ),
