@@ -473,7 +473,7 @@ fn trial_stream(
     profile: Option<u32>,
     level: Option<u32>,
     bit_depth: u8,
-) -> Option<Vec<Vec<u8>>> {
+) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
     let config = crate::VideoEncoderConfig {
         codec: codec.clone(),
         width,
@@ -484,6 +484,7 @@ fn trial_stream(
         profile,
         level,
         bit_depth,
+        packaging: crate::Packaging::LengthPrefixed,
         ..Default::default()
     };
     let mut encoder =
@@ -503,13 +504,17 @@ fn trial_stream(
     let id = encoder.flush().ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut sets = None;
+    let mut chunk = None;
     while std::time::Instant::now() < deadline {
         match encoder.poll() {
-            Some(Event::Output(chunk)) => {
-                for side in chunk.side_data {
+            Some(Event::Output(out)) => {
+                for side in &out.side_data {
                     if let SideData::ParameterSets(found) = side {
-                        sets = Some(found);
+                        sets = Some(found.clone());
                     }
+                }
+                if out.key {
+                    chunk = Some(out.data.clone());
                 }
             }
             Some(Event::Flushed(got)) if got == id => break,
@@ -518,7 +523,7 @@ fn trial_stream(
         }
     }
     encoder.close();
-    sets
+    Some((sets?, chunk?))
 }
 
 pub(crate) fn trial_description(
@@ -546,7 +551,7 @@ pub(crate) fn trial_description(
             describe_nal_video(family, &sets).ok()
         }
         Some(family) => trial_stream(codec, width, height, profile, level, bit_depth)
-            .and_then(|sets| describe_nal_video(family, &sets).ok()),
+            .and_then(|(sets, _)| describe_nal_video(family, &sets).ok()),
     }
 }
 
@@ -557,13 +562,69 @@ pub(crate) fn open_trial_session(
         decompressionOutputCallback: Some(ignore),
         decompressionOutputRefCon: ptr::null_mut(),
     };
-    create_session(description, record, None, false).ok()
+    create_session(
+        description,
+        record,
+        Some(frames::pixel_format_for_depth(8)),
+        false,
+    )
+    .ok()
 }
 
 pub(crate) fn probe_decode_size(codec: &Codec, width: u32, height: u32) -> bool {
-    trial_description(codec, width, height, None, None, 8)
-        .and_then(|d| open_trial_session(&d))
-        .is_some()
+    let Some((sets, chunk)) = trial_stream(codec, width, height, None, None, 8) else {
+        return false;
+    };
+    if sets.is_empty() || chunk.is_empty() {
+        return false;
+    }
+    let Some(family) = family_of(codec) else {
+        return true;
+    };
+    let Some(description) = describe_nal_video(family, &sets).ok() else {
+        return false;
+    };
+    let Some(nals) = nal::split_length_prefixed(&chunk, 4) else {
+        return false;
+    };
+    let slices: Vec<&[u8]> = nals
+        .into_iter()
+        .filter(|n| !family.is_dropped_from_samples(n))
+        .collect();
+    if slices.is_empty() {
+        return false;
+    }
+    let sample = nal::to_length_prefixed(&slices);
+    let Some(mut session) = open_trial_session(&description) else {
+        return false;
+    };
+    let buffer = match sample_buffer(
+        &description,
+        &sample,
+        time_us(0),
+        invalid_time(),
+        time_us(0),
+    ) {
+        Ok(buffer) => buffer,
+        Err(_) => return false,
+    };
+    let mut info = VTDecodeInfoFlags(0);
+    let status = unsafe {
+        session.decode_frame(
+            &buffer,
+            VTDecodeFrameFlags::Frame_EnableAsynchronousDecompression,
+            std::ptr::null_mut(),
+            &mut info,
+        )
+    };
+    if status != 0 {
+        return false;
+    }
+    unsafe {
+        session.finish_delayed_frames();
+        session.wait_for_asynchronous_frames();
+    }
+    true
 }
 
 impl Core {
