@@ -145,7 +145,16 @@ impl HevcDecoder {
             kind: ATTRIB_RT_FORMAT,
             value: format.rt,
         }];
-        let config = Config::new(&self.dev, profile, 1, &mut attribs)?;
+        let config = match Config::new(&self.dev, profile, 1, &mut attribs) {
+            Ok(config) => config,
+            Err(e) if e.kind == crate::ErrorKind::Unsupported => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    format!("driver refuses HEVC profile {profile} at {depth} bit {:?}: {e}", chroma),
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
         let pool = match SurfacePool::new(&self.dev, format, sps.width, sps.height, count) {
             Ok(pool) => pool,
@@ -197,7 +206,16 @@ impl HevcDecoder {
         for b in &buffers {
             ctx.destroy_buffer(*b);
         }
-        result?;
+        match result {
+            Ok(()) => {}
+            Err(e) if e.kind == crate::ErrorKind::Platform => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    format!("driver rejected HEVC profile {} at {} bit chroma_format_idc {}: {e}", sps.profile_idc, sps.bit_depth_luma, sps.chroma_format_idc),
+                ))
+            }
+            Err(e) => return Err(e),
+        }
         let pic = Pic {
             surface,
             pts: chunk.pts_us,
