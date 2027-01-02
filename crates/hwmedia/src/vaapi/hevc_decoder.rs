@@ -147,7 +147,16 @@ impl HevcDecoder {
         }];
         let config = Config::new(&self.dev, profile, 1, &mut attribs)?;
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, format, sps.width, sps.height, count)?;
+        let pool = match SurfacePool::new(&self.dev, format, sps.width, sps.height, count) {
+            Ok(pool) => pool,
+            Err(e) if e.kind == crate::ErrorKind::Unsupported => {
+                return Err(Error::unsupported(
+                    Layer::Capability,
+                    format!("driver refuses {:?} for HEVC profile {profile}: {e}", format.pixel),
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &config, sps.width, sps.height, &mut ids)?;
         self.config = Some(config);
