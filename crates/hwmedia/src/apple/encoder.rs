@@ -10,28 +10,27 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    kCMSampleAttachmentKey_NotSync, CMFormatDescription, CMSampleBuffer,
-    CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
-    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
+    CMFormatDescription, CMSampleBuffer, CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMSampleAttachmentKey_NotSync,
 };
 use objc2_core_video::CVPixelBuffer;
 use objc2_video_toolbox::{
+    VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ExpectedFrameRate,
     kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_Quality, kVTCompressionPropertyKey_RealTime,
-    kVTEncodeFrameOptionKey_ForceKeyFrame, VTCompressionSession, VTEncodeInfoFlags,
-    VTSessionSetProperty,
+    kVTEncodeFrameOptionKey_ForceKeyFrame,
 };
 
 use crate::apple::cf::{
-    check, dict, float, invalid_time, num, time_us, us_of, SendRetained, Status,
+    SendRetained, Status, check, dict, float, invalid_time, num, time_us, us_of,
 };
 use crate::apple::formats;
 use crate::apple::frames::{self, PixelBuffer};
 use crate::apple::nal::{self, Family};
-use crate::apple::probe::{trial_encoder_session, video_codec_type};
+use crate::apple::probe::{prores_codec_type, trial_encoder_session, video_codec_type};
 use crate::apple::worker::Worker;
 
 const QUEUE_DEPTH: usize = 16;
@@ -104,6 +103,7 @@ impl Shared {
                         &mut count,
                         &mut header,
                     ),
+                    Family::ProRes => return out,
                     Family::Hevc => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
                         description,
                         index,
@@ -149,7 +149,7 @@ impl Shared {
                 }
             }
         }
-        if !key && self.packaging == Packaging::AnnexB {
+        if !key && self.packaging == Packaging::AnnexB && !matches!(self.family, Family::ProRes) {
             let body = nal::split_length_prefixed(&payload, 4)
                 .ok_or_else(|| Error::invalid_state("encoder output framing"))?;
             payload = nal::to_annex_b(&body);
@@ -277,17 +277,25 @@ fn set(session: &VTCompressionSession, key: &CFString, value: &CFType) -> Result
 
 impl VtVideoEncoder {
     pub(crate) fn open(config: VideoEncoderConfig, options: EncoderOptions) -> Result<Self> {
+        let prores = config.codec == Codec::ProRes;
         let family = match config.codec {
             Codec::H264 => Family::H264,
             Codec::Hevc => Family::Hevc,
+            Codec::ProRes => Family::ProRes,
             _ => {
                 return Err(Error::unsupported(
                     crate::Layer::Backend,
-                    "VideoToolbox encode here covers H264 and HEVC",
-                ))
+                    "VideoToolbox encode here covers H264, HEVC and ProRes",
+                ));
             }
         };
-        let codec_type = video_codec_type(&config.codec).expect("mapped codec");
+        let codec_type = if prores {
+            prores_codec_type(config.profile).ok_or_else(|| {
+                Error::unsupported(crate::Layer::Backend, "ProRes profile is not supported")
+            })?
+        } else {
+            video_codec_type(&config.codec).expect("mapped codec")
+        };
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             generation: AtomicU64::new(1),
@@ -302,7 +310,12 @@ impl VtVideoEncoder {
             config.height,
             config.low_latency,
             Some((on_chunk, Arc::as_ptr(&shared) as *mut c_void)),
-            if config.bit_depth > 8 {
+            if prores {
+                match config.chroma {
+                    crate::ChromaFormat::Yuv444 => Some(frames::P444),
+                    _ => Some(frames::P210),
+                }
+            } else if config.bit_depth > 8 {
                 Some(frames::P010)
             } else {
                 Some(frames::NV12)
@@ -311,35 +324,39 @@ impl VtVideoEncoder {
         let yes: &CFType = CFBoolean::new(true).as_ref();
         let no: &CFType = CFBoolean::new(false).as_ref();
         let bitrate = num(i64::from(config.bitrate_bps));
-        match config.rate_control {
-            RateControl::Vbr => set(
-                &session,
-                unsafe { kVTCompressionPropertyKey_AverageBitRate },
-                bitrate.as_ref(),
-            )?,
-            RateControl::Cbr => set(
-                &session,
-                unsafe { kVTCompressionPropertyKey_ConstantBitRate },
-                bitrate.as_ref(),
-            )?,
-            RateControl::ConstantQuality => set(
-                &session,
-                unsafe { kVTCompressionPropertyKey_Quality },
-                float(0.5).as_ref(),
-            )?,
+        if !prores {
+            match config.rate_control {
+                RateControl::Vbr => set(
+                    &session,
+                    unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                    bitrate.as_ref(),
+                )?,
+                RateControl::Cbr => set(
+                    &session,
+                    unsafe { kVTCompressionPropertyKey_ConstantBitRate },
+                    bitrate.as_ref(),
+                )?,
+                RateControl::ConstantQuality => set(
+                    &session,
+                    unsafe { kVTCompressionPropertyKey_Quality },
+                    float(0.5).as_ref(),
+                )?,
+            }
         }
-        let rate = float(f64::from(config.frame_rate_num) / f64::from(config.frame_rate_den));
-        set(
-            &session,
-            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
-            rate.as_ref(),
-        )?;
-        set(
-            &session,
-            unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
-            if options.frame_reordering { yes } else { no },
-        )?;
-        if config.low_latency {
+        if !prores {
+            let rate = float(f64::from(config.frame_rate_num) / f64::from(config.frame_rate_den));
+            set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+                rate.as_ref(),
+            )?;
+            set(
+                &session,
+                unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
+                if options.frame_reordering { yes } else { no },
+            )?;
+        }
+        if config.low_latency && !prores {
             set(&session, unsafe { kVTCompressionPropertyKey_RealTime }, yes)?;
         }
         if let Some(interval) = config.key_interval {
@@ -349,24 +366,26 @@ impl VtVideoEncoder {
                 num(i64::from(interval)).as_ref(),
             )?;
         }
-        if config.temporal_layers > 1 {
+        if config.temporal_layers > 1 && !prores {
             set(
                 &session,
                 unsafe { kVTCompressionPropertyKey_BaseLayerFrameRateFraction },
                 float(0.5).as_ref(),
             )?;
         }
-        if let Some(name) = formats::profile_level_name(
-            &config.codec,
-            config.profile,
-            config.level,
-            config.bit_depth,
-        ) {
-            set(
-                &session,
-                unsafe { kVTCompressionPropertyKey_ProfileLevel },
-                name.as_ref(),
-            )?;
+        if !prores {
+            if let Some(name) = formats::profile_level_name(
+                &config.codec,
+                config.profile,
+                config.level,
+                config.bit_depth,
+            ) {
+                set(
+                    &session,
+                    unsafe { kVTCompressionPropertyKey_ProfileLevel },
+                    name.as_ref(),
+                )?;
+            }
         }
         let core = Arc::new(Core {
             shared,
@@ -376,7 +395,14 @@ impl VtVideoEncoder {
             core,
             worker: Worker::spawn("hwmedia-vt-encode"),
             next_flush: 1,
-            pixel_code: frames::pixel_format_for_depth(config.bit_depth),
+            pixel_code: if prores {
+                match config.chroma {
+                    crate::ChromaFormat::Yuv444 => frames::P444,
+                    _ => frames::P210,
+                }
+            } else {
+                frames::pixel_format_for_depth(config.bit_depth)
+            },
             width: config.width,
             height: config.height,
             closed: false,

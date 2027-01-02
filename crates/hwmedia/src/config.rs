@@ -177,7 +177,7 @@ fn profile_fits(profile: Option<u32>, level: Option<u32>, entry: &CodecCaps) -> 
         ));
     };
     match level {
-        Some(level) if level > found.max_level => Err(Error::unsupported(
+        Some(level) if found.max_level > 0 && level > found.max_level => Err(Error::unsupported(
             crate::error::Layer::Capability,
             format!(
                 "level {level} is above {} for profile {profile}",
@@ -251,8 +251,14 @@ impl ConfigInfo for VideoEncoderConfig {
             ));
         }
         profile_fits(self.profile, self.level, entry)?;
-        depth_chroma_fit(self.bit_depth, self.chroma, entry)?;
-        listed("rate control", &self.rate_control, &entry.rate_control)?;
+        let chroma = match (&self.codec, self.chroma) {
+            (Codec::ProRes, ChromaFormat::Yuv420) => ChromaFormat::Yuv422,
+            (_, chroma) => chroma,
+        };
+        depth_chroma_fit(self.bit_depth, chroma, entry)?;
+        if self.codec != Codec::ProRes {
+            listed("rate control", &self.rate_control, &entry.rate_control)?;
+        }
         if self.temporal_layers > entry.max_temporal_layers.max(1) {
             return Err(Error::unsupported(
                 crate::error::Layer::Capability,

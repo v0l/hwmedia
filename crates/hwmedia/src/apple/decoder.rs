@@ -11,26 +11,24 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFData, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    kCMBlockBufferAssureMemoryNowFlag,
-    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, CMBlockBuffer,
-    CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime,
+    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime,
     CMVideoFormatDescriptionCreate, CMVideoFormatDescriptionCreateFromH264ParameterSets,
-    CMVideoFormatDescriptionCreateFromHEVCParameterSets,
+    CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
+    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
 };
 use objc2_core_video::{
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
-    kCVPixelBufferPixelFormatTypeKey, CVImageBuffer, CVPixelBuffer,
+    CVImageBuffer, CVPixelBuffer, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
 };
 use objc2_video_toolbox::{
-    kVTDecompressionPropertyKey_RealTime,
+    VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord,
+    VTDecompressionSession, VTSessionSetProperty, kVTDecompressionPropertyKey_RealTime,
     kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,
-    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, VTDecodeFrameFlags,
-    VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord, VTDecompressionSession,
-    VTSessionSetProperty,
+    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
 };
 
 use crate::apple::cf::{
-    check, dict, invalid_time, num, out_const_ptr, out_ptr, time_us, us_of, SendRetained, Status,
+    SendRetained, Status, check, dict, invalid_time, num, out_const_ptr, out_ptr, time_us, us_of,
 };
 use crate::apple::frames::{self, PixelBuffer};
 use crate::apple::nal::{self, Family};
@@ -207,6 +205,12 @@ fn family_of(codec: &Codec) -> Option<Family> {
 }
 
 fn describe_nal_video(family: Family, sets: &[Vec<u8>]) -> Result<CFRetained<CMFormatDescription>> {
+    if matches!(family, Family::ProRes) {
+        return Err(Error::unsupported(
+            crate::Layer::Backend,
+            "ProRes has no parameter sets",
+        ));
+    }
     let mut pointers: Vec<NonNull<u8>> = sets
         .iter()
         .filter_map(|s| NonNull::new(s.as_ptr() as *mut u8))
@@ -226,6 +230,7 @@ fn describe_nal_video(family: Family, sets: &[Vec<u8>]) -> Result<CFRetained<CMF
                 LENGTH_SIZE as i32,
                 out_const_ptr(&mut raw),
             ),
+            Family::ProRes => unreachable!(),
             Family::Hevc => CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                 None,
                 pointers.len(),

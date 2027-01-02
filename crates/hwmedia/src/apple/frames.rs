@@ -8,14 +8,15 @@ use crate::{
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_video::{
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
+    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+    CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
+    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-    kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
-    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
-    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
-    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
 };
 
 use crate::apple::cf::{dict, out_ptr};
@@ -28,13 +29,10 @@ unsafe impl Sync for PixelBuffer {}
 pub(crate) const NV12: u32 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 pub(crate) const P010: u32 = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
 pub(crate) const P210: u32 = kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
+pub(crate) const P444: u32 = kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange;
 
 pub(crate) fn pixel_format_for_depth(bit_depth: u8) -> u32 {
-    if bit_depth > 8 {
-        P010
-    } else {
-        NV12
-    }
+    if bit_depth > 8 { P010 } else { NV12 }
 }
 
 pub(crate) fn format_of(code: u32) -> Option<PixelFormat> {
@@ -42,6 +40,7 @@ pub(crate) fn format_of(code: u32) -> Option<PixelFormat> {
         NV12 => Some(PixelFormat::Nv12),
         P010 => Some(PixelFormat::P010),
         P210 => Some(PixelFormat::P210),
+        P444 => Some(PixelFormat::I444P16),
         _ => None,
     }
 }
@@ -51,6 +50,7 @@ pub(crate) fn code_of(format: PixelFormat) -> Option<u32> {
         PixelFormat::Nv12 => Some(NV12),
         PixelFormat::P010 => Some(P010),
         PixelFormat::P210 => Some(P210),
+        PixelFormat::I444P16 => Some(P444),
         _ => None,
     }
 }
@@ -112,7 +112,10 @@ pub(crate) fn fill_from_cpu(
     let flat = planes.len() == 1 && count == 2;
     let _lock = Locked::new(target, false)?;
     let height = CVPixelBufferGetHeight(target);
-    let bytes_per_sample = if matches!(format, PixelFormat::P010 | PixelFormat::P210) {
+    let bytes_per_sample = if matches!(
+        format,
+        PixelFormat::P010 | PixelFormat::P210 | PixelFormat::I444P16
+    ) {
         2
     } else {
         1
@@ -227,13 +230,13 @@ pub(crate) fn buffer_from_native(frame: &NativeFrame) -> Result<PixelBuffer> {
 
 pub(crate) fn color_of(buffer: &CVPixelBuffer) -> ColorSpace {
     use objc2_core_video::{
-        kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020,
-        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_P3_D65,
-        kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
-        kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020,
+        kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferColorPrimariesKey,
+        kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
         kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferTransferFunction_sRGB,
-        kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020,
-        kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+        kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_2020,
+        kCVImageBufferYCbCrMatrixKey,
     };
     let attachment = |key: &CFString| unsafe { buffer.attachment(key, ptr::null_mut()) };
     let same = |value: &Option<CFRetained<CFType>>, other: &CFString| {
