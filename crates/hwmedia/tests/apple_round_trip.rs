@@ -472,6 +472,7 @@ fn prores_real_frames_decode_and_match_ffmpeg() {
             width: w as u32,
             height: h as u32,
             bit_depth: 10,
+            chroma: hwmedia::ChromaFormat::Yuv422,
             output: OutputPreference::Cpu(PixelFormat::P210),
             ..Default::default()
         })
@@ -555,6 +556,11 @@ fn streams_with_chroma_the_decoder_cannot_deliver_are_unsupported() {
                 width: 160,
                 height: 96,
                 packaging: Packaging::AnnexB,
+                chroma: if codec == Codec::ProRes {
+                    hwmedia::ChromaFormat::Yuv422
+                } else {
+                    hwmedia::ChromaFormat::Yuv420
+                },
                 ..Default::default()
             })
             .expect("open decoder");
@@ -589,6 +595,7 @@ fn prores_decoder_opens_on_hardware() {
             codec: Codec::ProRes,
             width: 1920,
             height: 1080,
+            chroma: hwmedia::ChromaFormat::Yuv422,
             ..Default::default()
         })
         .expect("open prores decoder");
